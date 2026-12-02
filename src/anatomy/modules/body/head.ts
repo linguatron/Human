@@ -1,0 +1,288 @@
+/**
+ * Head & face of the body hull.
+ *
+ * The cranium is the shared brain envelope inflated by 14.5 mm (so the skull and brain built by other
+ * modules always fit inside), with a soft-tissue filler that keeps the occiput convex. The face is
+ * sculpted from a few large, strongly blended volumes (cheeks/zygoma, maxilla, mandible arch, masseters,
+ * temples) plus finer details with small blend radii (brows, lids, nose, lips); their sizes keep a
+ * realistic soft-tissue depth over the facial skeleton (checked with ./bones.ts head).
+ * Orbital depressions are smooth-subtracted before the lids are added.
+ * The palpebral fissures, eyeball pockets and the mouth slit are carved out at the very end so the
+ * eyeballs (eye module) and the oral cavity (digestive module) open to the outside.
+ * Only the left half is authored; S.bilateral()/S.mirrorX() produce the right half.
+ */
+import type { SdfNode, V3 } from '../../../sdf/types';
+import * as S from '../../../sdf/build';
+import { HEAD, brainEnvelope } from '../../landmarks';
+import { half, ellRot, ellAlong, add, cap } from './util';
+
+/** Eyeball pocket radius (eyeball r = 12 mm + 0.8 mm conjunctival gap). */
+export const EYE_POCKET_R = HEAD.eyeRadius + 0.0008;
+/** The pocket only covers the front of the eyeball (z > eye.z − POCKET_BACK) so that the skin shell
+ *  does not wrap the back of the eyeball (which would reach into the orbit / brain envelope). */
+export const POCKET_BACK = 0.003;
+
+/** Hairline plane: scalp lies where y − 0.818·z > 1.654 (front ≈ 1.715, temples ≈ 1.68, nape ≈ 1.58). */
+const HAIR = (): SdfNode => half([0, -1, 0.818], [0, 1.654, 0]);
+/** Occipital part of the scalp: y + 0.9·z < 1.62. */
+const OCC = (): SdfNode => half([0, 1, 0.9], [0, 1.62, 0]);
+
+function cranium(): SdfNode {
+  // the envelope's cerebrum and cerebellum leave a waist at the back; a soft-tissue filler over the
+  // occipital squama/nuchal muscles keeps the back of the head convex
+  const C = S.smooth(0.016,
+    S.offset(brainEnvelope(), 0.0145),
+    S.ellipsoid([0, 1.650, -0.050], [0.056, 0.040, 0.057]),
+  );
+  // region tagging with slightly inflated caps (see util.cap), faded at the hairline
+  // below the hairline the cranium is temple at the sides and forehead only at the front (z > 4.5 cm)
+  return S.union(
+    S.tag(C, 'skin', 'body_temple'),
+    cap(C, 0.0001, 0.012, 'skin', 'body_forehead', half([0, 0, -1], [0, 0, 0.045])),
+    cap(C, 0.0002, 0.012, 'scalp', 'body_scalp', HAIR()),
+    cap(C, 0.0004, 0.012, 'scalp', 'body_occiput', HAIR(), OCC()),
+  );
+}
+
+/** Large left-side volumes of the lateral head and face (mirrored later). */
+function faceMassL(): SdfNode[] {
+  return [
+    // temporal region + skin around the ear canal opening (passes through HEAD.earCanalEntryL)
+    S.ellipsoid([0.0377, 1.629, -0.012], [0.0315, 0.040, 0.048], { l: 'body_temple' }),
+    // mastoid region behind the ear
+    S.ellipsoid([0.040, 1.600, -0.036], [0.022, 0.030, 0.028], { l: 'body_mastoid' }),
+    // lateral orbital rim / zygomatic body (fills the side of the face between the eye and the ear)
+    ellRot([0.049, 1.633, 0.040], [0.019, 0.022, 0.030], 0, 0.45, 0, { l: 'body_cheek' }),
+  ];
+}
+
+/**
+ * Side of the lower face (left): zygomatic arch, skin over the jaw joint, masseter, ramus.
+ * Blended with a smaller radius than the head core so the skin at the ear canal entry stays put.
+ */
+function jawSideL(): SdfNode[] {
+  return [
+    // zygomatic arch (stops ~2 cm in front of the ear canal)
+    S.capsule([0.0565, 1.6265, 0.040], [0.0625, 1.6255, 0.016], 0.0090, { l: 'body_cheek' }),
+    // skin in front of the ear over the jaw joint (tragus region)
+    S.ellipsoid([0.0565, 1.6110, 0.0110], [0.0115, 0.0150, 0.0110], { l: 'body_jaw' }),
+  ];
+}
+
+/** Mandible arch: gonion → chin → gonion. */
+function jawArch(): SdfNode {
+  const half1: [V3, number][] = [
+    [[0.0468, 1.5520, 0.000], 0.0110],
+    [[0.0398, 1.5290, 0.040], 0.0115],
+    [[0.0225, 1.5180, 0.058], 0.0125],
+    [[0.0, 1.5160, 0.0650], 0.0130],
+  ];
+  const pts: V3[] = [], rs: number[] = [];
+  for (const [p, r] of half1) { pts.push(p); rs.push(r); }
+  for (let i = half1.length - 2; i >= 0; i--) { const [p, r] = half1[i]; pts.push([-p[0], p[1], p[2]]); rs.push(r); }
+  return S.tube(pts, rs, { l: 'body_jaw', smooth: 3 });
+}
+
+function midFace(): SdfNode[] {
+  return [
+    // lower head: cheeks, masseters and the space behind the face (egg-shaped, narrowing to the jaw)
+    S.ellipsoid([0, 1.592, 0.010], [0.0565, 0.066, 0.070], { l: 'body_cheek' }),
+    // interior fillers (deep field inside the head and the top of the neck, no voids)
+    S.ellipsoid([0, 1.600, -0.004], [0.046, 0.052, 0.056], { l: 'body_neck' }),
+    S.ellipsoid([0, 1.568, -0.012], [0.046, 0.038, 0.048], { l: 'body_neck' }),
+    // interior of the external nose (keeps the field deep behind the nasal surfaces)
+    S.ellipsoid([0, 1.612, 0.074], [0.015, 0.032, 0.021], { l: 'body_nose' }),
+    // maxillary region / skin of the upper lip (broad front of the dental arch)
+    S.ellipsoid([0, 1.574, 0.0505], [0.043, 0.046, 0.0475], { l: 'body_face' }),
+    // floor of the mouth / under the chin
+    S.ellipsoid([0, 1.524, 0.028], [0.038, 0.0155, 0.040], { l: 'body_jaw' }),
+  ];
+}
+
+function cheekDetailL(): SdfNode[] {
+  return [
+    // malar fat pad ("apple" of the cheek) over the zygoma and the infraorbital rim; it reaches up to
+    // the lower lid so there is no tear-trough hollow under the eye
+    S.ellipsoid([0.0330, 1.6150, 0.0595], [0.0250, 0.0230, 0.0250], { l: 'body_cheek' }),
+    // mid-cheek between the cheekbone and the mouth corner (full, slightly convex: not gaunt)
+    S.ellipsoid([0.0370, 1.5820, 0.0500], [0.0250, 0.0290, 0.0290], { l: 'body_cheek' }),
+    // masseter: from the zygomatic arch down and back to the angle of the jaw
+    ellAlong([0.0520, 1.5800, 0.0195], [0.0088, 0.0400, 0.0200], [-0.117, -0.947, -0.311], { l: 'body_jaw' }),
+    // posterior border of the mandibular ramus
+    S.cone([0.0505, 1.606, 0.004], [0.0468, 1.552, 0.000], 0.0105, 0.0108, { l: 'body_jaw' }),
+    // perioral cheek lateral to the mouth corner (modiolus region)
+    S.ellipsoid([0.0320, 1.5500, 0.0590], [0.0160, 0.0200, 0.0180], { l: 'body_cheek' }),
+    // paranasal soft tissue (alar base → cheek) over the maxilla
+    S.ellipsoid([0.0215, 1.6020, 0.0765], [0.0115, 0.0160, 0.0105], { l: 'body_cheek' }),
+  ];
+}
+
+function lowerFaceDetail(): SdfNode[] {
+  return [
+    // base of the lower lip
+    S.ellipsoid([0, 1.5425, 0.0700], [0.025, 0.0110, 0.0215], { l: 'body_chin' }),
+    // mandible front below the lower lip (mentolabial region)
+    S.ellipsoid([0, 1.5335, 0.0605], [0.035, 0.020, 0.0245], { l: 'body_chin' }),
+    // chin (pogonion ≈ HEAD.chin)
+    S.ellipsoid([0, HEAD.chin[1] - 0.0005, HEAD.chin[2] - 0.0142], [0.0175, 0.0140, 0.0140], { l: 'body_chin' }),
+    // underside of the chin (menton ≈ 7 mm below the mandible's lower border)
+    S.ellipsoid([0, 1.5120, 0.0660], [0.0215, 0.0100, 0.0160], { l: 'body_chin' }),
+  ];
+}
+
+/** Orbital depressions (smooth-subtracted before lids and brows are added). */
+function socketL(): SdfNode {
+  const E = HEAD.eyeL;
+  return S.ellipsoid(add(E, [0.0025, 0.0035, 0.0140]), [0.0152, 0.0110, 0.0098], { l: 'body_eyelids' });
+}
+
+function browsAndLidsL(): SdfNode[] {
+  const E = HEAD.eyeL;
+  return [
+    // medial brow / root of the nose above the inner canthus
+    S.ellipsoid([0.0115, 1.6665, 0.0790], [0.0125, 0.0100, 0.0085], { l: 'body_brow' }),
+    // medial canthus (skin over the frontal process of the maxilla beside the nose root)
+    S.ellipsoid([0.0135, 1.6460, 0.0770], [0.0050, 0.0110, 0.0060], { l: 'body_eyelids' }),
+    // brow ridge (superciliary arch), receding laterally
+    ellRot([0.0280, 1.6672, 0.0742], [0.0205, 0.0070, 0.0088], 0, 0.42, -0.10, { l: 'body_brow' }),
+    // eyelids: a ball slightly larger than the eyeball; the fissure is carved later
+    S.ellipsoid(add(E, [0.0005, 0.0004, 0.0008]), [0.0158, 0.0152, 0.0137], { l: 'body_eyelids' }),
+  ];
+}
+
+function nose(): SdfNode {
+  const l = 'body_nose';
+  const parts = S.smooth(0.0035,
+    // bony / cartilaginous dorsum from the nasion to the tip
+    S.cone([0, 1.6500, 0.0770], [0, 1.6110, 0.1038], 0.0069, 0.0080, { l }),
+    // bony upper third (over the nasal bones and the frontal processes of the maxillae, 2.5–4 mm)
+    ellAlong([0, 1.6390, 0.0818], [0.0150, 0.0175, 0.0112], [0, 0.82, -0.57], { l }),
+    // side walls (upper lateral cartilages) sloping down to the cheeks
+    ellAlong([0, 1.6190, 0.0872], [0.0150, 0.0290, 0.0118], [0, 0.866, -0.5], { l }),
+    // lateral crura over the internal nasal valve (keeps ≥ 2.5 mm of tissue over the airway)
+    S.ellipsoid([0.0082, 1.6050, 0.0972], [0.0058, 0.0080, 0.0060], { l }),
+    S.ellipsoid([-0.0082, 1.6050, 0.0972], [0.0058, 0.0080, 0.0060], { l }),
+    // lobule / nose base (holds the nostrils)
+    S.ellipsoid([0, 1.5985, 0.1028], [0.0142, 0.0085, 0.0112], { l }),
+    // tip: the paired domes of the alar cartilages (pronasale ≈ HEAD.noseTip)
+    S.sphere([0.0040, 1.6040, 0.1106], 0.0062, { l }),
+    S.sphere([-0.0040, 1.6040, 0.1106], 0.0062, { l }),
+    // alae (nostril wings)
+    ellRot([0.0121, 1.5962, 0.0950], [0.0060, 0.0072, 0.0090], 0, -0.38, 0, { l }),
+    ellRot([-0.0121, 1.5962, 0.0950], [0.0060, 0.0072, 0.0090], 0, 0.38, 0, { l }),
+    // columella
+    S.capsule([0, 1.5905, 0.0995], [0, 1.5985, 0.1090], 0.0032, { l }),
+  );
+  // flat underside through the nostril centres: the respiratory module carves the nares there
+  return S.smoothInter(0.0010, parts, half(HEAD.nostrilDir, HEAD.nostrilL, { l }));
+}
+
+/**
+ * Mouth opening: the lips are apart only in the middle — 5.4 mm at the midline (1.1 / 1.5 mm closer
+ * than HEAD.upperLipY / lowerLipY), closing towards ±MOUTH_OPEN_HALF_W; lateral to that the lips
+ * touch up to the corners (HEAD.mouthCornerL). A relaxed, slightly open mouth: only a thin dark gap
+ * shows, the teeth stay behind the lips, and the observer still flies in (digestive/mouth.ts matches).
+ */
+export const UPPER_LIP_Y = HEAD.upperLipY - 0.0011;
+export const LOWER_LIP_Y = HEAD.lowerLipY + 0.0015;
+export const MOUTH_OPEN_HALF_W = 0.0178;
+const LIP_MID = (UPPER_LIP_Y + LOWER_LIP_Y) / 2;
+/** Half gap between the lip edges at x (0 beyond MOUTH_OPEN_HALF_W). */
+const lipHalfGap = (x: number) => 0.5 * (UPPER_LIP_Y - LOWER_LIP_Y) * Math.pow(Math.max(0, 1 - (x / MOUTH_OPEN_HALF_W) ** 2), 0.9);
+/** Height of the line between the lips at x (rises slightly to the corners). */
+const lipLineY = (x: number) => LIP_MID + (HEAD.mouthCornerL[1] - LIP_MID) * Math.min(1, (x / 0.0255) ** 2);
+
+/** Upper or lower lip vermilion as a tapered tube following the dental arch. */
+function lip(upper: boolean): SdfNode {
+  const xs = [-0.0246, -0.0215, -0.019, -0.016, -0.012, -0.008, -0.004, 0, 0.004, 0.008, 0.012, 0.016, 0.019, 0.0215, 0.0246];
+  const pts: V3[] = [], rs: number[] = [];
+  for (const x of xs) {
+    const u = Math.min(1, Math.abs(x) / 0.0255);
+    const body = Math.pow(Math.max(0, 1 - u * u), 0.6);
+    if (upper) {
+      const r = 0.0013 + 0.0033 * body;
+      const zf = 0.0712 + Math.sqrt(0.028 * 0.028 - x * x);           // front of the lip
+      const yEdge = lipLineY(x) + lipHalfGap(x);                        // lower edge of the upper lip
+      // Cupid's bow: slight dip of the upper border at the midline
+      pts.push([x, yEdge + r - 0.0004 * Math.exp(-(x * x) / 0.00002), zf - r]);
+      rs.push(r);
+    } else {
+      const r = 0.0011 + 0.0029 * body;
+      const zf = 0.0690 + Math.sqrt(0.027 * 0.027 - x * x);
+      const yEdge = lipLineY(x) - lipHalfGap(x);                        // upper edge of the lower lip
+      pts.push([x, yEdge - r, zf - r]);
+      rs.push(r);
+    }
+  }
+  return S.tube(pts, rs, { t: 'lip', l: 'body_lips', smooth: 3 });
+}
+
+/** Almond palpebral fissure + eyeball pocket for the LEFT eye. */
+function eyeCarveL(): SdfNode {
+  const E = HEAD.eyeL;
+  // conjunctival sac: pale pink (the bulbar conjunctiva is transparent over the white sclera, a
+  // saturated red lining read as "red eyes" at a distance)
+  const pocket = S.tag(S.inter(
+    S.sphere(E, EYE_POCKET_R),
+    half([0, 0, -1], [0, 0, E[2] - POCKET_BACK]),
+  ), 'middle_ear_mucosa', 'body_conjunctiva');
+  // fissure = intersection of two cylinders along +Z (upper and lower lid margins), tilted so the
+  // lateral canthus is ~2 mm higher than the medial one. Opening ≈ 28 × 10 mm.
+  const tilt = 0.07;
+  const c = Math.cos(tilt), s = Math.sin(tilt);
+  const z0 = E[2] + 0.0025, z1 = E[2] + 0.030;
+  const cyl = (u: number, v: number, r: number) => {
+    const du = u * c - v * s, dv = u * s + v * c;
+    return S.cylinder([E[0] + du, E[1] + dv, z0], [E[0] + du, E[1] + dv, z1], r);
+  };
+  const fissure = S.tag(S.inter(
+    cyl(0.0008, -0.0133, 0.0193), // upper lid margin (apex 6 mm above the centre)
+    cyl(0.0008, 0.0225, 0.0265),  // lower lid margin (apex 4 mm below)
+  ), 'skin_dark', 'body_eyelids'); // darker lid margins read as the lash line
+  return S.union(pocket, fissure);
+}
+
+/**
+ * Mouth slit between the lips: an almond (lens) in the front view — intersection of two large
+ * cylinders along Z (exact distance field) — from just behind the lips to in front of them.
+ */
+function mouthSlit(): SdfNode {
+  const yc = LIP_MID;
+  const s = (UPPER_LIP_Y - LOWER_LIP_Y) / 2;         // half gap at the midline
+  const c = MOUTH_OPEN_HALF_W;                          // half width of the opening
+  const R = (c * c + s * s) / (2 * s);
+  // from the back of the lips forwards only (the oral lumen opens the rest): a lens reaching
+  // further back would leave a shallow field behind the closed lateral parts of the lips
+  const z0 = 0.079, z1 = 0.120;
+  return S.tag(S.inter(
+    S.cylinder([0, yc + s - R, z0], [0, yc + s - R, z1], R),
+    S.cylinder([0, yc - s + R, z0], [0, yc - s + R, z1], R),
+  ), 'oral_mucosa', 'body_lips');
+}
+
+/**
+ * Lacrimal caruncle + semilunar fold in the medial angle of the LEFT eye: a small pink mound that
+ * fills the medial canthus (it also hides the medial rectus, which inserts only 5.5 mm behind the
+ * limbus, from view through the corner of the fissure). Kept ≥ 0.5 mm off the eyeball.
+ */
+function caruncleL(): SdfNode {
+  const E = HEAD.eyeL;
+  return S.ellipsoid(add(E, [-0.0130, -0.0009, 0.0058]), [0.0015, 0.0020, 0.0024], { t: 'mucosa', l: 'body_conjunctiva' });
+}
+
+export function buildHead(): SdfNode {
+  const core = S.smooth(0.020, cranium(), jawArch(), ...faceMassL().map((n) => S.bilateral(n)), ...midFace());
+  const sides = S.smooth(0.010, core, ...jawSideL().map((n) => S.bilateral(n)));
+  const cheeks = S.smooth(0.019, sides, ...cheekDetailL().map((n) => S.bilateral(n)));
+  const lower = S.smooth(0.009, cheeks, ...lowerFaceDetail());
+  // a wide blend keeps the orbital hollow soft (a tight crease meshed as a dark ring at coarse LOD)
+  const socketed = S.subtract(lower, S.bilateral(socketL()), 0.008);
+  const eyes = S.smooth(0.009, socketed, ...browsAndLidsL().map((n) => S.bilateral(n)));
+  const withNose = S.smooth(0.0045, eyes, nose());
+  // philtral columns: two low ridges from the Cupid's bow peaks up to the columella base
+  const philtrum = S.bilateral(S.capsule([0.0041, 1.5655, 0.0955], [0.0031, 1.5860, 0.0970], 0.0016, { l: 'body_face' }));
+  const withPhiltrum = S.smooth(0.0028, withNose, philtrum);
+  const withLips = S.smooth(0.0024, withPhiltrum, lip(true), lip(false));
+  const carve = S.union(eyeCarveL(), S.mirrorX(eyeCarveL()), mouthSlit());
+  return S.smooth(0.0006, S.subtract(withLips, carve, 0.0008), S.bilateral(caruncleL()));
+}

@@ -1,0 +1,126 @@
+/**
+ * Tiny DOM helpers for the overlay (no framework).
+ */
+
+type Child = Node | string | number | null | undefined | false;
+type AttrValue = string | number | boolean | null | undefined;
+export type Attrs = Record<string, AttrValue | ((e: Event) => void)>;
+
+function apply(el: Element, attrs: Attrs | null | undefined, children: Child[]): void {
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (typeof v === 'function') {
+        el.addEventListener(k.replace(/^on/, '').toLowerCase(), v as EventListener);
+      } else if (k === 'class') {
+        el.setAttribute('class', String(v));
+      } else if (v === true) {
+        el.setAttribute(k, '');
+      } else {
+        el.setAttribute(k, String(v));
+      }
+    }
+  }
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    el.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
+  }
+}
+
+/** Create an HTML element. Attributes starting with `on` and holding a function become listeners. */
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K, attrs?: Attrs | null, ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  apply(el, attrs, children);
+  return el;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Create an SVG element. */
+export function s<K extends keyof SVGElementTagNameMap>(
+  tag: K, attrs?: Attrs | null, ...children: Child[]
+): SVGElementTagNameMap[K] {
+  const el = document.createElementNS(SVG_NS, tag);
+  apply(el, attrs, children);
+  return el;
+}
+
+/** Set textContent only when it changes (avoids layout work in the 10 Hz HUD update). */
+export function setText(el: Element, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+/** Toggle a boolean attribute only when it changes. */
+export function setFlag(el: Element, name: string, on: boolean): void {
+  if (el.hasAttribute(name) !== on) el.toggleAttribute(name, on);
+}
+
+/** Render key caps: ['W','A'] → <kbd>W</kbd>/<kbd>A</kbd>. */
+export function kbds(keys: string[], chord = false): DocumentFragment {
+  const f = document.createDocumentFragment();
+  keys.forEach((k, i) => {
+    if (i > 0) f.appendChild(h('span', { class: 'hv-kbd-sep', 'aria-hidden': 'true' }, chord ? '+' : '/'));
+    f.appendChild(h('kbd', { class: 'hv-kbd' }, k));
+  });
+  return f;
+}
+
+/** Elements that can take keyboard focus inside `root` (visible ones only). */
+export function focusables(root: Element): HTMLElement[] {
+  const sel = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+  return Array.from(root.querySelectorAll<HTMLElement>(sel)).filter(
+    (el) => el.offsetParent !== null || el.getClientRects().length > 0,
+  );
+}
+
+/** Keep Tab / Shift+Tab focus inside `root`. Returns true when the event was handled. */
+export function trapTab(e: KeyboardEvent, root: Element): boolean {
+  if (e.key !== 'Tab') return false;
+  const list = focusables(root);
+  if (list.length === 0) { e.preventDefault(); return true; }
+  const first = list[0], last = list[list.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  const inside = !!active && active !== root && root.contains(active);
+  if (e.shiftKey && (active === first || !inside)) { e.preventDefault(); last.focus(); return true; }
+  if (!e.shiftKey && (active === last || !inside)) { e.preventDefault(); first.focus(); return true; }
+  return true;
+}
+
+/** Whether a keyboard event comes from a text-entry control (shortcuts must not fire). */
+export function isTyping(e: Event): boolean {
+  const t = e.target as HTMLElement | null;
+  if (!t) return false;
+  if (t.isContentEditable) return true;
+  if (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return true;
+  if (t.tagName === 'INPUT') {
+    const type = (t as HTMLInputElement).type;
+    return type !== 'checkbox' && type !== 'radio' && type !== 'button' && type !== 'range';
+  }
+  return false;
+}
+
+let reducedMotion: MediaQueryList | null | undefined;
+export function prefersReducedMotion(): boolean {
+  if (reducedMotion === undefined) {
+    try { reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)'); } catch { reducedMotion = null; }
+  }
+  return !!reducedMotion?.matches;
+}
+
+/** localStorage helpers that never throw (private mode, disabled storage). */
+export const storage = {
+  get(key: string): string | null {
+    try { return window.localStorage.getItem(key); } catch { return null; }
+  },
+  set(key: string, value: string): void {
+    try { window.localStorage.setItem(key, value); } catch { /* ignore */ }
+  },
+};
+
+let uid = 0;
+/** Unique id for aria / svg references. */
+export function nextId(prefix: string): string {
+  return `${prefix}-${++uid}`;
+}

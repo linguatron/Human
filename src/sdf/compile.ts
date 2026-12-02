@@ -1,0 +1,288 @@
+/**
+ * Compile an authoring SdfNode tree into the evaluation form (CNode):
+ *  - resolve tissue/label keys to numeric ids (outermost `tag` wins, otherwise leaf's own, otherwise default)
+ *  - drop `tag` nodes
+ *  - split long tubes into short leaves (better culling)
+ *  - flatten nested unions with identical k and group large unions into a BVH
+ *  - attach conservative bounding boxes to every node
+ *  - re-express ellipsoids whose matrix is not a rotation (sheared / scaled frames) by their
+ *    principal axes: the same solid, but a proper rotation, so bounds and distance estimates hold
+ */
+import type { SdfNode, CNode, CPrim, COp, Box, V3, Tube, M3 } from './types';
+import { isPrim, isCPrim, INF_BOX } from './types';
+import { boxUnion, boxInter, boxExpand, dist, m3orthoError, m3inverse, m3transpose, symEigen3 } from './math';
+
+export interface Resolver {
+  tissue(key: string | undefined): number;
+  label(key: string | undefined): number;
+}
+
+export interface CompileOptions {
+  /** Default tissue key when nothing specifies one. */
+  defaultTissue?: string;
+  /** Max segments per tube leaf. */
+  tubeChunk?: number;
+  /** Max children per union group before BVH grouping. */
+  maxUnionFanout?: number;
+}
+
+const TUBE_CHUNK = 6;
+const FANOUT = 6;
+
+export function compile(root: SdfNode, res: Resolver, opts: CompileOptions = {}): CNode {
+  const tubeChunk = opts.tubeChunk ?? TUBE_CHUNK;
+  const fanout = opts.maxUnionFanout ?? FANOUT;
+
+  function rec(n: SdfNode, ovT: string | undefined, ovL: string | undefined, defT: string | undefined, defL: string | undefined): CNode {
+    if (isPrim(n)) {
+      const tid = res.tissue(ovT ?? n.t ?? defT);
+      const lid = res.label(ovL ?? n.l ?? defL);
+      if (n.k === 'tube') return compileTube(n, tid, lid, tubeChunk);
+      const { t: _t, l: _l, ...rest } = n as typeof n & { t?: string; l?: string };
+      const p = { ...rest, tid, lid, bb: [0, 0, 0, 0, 0, 0] as Box } as CPrim;
+      if (p.k === 'ellipsoid' && p.m) orthonormalizeEllipsoid(p);
+      p.bb = primBox(p);
+      return p;
+    }
+    switch (n.op) {
+      case 'tag': {
+        // outermost override wins: only set if no override yet
+        return rec(n.ch, ovT ?? n.t, ovL ?? n.l, defT, defL);
+      }
+      case 'union': {
+        const k = n.k ?? 0;
+        const kids: CNode[] = [];
+        for (const c of n.ch) {
+          const cc = rec(c, ovT, ovL, defT, defL);
+          // flatten nested unions with the same blend radius
+          if (!isCPrim(cc) && cc.op === 'union' && cc.k === k) kids.push(...cc.ch);
+          else kids.push(cc);
+        }
+        return makeUnion(kids, k, fanout);
+      }
+      case 'inter': {
+        const k = n.k ?? 0;
+        const ch = n.ch.map((c) => rec(c, ovT, ovL, defT, defL));
+        let bb = ch[0].bb;
+        for (let i = 1; i < ch.length; i++) bb = boxInter(bb, ch[i].bb);
+        return { op: 'inter', ch, k, bb: boxExpand(bb, k * 0.25) };
+      }
+      case 'sub': {
+        const k = n.k ?? 0;
+        const a = rec(n.a, ovT, ovL, defT, defL);
+        const b = rec(n.b, ovT, ovL, defT, defL);
+        return { op: 'sub', a, b, k, bb: boxExpand(a.bb, k * 0.25) };
+      }
+      case 'shell': {
+        const ch = rec(n.ch, ovT, ovL, defT, defL);
+        return { op: 'shell', ch, t: n.t, bb: boxExpand(ch.bb, n.t) };
+      }
+      case 'offset': {
+        const ch = rec(n.ch, ovT, ovL, defT, defL);
+        return { op: 'offset', ch, r: n.r, bb: boxExpand(ch.bb, Math.max(n.r, 0)) };
+      }
+      case 'neg': {
+        const ch = rec(n.ch, ovT, ovL, defT, defL);
+        return { op: 'neg', ch, bb: INF_BOX };
+      }
+      case 'disp': {
+        const ch = rec(n.ch, ovT, ovL, defT, defL);
+        return {
+          op: 'disp', ch, fn: n.fn, amp: n.amp, freq: n.freq,
+          axis: n.axis ?? [0, 1, 0], seed: n.seed ?? 0, bb: boxExpand(ch.bb, Math.abs(n.amp)),
+        };
+      }
+    }
+  }
+  return rec(root, undefined, undefined, opts.defaultTissue, undefined);
+}
+
+function makeUnion(kids: CNode[], k: number, fanout: number): CNode {
+  if (kids.length === 1) return kids[0];
+  if (kids.length <= fanout) {
+    let bb = kids[0].bb;
+    for (let i = 1; i < kids.length; i++) bb = boxUnion(bb, kids[i].bb);
+    return { op: 'union', ch: kids, k, bb: boxExpand(bb, k * 0.25) };
+  }
+  // BVH grouping: split along the longest axis of centroid bounds at the median.
+  // Unbounded children (planes, complements) stay at the top level.
+  const bounded = kids.filter((c) => c.bb[3] - c.bb[0] < 1e8);
+  const unbounded = kids.filter((c) => c.bb[3] - c.bb[0] >= 1e8);
+  const groups = splitGroups(bounded, fanout);
+  const ch: CNode[] = groups.map((g) => makeUnion(g, k, fanout));
+  ch.push(...unbounded);
+  let bb = ch[0].bb;
+  for (let i = 1; i < ch.length; i++) bb = boxUnion(bb, ch[i].bb);
+  return { op: 'union', ch, k, bb: boxExpand(bb, k * 0.25) };
+}
+
+function splitGroups(items: CNode[], fanout: number): CNode[][] {
+  if (items.length <= fanout) return items.map((i) => [i]);
+  // recursive binary split until we have ≤ fanout groups, each group then recursed by makeUnion
+  let groups: CNode[][] = [items];
+  while (groups.length < fanout) {
+    // split the largest group
+    let gi = 0;
+    for (let i = 1; i < groups.length; i++) if (groups[i].length > groups[gi].length) gi = i;
+    const g = groups[gi];
+    if (g.length <= 1) break;
+    const cen = g.map((c) => [(c.bb[0] + c.bb[3]) / 2, (c.bb[1] + c.bb[4]) / 2, (c.bb[2] + c.bb[5]) / 2] as V3);
+    let axis = 0, best = -1;
+    for (let a = 0; a < 3; a++) {
+      let lo = Infinity, hi = -Infinity;
+      for (const c of cen) { lo = Math.min(lo, c[a]); hi = Math.max(hi, c[a]); }
+      if (hi - lo > best) { best = hi - lo; axis = a; }
+    }
+    const idx = g.map((_, i) => i).sort((i, j) => cen[i][axis] - cen[j][axis]);
+    const half = Math.floor(idx.length / 2);
+    const A = idx.slice(0, half).map((i) => g[i]);
+    const B = idx.slice(half).map((i) => g[i]);
+    groups.splice(gi, 1, A, B);
+  }
+  return groups;
+}
+
+function compileTube(n: Tube, tid: number, lid: number, chunk: number): CNode {
+  const pts = n.pts, r = n.r;
+  // cumulative arc length
+  const len: number[] = [0];
+  for (let i = 1; i < pts.length; i++) len.push(len[i - 1] + dist(pts[i - 1], pts[i]));
+  const s0 = n.s0 ?? 0;
+  const leaves: CNode[] = [];
+  if (pts.length === 1) {
+    const p: CPrim = { k: 'sphere', c: pts[0], r: r[0], tid, lid, bb: [0, 0, 0, 0, 0, 0] } as CPrim;
+    p.bb = primBox(p);
+    return p;
+  }
+  for (let i = 0; i < pts.length - 1; i += chunk) {
+    const j = Math.min(i + chunk, pts.length - 1);
+    const sp = pts.slice(i, j + 1), sr = r.slice(i, j + 1), sl = len.slice(i, j + 1);
+    const leaf = {
+      k: 'tube', pts: sp, r: sr, len: sl.map((x) => x - sl[0]), s0: s0 + sl[0],
+      ringAmp: n.ringAmp ?? 0, ringPeriod: n.ringPeriod ?? 1, tid, lid, bb: [0, 0, 0, 0, 0, 0] as Box,
+    } as CPrim;
+    leaf.bb = primBox(leaf);
+    leaves.push(leaf);
+  }
+  return makeUnion(leaves, 0, FANOUT);
+}
+
+// ───────── primitive frames ─────────
+/** Tolerance for treating a world→local matrix as a rotation. */
+const ORTHO_EPS = 1e-9;
+
+/**
+ * An ellipsoid {p : |m(p − c) / r| ≤ 1} with a general (non-rotation) m is still an ellipsoid:
+ * c + A·u, |u| ≤ 1, A = m⁻¹·diag(r). Replace m, r by its principal frame (A·Aᵀ = U·diag(r'²)·Uᵀ,
+ * m' = Uᵀ): exactly the same solid, and the distance estimate / bounds assume a rotation.
+ */
+function orthonormalizeEllipsoid(p: Extract<CPrim, { k: 'ellipsoid' }>): void {
+  const m = p.m!;
+  if (m3orthoError(m) < ORTHO_EPS) return;
+  const inv = m3inverse(m);
+  if (!inv) return; // degenerate frame: leave it (bounds treat it as unbounded)
+  const r = p.r;
+  const A: M3 = [
+    inv[0] * r[0], inv[1] * r[1], inv[2] * r[2],
+    inv[3] * r[0], inv[4] * r[1], inv[5] * r[2],
+    inv[6] * r[0], inv[7] * r[1], inv[8] * r[2],
+  ];
+  const AAt = [0, 0, 0, 0, 0, 0, 0, 0, 0] as M3;
+  for (let i = 0; i < 3; i++)
+    for (let j = 0; j < 3; j++)
+      AAt[i * 3 + j] = A[i * 3] * A[j * 3] + A[i * 3 + 1] * A[j * 3 + 1] + A[i * 3 + 2] * A[j * 3 + 2];
+  const { val, vec } = symEigen3(AAt);
+  const rr: V3 = [Math.sqrt(Math.max(val[0], 0)), Math.sqrt(Math.max(val[1], 0)), Math.sqrt(Math.max(val[2], 0))];
+  if (!(rr[0] > 0 && rr[1] > 0 && rr[2] > 0)) return;
+  p.r = rr;
+  p.m = vec;
+}
+
+/** Local→world linear map of a frame: mᵀ for rotations, m⁻¹ otherwise (null = degenerate). */
+function localToWorld(m: M3): M3 | null {
+  return m3orthoError(m) < ORTHO_EPS ? m3transpose(m) : m3inverse(m);
+}
+
+// ───────── primitive bounds ─────────
+const HUGE: V3 = [1e9, 1e9, 1e9];
+
+function rotExtent(m: M3 | undefined, h: V3): V3 {
+  // world half-extent of a local box with half sizes h: e_i = Σ_j |R_ij| h_j, R = local→world
+  if (!m) return h;
+  const R = localToWorld(m);
+  if (!R) return HUGE;
+  return [
+    Math.abs(R[0]) * h[0] + Math.abs(R[1]) * h[1] + Math.abs(R[2]) * h[2],
+    Math.abs(R[3]) * h[0] + Math.abs(R[4]) * h[1] + Math.abs(R[5]) * h[2],
+    Math.abs(R[6]) * h[0] + Math.abs(R[7]) * h[1] + Math.abs(R[8]) * h[2],
+  ];
+}
+
+function around(c: V3, e: V3): Box {
+  return [c[0] - e[0], c[1] - e[1], c[2] - e[2], c[0] + e[0], c[1] + e[1], c[2] + e[2]];
+}
+
+export function primBox(p: CPrim): Box {
+  switch (p.k) {
+    case 'sphere': return around(p.c, [p.r, p.r, p.r]);
+    case 'ellipsoid': {
+      if (!p.m) return around(p.c, p.r);
+      const R = localToWorld(p.m), r = p.r;
+      if (!R) return around(p.c, HUGE);
+      // exact AABB of the ellipsoid c + R·diag(r)·u, |u| ≤ 1: e_i = sqrt(Σ_j (R_ij r_j)^2)
+      const e: V3 = [0, 0, 0];
+      for (let i = 0; i < 3; i++) {
+        let s = 0;
+        for (let j = 0; j < 3; j++) { const v = R[i * 3 + j] * r[j]; s += v * v; }
+        e[i] = Math.sqrt(s);
+      }
+      return around(p.c, e);
+    }
+    case 'capsule': case 'cylinder': {
+      const r = p.r;
+      return [
+        Math.min(p.a[0], p.b[0]) - r, Math.min(p.a[1], p.b[1]) - r, Math.min(p.a[2], p.b[2]) - r,
+        Math.max(p.a[0], p.b[0]) + r, Math.max(p.a[1], p.b[1]) + r, Math.max(p.a[2], p.b[2]) + r,
+      ];
+    }
+    case 'cone': return [
+      Math.min(p.a[0] - p.ra, p.b[0] - p.rb), Math.min(p.a[1] - p.ra, p.b[1] - p.rb), Math.min(p.a[2] - p.ra, p.b[2] - p.rb),
+      Math.max(p.a[0] + p.ra, p.b[0] + p.rb), Math.max(p.a[1] + p.ra, p.b[1] + p.rb), Math.max(p.a[2] + p.ra, p.b[2] + p.rb),
+    ];
+    case 'box': {
+      return around(p.c, rotExtent(p.m, p.h));
+    }
+    case 'torus': {
+      const e = rotExtent(p.m, [p.R + p.r, p.r, p.R + p.r]);
+      return around(p.c, e);
+    }
+    case 'arc': {
+      const e = rotExtent(p.m, [p.R + p.r, p.R + p.r, p.r]);
+      return around(p.c, e);
+    }
+    case 'tube': {
+      const amp = Math.max(0, p.ringAmp ?? 0);
+      let bb: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < p.pts.length; i++) {
+        const q = p.pts[i], r = p.r[i] * (1 + amp);
+        bb = [
+          Math.min(bb[0], q[0] - r), Math.min(bb[1], q[1] - r), Math.min(bb[2], q[2] - r),
+          Math.max(bb[3], q[0] + r), Math.max(bb[4], q[1] + r), Math.max(bb[5], q[2] + r),
+        ];
+      }
+      return bb;
+    }
+    case 'plane': return INF_BOX;
+  }
+}
+
+/** Count compiled leaves. */
+export function countLeaves(n: CNode): number {
+  if (isCPrim(n)) return 1;
+  const o = n as COp;
+  switch (o.op) {
+    case 'union': case 'inter': return o.ch.reduce((s, c) => s + countLeaves(c), 0);
+    case 'sub': return countLeaves(o.a) + countLeaves(o.b);
+    default: return countLeaves(o.ch);
+  }
+}

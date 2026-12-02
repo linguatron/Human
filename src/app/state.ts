@@ -1,0 +1,127 @@
+/**
+ * Global application state (settings + live observer info) with a tiny event emitter.
+ * Owned by App; read by every subsystem.
+ */
+import type { LayerId, LabelDef } from '../anatomy/types';
+
+export type QualityId = 'low' | 'medium' | 'high' | 'ultra';
+
+export interface QualityPreset {
+  id: QualityId;
+  name: string;
+  /** Cells per LOD chunk edge. */
+  chunkRes: number;
+  /** Screen-space error target: a node splits while its cells project larger than this (CSS px). */
+  pixelError: number;
+  /** Triangle budget of the LOD meshes: beyond it the error target is relaxed (far / hidden first). */
+  triBudget: number;
+  /** Max octree depth below the 0.25 m top-level nodes. */
+  maxDepth: number;
+  /** Micro-structure density multiplier. */
+  microDensity: number;
+  /** Max device pixel ratio. */
+  pixelRatio: number;
+}
+
+export const QUALITY: QualityPreset[] = [
+  { id: 'low', name: 'Низкое', chunkRes: 16, pixelError: 6, triBudget: 800_000, maxDepth: 6, microDensity: 0.35, pixelRatio: 1 },
+  { id: 'medium', name: 'Среднее', chunkRes: 24, pixelError: 3.5, triBudget: 1_600_000, maxDepth: 7, microDensity: 0.6, pixelRatio: 1.5 },
+  { id: 'high', name: 'Высокое', chunkRes: 32, pixelError: 2.5, triBudget: 3_000_000, maxDepth: 8, microDensity: 1.0, pixelRatio: 2 },
+  { id: 'ultra', name: 'Ультра', chunkRes: 40, pixelError: 1.75, triBudget: 5_000_000, maxDepth: 9, microDensity: 1.6, pixelRatio: 3 },
+];
+
+export const MIN_SCALE = 5e-6;
+export const MAX_SCALE = 2.0;
+
+export type Region = {
+  lid: number;
+  label: LabelDef | null;
+  /** outside the body / inside a cavity (lumen) / inside the body cavity between organs / inside a solid (noclip). */
+  where: 'outside' | 'lumen' | 'cavity' | 'solid';
+  /** Layer of the solid the camera is in (where === 'solid'). */
+  layer?: LayerId;
+};
+
+export interface StateFields {
+  quality: QualityPreset;
+  layers: Record<LayerId, boolean>;
+  xray: boolean;
+  collision: boolean;
+  autoScale: boolean;
+  headlamp: boolean;
+  /** Observer size chosen by the user (metres). */
+  userScale: number;
+  /** Observer size actually used (≤ userScale when auto-scale shrinks it). */
+  effectiveScale: number;
+  /** Current speed (m/s). */
+  speed: number;
+  region: Region;
+  /** 0 = outside the body, 1 = deep inside. */
+  insideness: number;
+  /** Pointer locked & flying. */
+  flying: boolean;
+}
+
+type Listener = (key: keyof StateFields, state: AppState) => void;
+
+export class AppState implements StateFields {
+  quality = QUALITY[1];
+  layers: Record<LayerId, boolean> = { body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true };
+  xray = false;
+  collision = true;
+  autoScale = true;
+  headlamp = true;
+  userScale = 0.25;
+  effectiveScale = 0.25;
+  speed = 0;
+  region: Region = { lid: 0, label: null, where: 'outside' };
+  insideness = 0;
+  flying = false;
+
+  private listeners: Listener[] = [];
+
+  on(fn: Listener): () => void {
+    this.listeners.push(fn);
+    return () => { this.listeners = this.listeners.filter((l) => l !== fn); };
+  }
+
+  /** Set a field and notify listeners (no-op if unchanged for primitives). */
+  set<K extends keyof StateFields>(key: K, value: StateFields[K]): void {
+    if (this[key] === value && typeof value !== 'object') return;
+    (this as StateFields)[key] = value;
+    for (const l of this.listeners) l(key, this);
+  }
+
+  setLayer(layer: LayerId, on: boolean): void {
+    this.layers = { ...this.layers, [layer]: on };
+    for (const l of this.listeners) l('layers', this);
+  }
+
+  /** Persist user-facing settings (quality, toggles) in localStorage. */
+  save(): void {
+    try {
+      localStorage.setItem('hv-settings', JSON.stringify({
+        quality: this.quality.id, xray: this.xray, collision: this.collision, autoScale: this.autoScale,
+        headlamp: this.headlamp, layers: this.layers,
+      }));
+    } catch { /* ignore */ }
+  }
+
+  load(): void {
+    try {
+      const s = JSON.parse(localStorage.getItem('hv-settings') ?? 'null');
+      if (!s) return;
+      this.quality = QUALITY.find((q) => q.id === s.quality) ?? this.quality;
+      // saved values are untrusted: accept only real booleans
+      this.xray = s.xray === true;
+      this.collision = typeof s.collision === 'boolean' ? s.collision : true;
+      this.autoScale = typeof s.autoScale === 'boolean' ? s.autoScale : true;
+      this.headlamp = typeof s.headlamp === 'boolean' ? s.headlamp : true;
+      if (s.layers && typeof s.layers === 'object') {
+        const L = { ...this.layers };
+        for (const id of Object.keys(L) as LayerId[]) if (typeof s.layers[id] === 'boolean') L[id] = s.layers[id];
+        this.layers = L;
+      }
+    } catch { /* ignore */ }
+  }
+}

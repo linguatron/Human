@@ -1,0 +1,779 @@
+/**
+ * Chunk mesher: compiled SDF layer + cubic node box → triangle mesh with tissue attributes.
+ * Pure TypeScript (no DOM / three.js): runs in the mesher Web Workers and in Node tests.
+ *
+ * Pipeline per layer (docs/ARCHITECTURE.md §5.1):
+ *  1. Cull the layer tree for the node box + apron (cull.ts: interval bounds + exact dominance +
+ *     margin pruning — the mesher's stronger version of sdf/prune) → EMPTY / FULL ⇒ empty chunk.
+ *  2. Distance grid of (res+3)³ samples (1-cell apron on every side), evaluated in adaptively culled
+ *     sub-blocks: every block gets its own reduced tree, so a sample only pays for the primitives
+ *     near it. Blocks that cull to EMPTY / FULL are filled with ±margin (provably beyond it).
+ *  3. Emptiness: min |d| over the grid > 0.87·cell·1.5 ⇒ no surface in the box (children not needed).
+ *  4. Naive Surface Nets (surfaceNets.ts) on the sign of the grid.
+ *  5. Vertex refinement: one Newton step towards the zero set, with d and ∇d from the plane fitted
+ *     through 4 tetrahedral taps (eps = 0.3·cell; exact for linear fields even when float32 rounding
+ *     perturbs the tap positions). Vertices are processed in groups of VGROUP³ cells whose trees are
+ *     culled from 8³-cell super-group trees, culled in turn from the chunk tree.
+ *  6. Normal = that normalised SDF gradient (the gradient of a distance field is constant along the
+ *     normal ray, so it equals the gradient at the refined vertex).
+ *  7. BatchEvaluator.mat at the final vertices → colour + roughness/wetness/bump + pattern id.
+ *  8. Optional occlusion statistics (`occFields`): the hull maximum and the minimum distance to each
+ *     lumen system over the vertices, for the LOD manager's per-layer occlusion test.
+ *
+ * Thin walls: a wall thinner than ~2 cells falls between the samples and shatters into holes (the
+ * 4 mm skin shell at 1 cm cells, 1–3 mm lumen walls, the 1 mm sclera). With `minThickness` set and
+ * cells coarser than T = THICK_CELLS·cell > minThickness, the tree is rewritten by thicken.ts so that
+ * walls are at least T thick (lumen walls and hollowings grow into the cavity, or outwards within
+ * the skin band so openings stay open; carved features stay exact). At cells finer than the
+ * thinnest wall the tree is untouched — geometry near the camera is exact. Materials always come
+ * from the untouched tree, so a thickened inner wall keeps its lining tissue.
+ *
+ * Thin solids: a solid thinner than about one cell (nerves, small vessels, ribs and phalanges at
+ * 1 cm cells, the iris, eyelid margins) breaks into flecks. With `inflateCells` set, inflate.ts raises
+ * every primitive thinner than R = inflateCells·cell to R in the tree that decides the SIGN grid
+ * (topology, emptiness) — every point of such a primitive has an inside sample within reach, so it
+ * stays continuous — while vertices are refined onto the un-inflated surface (≤ R away, within one
+ * Newton step), so it keeps its real width. Cells finer than every feature change nothing.
+ *
+ * Seams: faces are generated for the node's own edges (the "core", an exact partition between
+ * same-size neighbours, which share vertices bit-for-bit up to float rounding) plus one extra ring
+ * on the +x/+y/+z sides (the "skirts"). Skirts are sorted into 7 classes (bit a = +axis a) so the
+ * renderer can draw them only where the neighbour across that side has a different LOD — then the
+ * two meshes overlap by about a cell and no crack can open.
+ *
+ * Positions are LOCAL to the node min corner (mesh.position = node min) — keeps float32 precision
+ * at micrometre scales.
+ */
+import type { Box, CNode, COp } from '../sdf/types';
+import { isCPrim } from '../sdf/types';
+import { BatchEvaluator, CH } from '../sdf/evalBatch';
+import { cull, EMPTY, FULL, type XSub } from './cull';
+import { DistEvaluator } from './evalDist';
+import { thickenTree } from './thicken';
+import { inflateThin } from './inflate';
+
+export { thickenTree, inflateThin };
+import { IntList, QuadList, extractQuads, massPoints, resetCellVerts } from './surfaceNets';
+
+/** Number of face classes: 0 = core, 1..7 = skirt combinations (bit0 +x, bit1 +y, bit2 +z). */
+export const FACE_CLASSES = 8;
+
+/** Mesh of one layer of one chunk. All arrays are freshly allocated (transferable). */
+export interface ChunkMeshData {
+  vertexCount: number;
+  /** vec3, LOCAL to the node min corner. */
+  position: Float32Array;
+  /** vec3, unit length, pointing outwards (direction of increasing distance). */
+  normal: Float32Array;
+  /** vec3, linear RGB. */
+  color: Float32Array;
+  /** vec4: roughness, wetness, bump, patternId. */
+  mat: Float32Array;
+  /** Triangles sorted by face class. */
+  index: Uint16Array | Uint32Array;
+  /** Index offsets of the face classes: class k = index[classStart[k] .. classStart[k+1]); length 9. */
+  classStart: Uint32Array;
+  /** Local AABB [minX, minY, minZ, maxX, maxY, maxZ]. */
+  bbox: Float32Array;
+  /** Local bounding sphere [cx, cy, cz, r]. */
+  sphere: Float32Array;
+  /**
+   * Occlusion statistics over the vertices (see ChunkMesher occlusion fields): [max hull value,
+   * min distance to occlusion field 0, 1, …], each clamped to ±OCC_CAP cells. Absent when the mesher
+   * has no fields.
+   */
+  occ?: Float32Array;
+}
+
+export interface LayerMeshResult {
+  /** No surface inside the node box: the node needs no mesh and no children for this layer. */
+  empty: boolean;
+  /** Null when empty, or when the surface produced no faces at this resolution. */
+  mesh: ChunkMeshData | null;
+}
+
+/** Trees a layer is meshed with at one cell size (see ChunkMesher.treesFor). */
+export interface MeshTrees {
+  /** Decides the sign grid: thin walls thickened, thin solids inflated. */
+  sign: CNode;
+  /** Vertex refinement: thin walls thickened only. */
+  geo: CNode;
+}
+
+/** Profiling counters (milliseconds / counts), accumulated over calls. */
+export interface MeshTiming {
+  prune: number;
+  grid: number;
+  nets: number;
+  refine: number;
+  build: number;
+  total: number;
+  samples: number;
+  blocks: number;
+  vertices: number;
+  triangles: number;
+  /** Primitive evaluations for distances (points × leaves): a load-independent work measure. */
+  evals: number;
+  /** …of which spent on vertex refinement. */
+  evalsRefine: number;
+}
+
+export function newTiming(): MeshTiming {
+  return { prune: 0, grid: 0, nets: 0, refine: 0, build: 0, total: 0, samples: 0, blocks: 0, vertices: 0, triangles: 0, evals: 0, evalsRefine: 0 };
+}
+
+// ── tunables (in cells) ──
+/** Values within ±MARGIN cells of the surface are exact after culling. Must exceed EMPTY_FACTOR. */
+const MARGIN = 1.5;
+/** Walls are thickened to at least this many cells at coarse levels (see header); ≥ the cell diagonal
+ *  √3, so no cell straddles both sides of a thickened wall (that would fold the mesh). */
+const THICK_CELLS = 2;
+/**
+ * Vertex-group cull boxes are padded so the gradient taps (±TAP_EPS per axis around a vertex inside
+ * its cell) and the material lookups (refined vertex, ±CLAMP around its cell) stay covered.
+ */
+const VPAD = 0.55;
+/** Vertex group edge (cells). */
+const VGROUP = 4;
+/** Vertex super-group edge (cells, multiple of VGROUP): their trees are culled from the chunk tree. */
+const SGROUP = 8;
+/** Super-group trees with at most this many leaves are not culled further per group. */
+const SMALL_TREE = 8;
+/** Emptiness threshold factor: 0.87 ≈ √3/2 (half cell diagonal) × 1.5 safety for non-Lipschitz SDFs. */
+export const EMPTY_FACTOR = 0.87 * 1.5;
+/** Largest evaluation block edge (samples). */
+const MAX_BLOCK = 8;
+/** Blocks with more leaves than this are split further (down to MIN_BLOCK samples). */
+const LEAF_SPLIT = 4;
+const MIN_BLOCK = 2;
+/** Tetrahedral tap distance for the gradient (Newton step direction and normal). */
+const TAP_EPS = 0.3;
+/** How far a refined vertex may leave its cell. */
+const CLAMP = 0.5;
+/** Batch capacity (points per evaluator call). */
+const CAP = 4096;
+/** Occlusion statistics are exact within this many cells (values beyond are clamped). */
+export const OCC_CAP = 2;
+/**
+ * …and only decided down to this many cells on the visible side: the hull maximum stops once a vertex
+ * is within it of the skin (it cannot be hidden), a lumen minimum once one is that close to a cavity.
+ */
+const OCC_NEAR = 0.25;
+/** Occlusion statistics batch (points per evaluator call) and vertex block edge (cells). */
+const OCC_BATCH = 512;
+const OCC_GROUP = 6;
+
+// tetrahedral tap directions
+const TX = [1, -1, -1, 1], TY = [-1, -1, 1, 1], TZ = [-1, 1, -1, 1];
+
+function countLeavesCapped(n: CNode, cap: number): number {
+  if (isCPrim(n)) return 1;
+  const o = n as COp;
+  switch (o.op) {
+    case 'union': case 'inter': {
+      let s = 0;
+      for (const c of o.ch) {
+        s += countLeavesCapped(c, cap - s);
+        if (s >= cap) return s;
+      }
+      return s;
+    }
+    case 'sub': {
+      const x = o as XSub;
+      let s = countLeavesCapped(o.a, cap);
+      if (s < cap && !x.bFull) s += countLeavesCapped(o.b, cap - s);
+      if (s < cap && x.h) s += countLeavesCapped(x.h, cap - s);
+      return s;
+    }
+    default: return countLeavesCapped(o.ch, cap);
+  }
+}
+
+const now = (): number => performance.now();
+
+export class ChunkMesher {
+  private readonly be: BatchEvaluator;
+  private readonly de = new DistEvaluator();
+  // grid scratch (sized for the current N)
+  private N = 0;
+  private grid = new Float32Array(0);
+  private cellVert = new Int32Array(0);
+  // batch scratch
+  private readonly X = new Float32Array(CAP);
+  private readonly Y = new Float32Array(CAP);
+  private readonly Z = new Float32Array(CAP);
+  private readonly D = new Float32Array(CAP);
+  private readonly C = new Float32Array(CAP * CH);
+  private readonly T = new Float32Array(CAP);
+  // surface nets scratch
+  private readonly vertCells = new IntList(4096);
+  private readonly quads = new QuadList(8192);
+  private P = new Float64Array(3 * 4096);
+  // per-call parameters
+  private blocks = 0;
+  private mx = 0;
+  private my = 0;
+  private mz = 0;
+  private cell = 1;
+  private fill = 1;
+  private margin = 1;
+  private readonly fit = { d: 0, gx: 0, gy: 0, gz: 0 };
+
+  /** Rewritten trees per (root, cell size). */
+  private readonly trees = new WeakMap<CNode, Map<number, MeshTrees>>();
+
+  /**
+   * @param minThickness thinnest wall of the content (m); 0 disables thin-wall thickening
+   *                     (exact geometry at every resolution).
+   * @param hull         outer body surface: lumens keep cutting through within the thickening depth
+   *                     below it (openings stay open at coarse levels). Optional.
+   * @param inflateCells thin solids are inflated to this many cells in the sign grid (0 = off; see
+   *                     "Thin solids").
+   * @param occFields    fields whose extremes over the vertices are reported in `mesh.occ` (the
+   *                     LOD manager's occlusion test: the hull, then the lumen components). Optional.
+   */
+  constructor(
+    tissueChannels: Float32Array,
+    private readonly tissuePatterns: Uint8Array,
+    private readonly minThickness = 0,
+    private readonly hull: CNode | null = null,
+    private readonly inflateCells = 0,
+    private readonly occFields: readonly CNode[] = [],
+  ) {
+    this.be = new BatchEvaluator(tissueChannels);
+  }
+
+  /**
+   * The trees to mesh at this cell size: `sign` decides the topology (walls thinner than THICK_CELLS
+   * cells thickened, solids thinner than inflateCells cells inflated), `geo` the vertex positions
+   * (walls thickened only). Both are `root` when nothing is thin at this cell size.
+   */
+  treesFor(root: CNode, cell: number, growClip: number): MeshTrees {
+    let m = this.trees.get(root);
+    if (!m) this.trees.set(root, (m = new Map()));
+    // growClip is fixed per root (see meshLayer), so the cell size alone identifies the rewrite
+    const key = Math.fround(cell);
+    let t = m.get(key);
+    if (!t) {
+      const T = THICK_CELLS * cell;
+      const geo = this.minThickness > 0 && T > this.minThickness ? thickenTree(root, T, this.hull, growClip) : root;
+      const sign = this.inflateCells > 0 ? inflateThin(geo, this.inflateCells * cell) : geo;
+      t = { sign, geo };
+      if (m.size > 64) m.clear();
+      m.set(key, t);
+    }
+    return t;
+  }
+
+  /**
+   * Mesh one layer for the cubic node [min, min + size]³ with `res` cells per edge.
+   * `timing` (optional) accumulates profiling counters. `growClip`: see thicken.ts (0 for the skin
+   * layer, INNER_GROW_CLIP for layers under the skin); must be the same for every call with a root.
+   */
+  meshLayer(
+    root: CNode | null, min: ArrayLike<number>, size: number, res: number, timing?: MeshTiming, growClip = 0,
+  ): LayerMeshResult {
+    const t0 = now();
+    if (!root) return { empty: true, mesh: null };
+    const e0 = this.de.primEvals;
+    try {
+      return this.meshLayerImpl(root, min, size, res, t0, timing, growClip);
+    } finally {
+      if (timing) timing.evals += this.de.primEvals - e0;
+    }
+  }
+
+  private meshLayerImpl(
+    root: CNode, min: ArrayLike<number>, size: number, res: number, t0: number, timing: MeshTiming | undefined, growClip: number,
+  ): LayerMeshResult {
+    res = Math.max(2, Math.floor(res));
+    const N = res + 3;
+    const cell = size / res;
+    this.mx = min[0]; this.my = min[1]; this.mz = min[2];
+    this.cell = cell;
+    this.ensureGrid(N);
+
+    // 1. chunk-level cull over the whole sample grid (+ vertex padding)
+    const box = this.rangeBox(0, 0, 0, N, N, N, VPAD);
+    const { sign, geo } = this.treesFor(root, cell, growClip);
+    this.margin = MARGIN * cell;
+    this.fill = this.margin;
+    const top = cull(sign, box, this.margin);
+    const t1 = now();
+    if (timing) timing.prune += t1 - t0;
+    if (top === EMPTY || top === FULL) {
+      if (timing) timing.total += now() - t0;
+      return { empty: true, mesh: null };
+    }
+
+    // 2. distance grid
+    this.blocks = 0;
+    this.evalRange(top, 0, 0, 0, N, N, N);
+    const grid = this.grid;
+    const total = N * N * N;
+    let minAbs = Infinity;
+    for (let i = 0; i < total; i++) {
+      const a = Math.abs(grid[i]);
+      if (a < minAbs) minAbs = a;
+    }
+    const t2 = now();
+    if (timing) { timing.grid += t2 - t1; timing.samples += total; timing.blocks += this.blocks; }
+
+    // 3. emptiness
+    if (minAbs > EMPTY_FACTOR * cell) {
+      if (timing) timing.total += now() - t0;
+      return { empty: true, mesh: null };
+    }
+
+    // 4. surface nets
+    const vertCells = this.vertCells, quads = this.quads;
+    vertCells.length = 0;
+    quads.count = 0;
+    extractQuads(grid, N, 1, N - 2, this.cellVert, vertCells, quads);
+    resetCellVerts(this.cellVert, vertCells);
+    const nv = vertCells.length;
+    if (quads.count === 0) {
+      if (timing) { timing.nets += now() - t2; timing.total += now() - t0; }
+      return { empty: false, mesh: null };
+    }
+    if (this.P.length < nv * 3) this.P = new Float64Array(Math.max(nv * 3, this.P.length * 2));
+    const P = this.P;
+    massPoints(grid, N, vertCells, P);
+    // sample coordinates → world
+    for (let v = 0; v < nv; v++) {
+      const o = v * 3;
+      P[o] = this.mx + (P[o] - 1) * cell;
+      P[o + 1] = this.my + (P[o + 1] - 1) * cell;
+      P[o + 2] = this.mz + (P[o + 2] - 1) * cell;
+    }
+    const t3 = now();
+    if (timing) timing.nets += t3 - t2;
+
+    // 5–7. refinement, normals, materials
+    const position = new Float32Array(nv * 3);
+    const normal = new Float32Array(nv * 3);
+    const color = new Float32Array(nv * 3);
+    const mat = new Float32Array(nv * 4);
+    // vertices are refined onto the un-inflated surface (thin solids keep their width)
+    let geoTop: CNode = top;
+    if (geo !== sign) {
+      const p = cull(geo, box, this.margin);
+      if (p !== EMPTY && p !== FULL) geoTop = p;
+    }
+    // materials come from the untouched tree: a thickened inner wall keeps its lining tissue
+    let matTop: CNode = geoTop;
+    if (geo !== root) {
+      const p = cull(root, box, this.margin);
+      if (p !== EMPTY && p !== FULL) matTop = p;
+    }
+    const e0 = this.de.primEvals;
+    this.refine(geoTop, matTop, nv, position, normal, color, mat);
+    if (timing) timing.evalsRefine += this.de.primEvals - e0;
+    const t4 = now();
+    if (timing) timing.refine += t4 - t3;
+
+    // 8. index buffer (sorted by face class) + bounds
+    const mesh = this.build(nv, position, normal, color, mat);
+    if (this.occFields.length) mesh.occ = this.occStats(nv, mesh.bbox);
+    const t5 = now();
+    if (timing) {
+      timing.build += t5 - t4;
+      timing.total += t5 - t0;
+      timing.vertices += nv;
+      timing.triangles += mesh.index.length / 3;
+    }
+    return { empty: false, mesh };
+  }
+
+  // ───────────────────────── grid ─────────────────────────
+
+  private ensureGrid(N: number): void {
+    if (this.N === N) return;
+    this.N = N;
+    this.grid = new Float32Array(N * N * N);
+    const M = N - 1;
+    this.cellVert = new Int32Array(M * M * M).fill(-1);
+  }
+
+  /** World box covering samples [x0,x1)×[y0,y1)×[z0,z1), padded by `pad` cells. */
+  private rangeBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, pad: number): Box {
+    const c = this.cell;
+    return [
+      this.mx + (x0 - 1 - pad) * c, this.my + (y0 - 1 - pad) * c, this.mz + (z0 - 1 - pad) * c,
+      this.mx + (x1 - 2 + pad) * c, this.my + (y1 - 2 + pad) * c, this.mz + (z1 - 2 + pad) * c,
+    ];
+  }
+
+  private evalRange(tree: CNode, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void {
+    const p = cull(tree, this.rangeBox(x0, y0, z0, x1, y1, z1, 0), this.margin);
+    if (p === EMPTY || p === FULL) {
+      this.fillRange(x0, y0, z0, x1, y1, z1, p === EMPTY ? this.fill : -this.fill);
+      return;
+    }
+    const t = p;
+    const ex = x1 - x0, ey = y1 - y0, ez = z1 - z0;
+    const ext = Math.max(ex, ey, ez);
+    const forced = ext > MAX_BLOCK;
+    if (forced || (ext > MIN_BLOCK && countLeavesCapped(t, LEAF_SPLIT + 1) > LEAF_SPLIT)) {
+      // split: forced splits only cut the oversize axes (aligned to MAX_BLOCK), adaptive splits halve all
+      const cut = (e: number): number =>
+        forced ? (e > MAX_BLOCK ? MAX_BLOCK * Math.ceil(e / (2 * MAX_BLOCK)) : e) : e >= 2 ? (e + 1) >> 1 : e;
+      const cx = cut(ex), cy = cut(ey), cz = cut(ez);
+      const xs = cx < ex ? [x0, x0 + cx, x1] : [x0, x1];
+      const ys = cy < ey ? [y0, y0 + cy, y1] : [y0, y1];
+      const zs = cz < ez ? [z0, z0 + cz, z1] : [z0, z1];
+      for (let k = 0; k < zs.length - 1; k++)
+        for (let j = 0; j < ys.length - 1; j++)
+          for (let i = 0; i < xs.length - 1; i++)
+            this.evalRange(t, xs[i], ys[j], zs[k], xs[i + 1], ys[j + 1], zs[k + 1]);
+      return;
+    }
+    // leaf block: evaluate every sample with the block's pruned tree
+    this.blocks++;
+    const { X, Y, Z, D, grid } = this;
+    const N = this.N, c = this.cell, mx = this.mx, my = this.my, mz = this.mz;
+    let i = 0;
+    for (let z = z0; z < z1; z++) {
+      const wz = mz + (z - 1) * c;
+      for (let y = y0; y < y1; y++) {
+        const wy = my + (y - 1) * c;
+        for (let x = x0; x < x1; x++) {
+          X[i] = mx + (x - 1) * c; Y[i] = wy; Z[i] = wz;
+          i++;
+        }
+      }
+    }
+    this.de.dist(t, X, Y, Z, i, D);
+    i = 0;
+    for (let z = z0; z < z1; z++)
+      for (let y = y0; y < y1; y++) {
+        let g = (z * N + y) * N + x0;
+        for (let x = x0; x < x1; x++, g++, i++) grid[g] = D[i];
+      }
+  }
+
+  private fillRange(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, v: number): void {
+    const N = this.N, grid = this.grid;
+    for (let z = z0; z < z1; z++)
+      for (let y = y0; y < y1; y++) {
+        const g = (z * N + y) * N;
+        grid.fill(v, g + x0, g + x1);
+      }
+  }
+
+  // ───────────────────────── vertices ─────────────────────────
+
+  private refine(
+    top: CNode, matTop: CNode, nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array,
+  ): void {
+    const N = this.N, M = N - 1, M2 = M * M;
+    const cells = this.vertCells.data;
+    // vertices bucketed by group (VGROUP³ cells), groups ordered by super-group (SGROUP³ cells)
+    const GS = SGROUP / VGROUP, GS3 = GS * GS * GS;
+    const S = Math.ceil(M / SGROUP);
+    const nb = S * S * S * GS3;
+    const vb = new Int32Array(nv);
+    const count = new Int32Array(nb + 1);
+    for (let v = 0; v < nv; v++) {
+      const c = cells[v];
+      const cz = (c / M2) | 0, rem = c - cz * M2, cy = (rem / M) | 0, cx = rem - cy * M;
+      const sg = (((cz / SGROUP) | 0) * S + ((cy / SGROUP) | 0)) * S + ((cx / SGROUP) | 0);
+      const lg = ((((cz % SGROUP) / VGROUP) | 0) * GS + (((cy % SGROUP) / VGROUP) | 0)) * GS + (((cx % SGROUP) / VGROUP) | 0);
+      const b = sg * GS3 + lg;
+      vb[v] = b;
+      count[b + 1]++;
+    }
+    for (let b = 0; b < nb; b++) count[b + 1] += count[b];
+    const order = new Int32Array(nv);
+    const cursor = count.slice(0, nb);
+    for (let v = 0; v < nv; v++) order[cursor[vb[v]]++] = v;
+
+    const sep = matTop !== top;
+    for (let sg = 0; sg < S * S * S; sg++) {
+      const b0 = sg * GS3;
+      if (count[b0] === count[b0 + GS3]) continue;
+      const sx = (sg % S) * SGROUP, sy = (((sg / S) | 0) % S) * SGROUP, sz = ((sg / (S * S)) | 0) * SGROUP;
+      const sbox = this.rangeBox(sx, sy, sz, sx + SGROUP + 1, sy + SGROUP + 1, sz + SGROUP + 1, VPAD);
+      const sTree = this.cullOr(top, sbox);
+      const sMat = sep ? this.cullOr(matTop, sbox) : sTree;
+      // a small super-group tree is cheaper to evaluate as is than to cull per group
+      const small = countLeavesCapped(sTree, SMALL_TREE + 1) <= SMALL_TREE;
+      for (let lg = 0; lg < GS3; lg++) {
+        const start = count[b0 + lg], end = count[b0 + lg + 1];
+        if (start === end) continue;
+        // cells of this group: [g, g + VGROUP) per axis; their samples reach one further
+        const gx = sx + (lg % GS) * VGROUP, gy = sy + (((lg / GS) | 0) % GS) * VGROUP, gz = sz + ((lg / (GS * GS)) | 0) * VGROUP;
+        const gbox = this.rangeBox(gx, gy, gz, gx + VGROUP + 1, gy + VGROUP + 1, gz + VGROUP + 1, VPAD);
+        const tree = small ? sTree : this.cullOr(sTree, gbox);
+        const matTree = small ? sMat : sep ? this.cullOr(sMat, gbox) : tree;
+        this.refineGroup(tree, matTree, order, start, end, position, normal, color, mat);
+      }
+    }
+  }
+
+  /** Cull, falling back to the parent tree when the box is provably surface-free (cannot happen
+   *  for boxes around surface vertices unless bounds and samples disagree by rounding). */
+  private cullOr(tree: CNode, box: Box): CNode {
+    const p = cull(tree, box, this.margin);
+    return p === EMPTY || p === FULL ? tree : p;
+  }
+
+  /** Newton step + normal + material for the vertices order[start..end). */
+  private refineGroup(
+    tree: CNode, matTree: CNode, order: Int32Array, start: number, end: number,
+    position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array,
+  ): void {
+    const { X, Y, Z, D, C, T, P, be, de } = this;
+    const N = this.N, M = N - 1, M2 = M * M;
+    const cell = this.cell, mx = this.mx, my = this.my, mz = this.mz;
+    const cells = this.vertCells.data;
+    const eG = TAP_EPS * cell;
+    const maxStep = cell;
+    const pat = this.tissuePatterns;
+    const fit = this.fit;
+    const B = (CAP / 4) | 0;
+    for (let s = start; s < end; s += B) {
+      const n = Math.min(B, end - s);
+
+      // ── 4 tetrahedral taps per vertex (eps = 0.3 cell) ──
+      for (let j = 0; j < n; j++) {
+        const o = order[s + j] * 3;
+        const px = P[o], py = P[o + 1], pz = P[o + 2];
+        const q = j * 4;
+        for (let k = 0; k < 4; k++) {
+          X[q + k] = px + TX[k] * eG; Y[q + k] = py + TY[k] * eG; Z[q + k] = pz + TZ[k] * eG;
+        }
+      }
+      de.dist(tree, X, Y, Z, n * 4, D);
+
+      // ── Newton step along the gradient of the plane fitted through the taps (value at p and
+      //    gradient; exact for linear fields, O(eps²·curvature) otherwise); the normal is that
+      //    gradient (an SDF gradient is constant along the normal ray, so it is also the gradient
+      //    at the refined vertex) ──
+      for (let j = 0; j < n; j++) {
+        const v = order[s + j], o = v * 3, q = j * 4;
+        const px = P[o], py = P[o + 1], pz = P[o + 2];
+        let nx = 0, ny = 0, nz = 0, gxv = 0, gyv = 0, gzv = 0;
+        if (linearFit(X, Y, Z, D, q, px, py, pz, fit)) {
+          gxv = fit.gx; gyv = fit.gy; gzv = fit.gz;
+          const g2 = gxv * gxv + gyv * gyv + gzv * gzv;
+          if (g2 > 1e-12) {
+            let k = -fit.d / g2;
+            const len = Math.abs(k) * Math.sqrt(g2);
+            if (len > maxStep) k *= maxStep / len;
+            nx = gxv * k; ny = gyv * k; nz = gzv * k;
+          }
+        }
+        let l = Math.sqrt(gxv * gxv + gyv * gyv + gzv * gzv);
+        if (!(l > 1e-12)) { gxv = 0; gyv = 1; gzv = 0; l = 1; }
+        normal[o] = gxv / l; normal[o + 1] = gyv / l; normal[o + 2] = gzv / l;
+        // clamp into the vertex's cell (± CLAMP cells)
+        const c = cells[v];
+        const cz = (c / M2) | 0, rem = c - cz * M2, cy = (rem / M) | 0, cx = rem - cy * M;
+        const lx = mx + (cx - 1 - CLAMP) * cell, ly = my + (cy - 1 - CLAMP) * cell, lz = mz + (cz - 1 - CLAMP) * cell;
+        const span = (1 + 2 * CLAMP) * cell;
+        P[o] = clamp(px + nx, lx, lx + span);
+        P[o + 1] = clamp(py + ny, ly, ly + span);
+        P[o + 2] = clamp(pz + nz, lz, lz + span);
+      }
+
+      // ── materials at the final positions ──
+      for (let j = 0; j < n; j++) {
+        const o = order[s + j] * 3;
+        X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
+      }
+      be.mat(matTree, X, Y, Z, n, D, C, T);
+      for (let j = 0; j < n; j++) {
+        const v = order[s + j], o = v * 3, q = j * CH;
+        color[o] = C[q]; color[o + 1] = C[q + 1]; color[o + 2] = C[q + 2];
+        const m4 = v * 4;
+        mat[m4] = C[q + 3]; mat[m4 + 1] = C[q + 4]; mat[m4 + 2] = C[q + 5];
+        mat[m4 + 3] = pat[T[j] | 0] ?? 0;
+        position[o] = P[o] - mx; position[o + 1] = P[o + 1] - my; position[o + 2] = P[o + 2] - mz;
+      }
+    }
+  }
+
+  // ───────────────────────── occlusion statistics ─────────────────────────
+
+  /**
+   * [max of field 0, min of fields 1…] over the final vertex positions, clamped to ±OCC_CAP cells
+   * (exact inside: cull() keeps values within its margin exact and bounds the rest beyond it), and
+   * only resolved down to −OCC_NEAR cells (max) / +OCC_NEAR cells (min). Field 0 is the body hull (a
+   * surface deep below the skin), the others are lumen systems (a surface far from a cavity).
+   */
+  private occStats(nv: number, lbox: Float32Array): Float32Array {
+    const F = this.occFields, M = OCC_CAP * this.cell, near = OCC_NEAR * this.cell;
+    const out = new Float32Array(F.length);
+    const mx = this.mx, my = this.my, mz = this.mz;
+    const box: Box = [mx + lbox[0], my + lbox[1], mz + lbox[2], mx + lbox[3], my + lbox[4], mz + lbox[5]];
+    const { X, Y, Z, D, P, de } = this;
+    // vertices bucketed by OCC_GROUP³-cell blocks: most fields are decided per block by culling
+    let order: Int32Array | null = null, start: Int32Array | null = null, gb: Float64Array | null = null;
+    for (let f = 0; f < F.length; f++) {
+      const wantMax = f === 0;
+      const t = cull(F[f], box, M);
+      if (t === EMPTY || t === FULL) {
+        out[f] = t === EMPTY ? M : -M;
+        continue;
+      }
+      if (!order) [order, start, gb] = this.occGroups(nv);
+      let best = wantMax ? -M : M;
+      const ng = start!.length - 1;
+      for (let g = 0; g < ng && !(wantMax ? best >= -near : best <= near); g++) {
+        const s0 = start![g], s1 = start![g + 1];
+        if (s0 === s1) continue;
+        const o6 = g * 6;
+        const gt = cull(t, [gb![o6], gb![o6 + 1], gb![o6 + 2], gb![o6 + 3], gb![o6 + 4], gb![o6 + 5]], M);
+        // a block beyond ±M decides the extreme at the cap: EMPTY (field ≥ M everywhere) raises the
+        // max to M, FULL (≤ −M, e.g. a membrane deep inside a cavity) lowers the min to −M
+        if (gt === EMPTY) { if (wantMax) best = M; continue; }
+        if (gt === FULL) { if (!wantMax) best = -M; continue; }
+        for (let s = s0; s < s1; s += OCC_BATCH) {
+          const n = Math.min(OCC_BATCH, s1 - s);
+          for (let j = 0; j < n; j++) {
+            const o = order![s + j] * 3;
+            X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
+          }
+          de.dist(gt, X, Y, Z, n, D);
+          if (wantMax) { for (let j = 0; j < n; j++) if (D[j] > best) best = D[j]; }
+          else for (let j = 0; j < n; j++) if (D[j] < best) best = D[j];
+        }
+      }
+      out[f] = Math.max(-M, Math.min(M, best));
+    }
+    return out;
+  }
+
+  /** Vertices sorted by OCC_GROUP³-cell block: order, block starts, block vertex bounds (world). */
+  private occGroups(nv: number): [Int32Array, Int32Array, Float64Array] {
+    const P = this.P, gs = OCC_GROUP * this.cell, mx = this.mx - this.cell, my = this.my - this.cell, mz = this.mz - this.cell;
+    const G = Math.ceil((this.N + 1) / OCC_GROUP) + 1, G3 = G * G * G;
+    const gid = new Int32Array(nv), start = new Int32Array(G3 + 1);
+    const clampG = (v: number): number => (v < 0 ? 0 : v >= G ? G - 1 : v);
+    for (let v = 0; v < nv; v++) {
+      const o = v * 3;
+      const g = (clampG(Math.floor((P[o + 2] - mz) / gs)) * G + clampG(Math.floor((P[o + 1] - my) / gs))) * G + clampG(Math.floor((P[o] - mx) / gs));
+      gid[v] = g;
+      start[g + 1]++;
+    }
+    for (let g = 0; g < G3; g++) start[g + 1] += start[g];
+    const order = new Int32Array(nv), cur = start.slice(0, G3);
+    const gb = new Float64Array(G3 * 6);
+    for (let g = 0; g < G3; g++) { gb[g * 6] = gb[g * 6 + 1] = gb[g * 6 + 2] = Infinity; gb[g * 6 + 3] = gb[g * 6 + 4] = gb[g * 6 + 5] = -Infinity; }
+    for (let v = 0; v < nv; v++) {
+      const g = gid[v], o = v * 3, b = g * 6;
+      order[cur[g]++] = v;
+      for (let a = 0; a < 3; a++) {
+        if (P[o + a] < gb[b + a]) gb[b + a] = P[o + a];
+        if (P[o + a] > gb[b + 3 + a]) gb[b + 3 + a] = P[o + a];
+      }
+    }
+    return [order, start, gb];
+  }
+
+  // ───────────────────────── index buffer ─────────────────────────
+
+  private build(nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array): ChunkMeshData {
+    const q = this.quads, P = this.P;
+    const nq = q.count, qv = q.v, qc = q.cls;
+    const classStart = new Uint32Array(FACE_CLASSES + 1);
+    for (let i = 0; i < nq; i++) classStart[qc[i] + 1] += 6;
+    for (let k = 0; k < FACE_CLASSES; k++) classStart[k + 1] += classStart[k];
+    const index = nv <= 65535 ? new Uint16Array(nq * 6) : new Uint32Array(nq * 6);
+    const cur = classStart.slice(0, FACE_CLASSES);
+    for (let i = 0; i < nq; i++) {
+      const o = i * 4;
+      const a = qv[o], b = qv[o + 1], c = qv[o + 2], d = qv[o + 3];
+      // Split along the shorter diagonal (better triangles) unless that folds a triangle against
+      // the SDF normals while the other diagonal does not (twisted quads at creases / thin walls).
+      let useAC = dist2(P, a, c) <= dist2(P, b, d);
+      const sAC = Math.min(facing(P, normal, a, b, c), facing(P, normal, a, c, d));
+      const sBD = Math.min(facing(P, normal, a, b, d), facing(P, normal, b, c, d));
+      if (useAC ? sAC < 0 && sBD > sAC : sBD < 0 && sAC > sBD) useAC = !useAC;
+      let w = cur[qc[i]];
+      if (useAC) {
+        index[w++] = a; index[w++] = b; index[w++] = c;
+        index[w++] = a; index[w++] = c; index[w++] = d;
+      } else {
+        index[w++] = a; index[w++] = b; index[w++] = d;
+        index[w++] = b; index[w++] = c; index[w++] = d;
+      }
+      cur[qc[i]] = w;
+    }
+    // bounds (local)
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let v = 0; v < nv; v++) {
+      const o = v * 3, x = position[o], y = position[o + 1], z = position[o + 2];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+    let r2 = 0;
+    for (let v = 0; v < nv; v++) {
+      const o = v * 3;
+      const dx = position[o] - cx, dy = position[o + 1] - cy, dz = position[o + 2] - cz;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d > r2) r2 = d;
+    }
+    return {
+      vertexCount: nv, position, normal, color, mat, index, classStart,
+      bbox: new Float32Array([x0, y0, z0, x1, y1, z1]),
+      sphere: new Float32Array([cx, cy, cz, Math.sqrt(r2) * 1.0001 + 1e-9]),
+    };
+  }
+}
+
+function clamp(x: number, lo: number, hi: number): number {
+  return x < lo ? lo : x > hi ? hi : x;
+}
+
+/**
+ * Cosine between the geometric normal of triangle (a, b, c) and the summed SDF normals of its
+ * vertices: < 0 means the triangle is folded (faces inwards). Degenerate triangles return 0.
+ */
+function facing(P: Float64Array, N: Float32Array, a: number, b: number, c: number): number {
+  const i = a * 3, j = b * 3, k = c * 3;
+  const ux = P[j] - P[i], uy = P[j + 1] - P[i + 1], uz = P[j + 2] - P[i + 2];
+  const vx = P[k] - P[i], vy = P[k + 1] - P[i + 1], vz = P[k + 2] - P[i + 2];
+  const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+  const nx = N[i] + N[j] + N[k], ny = N[i + 1] + N[j + 1] + N[k + 1], nz = N[i + 2] + N[j + 2] + N[k + 2];
+  const l = Math.sqrt((fx * fx + fy * fy + fz * fz) * (nx * nx + ny * ny + nz * nz));
+  return l > 0 ? (fx * nx + fy * ny + fz * nz) / l : 0;
+}
+
+function dist2(P: Float64Array, a: number, b: number): number {
+  const i = a * 3, j = b * 3;
+  const dx = P[i] - P[j], dy = P[i + 1] - P[j + 1], dz = P[i + 2] - P[j + 2];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/**
+ * Fit d(q) ≈ d0 + g·(q − p) through the 4 taps at X/Y/Z[o..o+3] (the float32 positions that were
+ * actually evaluated). Returns false for a degenerate tap set.
+ */
+function linearFit(
+  X: Float32Array, Y: Float32Array, Z: Float32Array, D: Float32Array, o: number,
+  px: number, py: number, pz: number, out: { d: number; gx: number; gy: number; gz: number },
+): boolean {
+  const ox = X[o] - px, oy = Y[o] - py, oz = Z[o] - pz, d0 = D[o];
+  const a1x = X[o + 1] - X[o], a1y = Y[o + 1] - Y[o], a1z = Z[o + 1] - Z[o];
+  const a2x = X[o + 2] - X[o], a2y = Y[o + 2] - Y[o], a2z = Z[o + 2] - Z[o];
+  const a3x = X[o + 3] - X[o], a3y = Y[o + 3] - Y[o], a3z = Z[o + 3] - Z[o];
+  const r1 = D[o + 1] - d0, r2 = D[o + 2] - d0, r3 = D[o + 3] - d0;
+  // rows a1..a3; g = (r1 (a2×a3) + r2 (a3×a1) + r3 (a1×a2)) / det
+  const c23x = a2y * a3z - a2z * a3y, c23y = a2z * a3x - a2x * a3z, c23z = a2x * a3y - a2y * a3x;
+  const c31x = a3y * a1z - a3z * a1y, c31y = a3z * a1x - a3x * a1z, c31z = a3x * a1y - a3y * a1x;
+  const c12x = a1y * a2z - a1z * a2y, c12y = a1z * a2x - a1x * a2z, c12z = a1x * a2y - a1y * a2x;
+  const det = a1x * c23x + a1y * c23y + a1z * c23z;
+  if (!(Math.abs(det) > 0) || !Number.isFinite(det)) return false;
+  const id = 1 / det;
+  const gx = (r1 * c23x + r2 * c31x + r3 * c12x) * id;
+  const gy = (r1 * c23y + r2 * c31y + r3 * c12y) * id;
+  const gz = (r1 * c23z + r2 * c31z + r3 * c12z) * id;
+  if (!Number.isFinite(gx + gy + gz)) return false;
+  out.gx = gx; out.gy = gy; out.gz = gz;
+  out.d = d0 - (ox * gx + oy * gy + oz * gz);
+  return true;
+}

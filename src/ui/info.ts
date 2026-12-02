@@ -1,0 +1,63 @@
+/**
+ * Info card (non-modal): description and facts of the structure the observer is in / near.
+ */
+import type { Region } from '../app/state';
+import { h, nextId, setFlag, setText } from './dom';
+import { describeRegion, systemColor, systemName } from './format';
+import { icon } from './icons';
+
+export class InfoCard {
+  readonly el: HTMLElement;
+  private readonly kicker = h('div', { class: 'hv-kicker' });
+  private readonly title: HTMLElement;
+  private readonly chipDot = h('span', { class: 'hv-sys-dot', 'aria-hidden': 'true' });
+  private readonly chipText = h('span');
+  private readonly chip = h('div', { class: 'hv-chip' }, this.chipDot, this.chipText);
+  private readonly body = h('div', { class: 'hv-info-body' });
+  private lastKey = '';
+
+  constructor(opts: { onClose(): void }) {
+    const titleId = nextId('hv-info-title');
+    this.title = h('h2', { class: 'hv-info-title', id: titleId });
+    this.el = h('aside', { class: 'hv-info hv-glass', role: 'complementary', 'aria-labelledby': titleId },
+      h('header', { class: 'hv-info-head' },
+        h('div', { class: 'hv-info-heading' }, this.kicker, this.title, this.chip),
+        h('button', { class: 'hv-icon-btn', type: 'button', 'aria-label': 'Скрыть карточку', title: 'I — скрыть', onclick: () => opts.onClose() }, icon('close')),
+      ),
+      this.body,
+      h('footer', { class: 'hv-info-foot' }, h('kbd', { class: 'hv-kbd' }, 'I'), ' — скрыть карточку'),
+    );
+  }
+
+  render(region: Region, far = false): void {
+    const w = describeRegion(region, far);
+    const label = w.label;
+    // rebuild the body only when the place really changed
+    const key = `${region.where}|${region.lid}|${label?.key ?? ''}|${far ? 1 : 0}`;
+    setText(this.kicker, w.kicker.replace(/:$/, ''));
+    setText(this.title, w.title);
+    const sys = systemName(label?.system);
+    setText(this.chipText, sys);
+    this.chipDot.style.background = systemColor(label?.system);
+    setFlag(this.chip, 'hidden', !sys);
+    if (key === this.lastKey) return;
+    this.lastKey = key;
+    if (!label) {
+      this.body.replaceChildren(
+        h('p', { class: 'hv-muted' },
+          region.where === 'outside'
+            ? 'Подлетите ближе к телу или телепортируйтесь (T) — здесь появится описание ближайшей структуры.'
+            : 'Для этого места описания пока нет. Двигайтесь дальше — карточка обновится сама.'),
+      );
+      return;
+    }
+    const facts = (label.facts ?? []).filter((f) => f && f.trim());
+    this.body.replaceChildren(h('p', { class: 'hv-info-desc' }, label.desc || 'Описание пока не добавлено.'));
+    if (facts.length) {
+      this.body.appendChild(h('section', { class: 'hv-info-facts' },
+        h('h3', { class: 'hv-sec-title' }, facts.length === 1 ? 'Интересный факт' : 'Интересные факты'),
+        h('ul', null, ...facts.map((f) => h('li', null, f)))));
+    }
+    this.body.scrollTop = 0;
+  }
+}

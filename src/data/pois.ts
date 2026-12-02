@@ -1,0 +1,82 @@
+/**
+ * Built-in teleport points (outside views) + quick-key assignment.
+ * Anatomy modules contribute the rest of the points (ModuleOutput.pois).
+ */
+import type { Poi } from '../anatomy/types';
+
+export const BUILTIN_POIS: Poi[] = [
+  {
+    id: 'overview', name: 'Обзор: всё тело', group: 'outside',
+    pos: [0.9, 1.25, 2.3], look: [0, 0.95, 0], scale: 0.25,
+    desc: 'Вид на человека целиком со стороны. Отсюда удобно выбрать, куда отправиться.',
+  },
+  {
+    id: 'outside_back', name: 'Вид сзади', group: 'outside',
+    pos: [-0.6, 1.3, -2.0], look: [0, 0.95, 0], scale: 0.25,
+    desc: 'Человек со спины: затылок, спина, поясница и задняя поверхность ног.',
+  },
+  {
+    id: 'outside_face', name: 'Лицо крупным планом', group: 'outside',
+    pos: [0.12, 1.66, 0.42], look: [0, 1.61, 0.08], scale: 0.03,
+    desc: 'Лицо вблизи. Через ноздри можно влететь в носовую полость и дальше в дыхательные пути, через ротовую щель — в пищеварительный тракт.',
+  },
+  {
+    id: 'outside_xray', name: 'Рентген: органы сквозь кожу', group: 'outside',
+    pos: [0.35, 1.25, 1.1], look: [0, 1.15, 0], scale: 0.1, xray: true,
+    desc: 'В режиме «рентгена» (клавиша X) кожа становится полупрозрачной, и сквозь неё видны рёбра, сердце, лёгкие и органы живота.',
+  },
+  // ── Микромир: the observer is cell-sized, the micro level (src/micro) is on screen ──
+  // Positions are a fixed distance off the anatomy's walls (checked by tools/validate.ts).
+  {
+    id: 'micro_villi', name: 'Ворсинки тонкой кишки', group: 'micro',
+    pos: [0.061903, 0.942015, 0.066295], look: [0.065215, 0.939913, 0.067442], scale: 0.0003,
+    desc: 'Стенка тощей кишки при сильном увеличении: её покрывают тысячи пальцевидных ворсинок высотой 0,5–1 мм. Ворсинки во много раз увеличивают площадь всасывания; внутри каждой — сеть капилляров и лимфатический капилляр.',
+  },
+  {
+    id: 'micro_cilia', name: 'Реснички бронха', group: 'micro',
+    pos: [-0.026124, 1.303411, 0.002045], look: [-0.026276, 1.303278, 0.002017], scale: 0.00001,
+    desc: 'Слизистая правого главного бронха глазами наблюдателя размером с клетку. Каждая клетка мерцательного эпителия несёт около 200 ресничек длиной 6–7 мкм; согласованно биясь, они гонят слизь с осевшей пылью вверх, к глотке.',
+  },
+  {
+    id: 'micro_rbc', name: 'Эритроциты в аорте', group: 'micro',
+    pos: [0.013926, 1.083333, -0.027074], look: [0.013907, 1.083136, -0.02705], scale: 0.000012,
+    desc: 'Вы размером с клетку внутри брюшной аорты. Вокруг плывут эритроциты — двояковогнутые диски диаметром около 7,5 мкм, переносящие кислород. В одном микролитре крови их около 5 миллионов.',
+  },
+  {
+    id: 'micro_alveoli', name: 'Альвеолы', group: 'micro',
+    pos: [-0.053806, 1.265507, -0.029405], look: [-0.052602, 1.265244, -0.029402], scale: 0.00012,
+    desc: 'Конец воздухоносного пути — ацинус. Его стенки покрыты альвеолами — пузырьками диаметром 0,2–0,3 мм, оплетёнными капиллярами: через их тончайшую стенку кислород переходит в кровь. В лёгких взрослого 300–500 миллионов альвеол.',
+  },
+];
+
+/** Preferred order for keys 1–9 (ids that do not exist are skipped). */
+export const HOTKEY_ORDER = [
+  'overview', 'outside_face', 'nose_entry', 'ear_canal', 'trachea', 'heart_lv', 'stomach', 'brain_outside', 'small_intestine',
+];
+
+/** Layers of a point that does not ask for others: everything visible. */
+const DEFAULT_LAYERS: Required<NonNullable<Poi['layers']>> = {
+  body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true,
+};
+
+/**
+ * Final teleport list: keys 1–9 assigned, and every point carries its complete recommended view —
+ * all layers (its own overrides on top of everything visible) and an explicit x-ray flag. Otherwise
+ * the layers hidden by one point (e.g. «Головной мозг» hides the skin and the airway walls with it)
+ * would stay hidden after teleporting on to a point that does not mention them (key 8 → key 5 left
+ * the trachea without walls, and without collisions).
+ */
+export function assignHotkeys(pois: Poi[]): Poi[] {
+  const out = pois.map((p) => ({
+    ...p,
+    layers: { ...DEFAULT_LAYERS, ...p.layers },
+    xray: p.xray ?? false,
+    hotkey: undefined as number | undefined,
+  }));
+  let k = 1;
+  for (const id of HOTKEY_ORDER) {
+    const p = out.find((x) => x.id === id);
+    if (p && k <= 9) p.hotkey = k++;
+  }
+  return out;
+}

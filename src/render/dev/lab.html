@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Лаборатория рендера</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #05070a; overflow: hidden; font: 12px/1.4 ui-monospace, monospace; color: #e8edf2; }
+      canvas { display: block; width: 100%; height: 100%; }
+      #log { position: fixed; left: 8px; top: 8px; max-width: 60vw; white-space: pre-wrap; background: rgba(0, 0, 0, .55); padding: 6px 8px; border-radius: 6px; pointer-events: none; }
+      #log:empty { display: none; }
+      #log.err { color: #ff9a8a; }
+    </style>
+  </head>
+  <body>
+    <div id="log"></div>
+    <script type="module" src="./lab.ts"></script>
+  </body>
+</html>

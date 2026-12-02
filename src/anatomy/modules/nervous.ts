@@ -1,0 +1,34 @@
+/**
+ * Anatomy module: Нервная система (nervous layer).
+ * Parts are authored in ./nervous/*:
+ *   brain.ts       hemispheres (lobes), cerebellum, brainstem, optic pathway, pituitary, olfactory bulbs
+ *   ventricles.ts  ventricular system as a flyable lumen ('csf') + routes through it
+ *   cord.ts        spinal cord, conus, cauda equina, filum terminale, spinal nerve roots, sympathetic trunks
+ *   nerves.ts      brachial & lumbosacral plexuses, limb nerves, vagus and intercostal nerves
+ *   labels.ts      Russian educational labels
+ */
+import type { AnatomyModule, ModuleOutput } from '../types';
+import { brain } from './nervous/brain';
+import { ventricleLumen, ventriclePaths } from './nervous/ventricles';
+import { nervousLabels } from './nervous/labels';
+import { nervousPois } from './nervous/pois';
+import { spinalCord } from './nervous/cord';
+import { peripheralNerves } from './nervous/nerves';
+
+export const nervousModule: AnatomyModule = {
+  id: 'nervous',
+  name: 'Нервная система',
+  build(): ModuleOutput {
+    return {
+      solids: [
+        { layer: 'nervous', node: brain() },
+        { layer: 'nervous', node: spinalCord() },
+        { layer: 'nervous', node: peripheralNerves() },
+      ],
+      lumens: [ventricleLumen()],
+      labels: nervousLabels(),
+      pois: nervousPois(),
+      paths: ventriclePaths(),
+    };
+  },
+};

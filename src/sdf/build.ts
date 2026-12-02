@@ -1,0 +1,226 @@
+/**
+ * Builder helpers for authoring SDF anatomy. All functions return plain JSON nodes.
+ *
+ *   import * as S from '../../sdf/build';
+ *   const nose = S.smooth(0.004,
+ *     S.ellipsoid([0, 1.60, 0.10], [0.012, 0.022, 0.015], { t: 'skin', l: 'nose' }),
+ *     S.capsule([0, 1.64, 0.09], [0, 1.60, 0.115], 0.006));
+ */
+import type {
+  SdfNode, V3, M3, Prim, Sphere, Ellipsoid, Capsule, Cone, BoxPrim, Torus, Arc, Cylinder, Tube, Plane,
+  DispNode, UnionNode,
+} from './types';
+import { isPrim } from './types';
+import { catmullRom, catmullRomRadii, mirrorM3, mirrorXv, frameY, norm } from './math';
+
+export interface Tags { t?: string; l?: string }
+
+const tags = (o?: Tags) => {
+  const r: Tags = {};
+  if (o?.t) r.t = o.t;
+  if (o?.l) r.l = o.l;
+  return r;
+};
+
+// ───────── primitives ─────────
+export const sphere = (c: V3, r: number, o?: Tags): Sphere => ({ k: 'sphere', c, r, ...tags(o) });
+
+export const ellipsoid = (c: V3, r: V3, o?: Tags & { m?: M3 }): Ellipsoid =>
+  o?.m ? { k: 'ellipsoid', c, r, m: o.m, ...tags(o) } : { k: 'ellipsoid', c, r, ...tags(o) };
+
+export const capsule = (a: V3, b: V3, r: number, o?: Tags): Capsule => ({ k: 'capsule', a, b, r, ...tags(o) });
+
+/** Round cone: radius ra at a → rb at b. */
+export const cone = (a: V3, b: V3, ra: number, rb: number, o?: Tags): Cone => ({ k: 'cone', a, b, ra, rb, ...tags(o) });
+
+export const box = (c: V3, h: V3, o?: Tags & { m?: M3; round?: number }): BoxPrim => {
+  const n: BoxPrim = { k: 'box', c, h, ...tags(o) };
+  if (o?.m) n.m = o.m;
+  if (o?.round) n.round = o.round;
+  return n;
+};
+
+/** Torus; ring lies in the plane perpendicular to `axis` (default world Y). */
+export const torus = (c: V3, R: number, r: number, o?: Tags & { axis?: V3; m?: M3 }): Torus => {
+  const n: Torus = { k: 'torus', c, R, r, ...tags(o) };
+  const m = o?.m ?? (o?.axis ? frameY(o.axis) : undefined);
+  if (m) n.m = m;
+  return n;
+};
+
+/**
+ * Arc (capped torus). In LOCAL coords the arc lies in the XY plane, centred on +Y, spanning ±ang.
+ * Use `m` (e.g. from frame()/frameZ()) to orient it. ang = Math.PI gives a full ring.
+ */
+export const arc = (c: V3, R: number, r: number, ang: number, o?: Tags & { m?: M3 }): Arc => {
+  const n: Arc = { k: 'arc', c, R, r, ang, ...tags(o) };
+  if (o?.m) n.m = o.m;
+  return n;
+};
+
+export const cylinder = (a: V3, b: V3, r: number, o?: Tags & { round?: number }): Cylinder => {
+  const n: Cylinder = { k: 'cylinder', a, b, r, ...tags(o) };
+  if (o?.round) n.round = o.round;
+  return n;
+};
+
+/**
+ * Tube along a polyline. `r` may be a single radius or one radius per point.
+ * Set `smooth` (samples per control segment) to pass the points through a Catmull-Rom spline first.
+ * Ring modulation: radius *= 1 + ringAmp * (0.5 + 0.5 cos(2π s / ringPeriod)); negative ringAmp = inward ridges.
+ */
+export const tube = (
+  pts: V3[], r: number | number[],
+  o?: Tags & { smooth?: number; ringAmp?: number; ringPeriod?: number; s0?: number },
+): Tube => {
+  let P = pts;
+  let R = typeof r === 'number' ? pts.map(() => r) : r;
+  if (R.length !== pts.length) throw new Error(`tube: radii (${R.length}) != points (${pts.length})`);
+  if (o?.smooth && pts.length >= 3) {
+    P = catmullRom(pts, o.smooth);
+    R = catmullRomRadii(R, o.smooth);
+  }
+  const n: Tube = { k: 'tube', pts: P, r: R, ...tags(o) };
+  if (o?.ringAmp) { n.ringAmp = o.ringAmp; n.ringPeriod = o.ringPeriod ?? 0.004; }
+  if (o?.s0) n.s0 = o.s0;
+  return n;
+};
+
+/** Half-space solid where dot(p, n) < o. */
+export const plane = (n: V3, o: number, t?: Tags): Plane => ({ k: 'plane', n: norm(n), o, ...tags(t) });
+
+// ───────── operators ─────────
+export const union = (...ch: SdfNode[]): UnionNode => ({ op: 'union', ch });
+export const smooth = (k: number, ...ch: SdfNode[]): UnionNode => ({ op: 'union', ch, k });
+export const inter = (...ch: SdfNode[]): SdfNode => ({ op: 'inter', ch });
+export const smoothInter = (k: number, ...ch: SdfNode[]): SdfNode => ({ op: 'inter', ch, k });
+/** a minus b, optional smooth radius k. */
+export const subtract = (a: SdfNode, b: SdfNode, k?: number): SdfNode => (k ? { op: 'sub', a, b, k } : { op: 'sub', a, b });
+/** Hollow wall of half-thickness t around the surface of ch. */
+export const shell = (ch: SdfNode, t: number): SdfNode => ({ op: 'shell', ch, t });
+/** Inflate (r>0) or shrink (r<0). */
+export const offset = (ch: SdfNode, r: number): SdfNode => ({ op: 'offset', ch, r });
+export const neg = (ch: SdfNode): SdfNode => ({ op: 'neg', ch });
+export const disp = (
+  ch: SdfNode, fn: DispNode['fn'], amp: number, freq: number, o?: { axis?: V3; seed?: number },
+): SdfNode => {
+  const n: DispNode = { op: 'disp', ch, fn, amp, freq };
+  if (o?.axis) n.axis = norm(o.axis);
+  if (o?.seed !== undefined) n.seed = o.seed;
+  return n;
+};
+/** Force tissue and/or label for the whole subtree (outermost tag wins). */
+export const tag = (ch: SdfNode, t?: string, l?: string): SdfNode => {
+  const n: { op: 'tag'; ch: SdfNode; t?: string; l?: string } = { op: 'tag', ch };
+  if (t) n.t = t;
+  if (l) n.l = l;
+  return n;
+};
+
+// ───────── structural helpers ─────────
+
+/** Deep-clone a node applying a point transform (and matrix transform for oriented prims). */
+export function mapNode(
+  n: SdfNode, fp: (p: V3) => V3, fm: (m: M3 | undefined) => M3 | undefined,
+  fl?: (l: string | undefined) => string | undefined, fs?: (s: number) => number,
+): SdfNode {
+  const scale = fs ?? ((s: number) => s);
+  if (isPrim(n)) {
+    const p = { ...n } as Prim & Record<string, unknown>;
+    if (fl && 'l' in n) {
+      const nl = fl(n.l);
+      if (nl) p.l = nl; else delete p.l;
+    }
+    switch (n.k) {
+      case 'sphere': return { ...p, c: fp(n.c), r: scale(n.r) } as Sphere;
+      case 'ellipsoid': {
+        const e = { ...p, c: fp(n.c), r: n.r.map(scale) as V3 } as Ellipsoid;
+        const m = fm(n.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        if (m) e.m = m;
+        return e;
+      }
+      case 'capsule': return { ...p, a: fp(n.a), b: fp(n.b), r: scale(n.r) } as Capsule;
+      case 'cone': return { ...p, a: fp(n.a), b: fp(n.b), ra: scale(n.ra), rb: scale(n.rb) } as Cone;
+      case 'box': {
+        const b = { ...p, c: fp(n.c), h: n.h.map(scale) as V3 } as BoxPrim;
+        const m = fm(n.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        if (m) b.m = m;
+        return b;
+      }
+      case 'torus': {
+        const t = { ...p, c: fp(n.c), R: scale(n.R), r: scale(n.r) } as Torus;
+        const m = fm(n.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        if (m) t.m = m;
+        return t;
+      }
+      case 'arc': {
+        const t = { ...p, c: fp(n.c), R: scale(n.R), r: scale(n.r) } as Arc;
+        const m = fm(n.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        if (m) t.m = m;
+        return t;
+      }
+      case 'cylinder': return { ...p, a: fp(n.a), b: fp(n.b), r: scale(n.r) } as Cylinder;
+      case 'tube': return { ...p, pts: n.pts.map(fp), r: n.r.map(scale) } as Tube;
+      case 'plane': {
+        // transform plane by mapping a point on it and its normal direction
+        const p0 = fp([n.n[0] * n.o, n.n[1] * n.o, n.n[2] * n.o]);
+        const p1 = fp([n.n[0] * (n.o + 1), n.n[1] * (n.o + 1), n.n[2] * (n.o + 1)]);
+        const nn = norm([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]);
+        return { ...p, n: nn, o: nn[0] * p0[0] + nn[1] * p0[1] + nn[2] * p0[2] } as Plane;
+      }
+    }
+  }
+  const m = (c: SdfNode) => mapNode(c, fp, fm, fl, fs);
+  switch (n.op) {
+    case 'union': return { ...n, ch: n.ch.map(m), ...(n.k ? { k: scale(n.k) } : {}) };
+    case 'inter': return { ...n, ch: n.ch.map(m), ...(n.k ? { k: scale(n.k) } : {}) };
+    case 'sub': return { ...n, a: m(n.a), b: m(n.b), ...(n.k ? { k: scale(n.k) } : {}) };
+    case 'shell': return { ...n, ch: m(n.ch), t: scale(n.t) };
+    case 'offset': return { ...n, ch: m(n.ch), r: scale(n.r) };
+    case 'neg': return { ...n, ch: m(n.ch) };
+    case 'disp': {
+      const r = { ...n, ch: m(n.ch), amp: scale(n.amp) };
+      if (n.axis) {
+        const o = fp([0, 0, 0]), a = fp(n.axis);
+        r.axis = norm([a[0] - o[0], a[1] - o[1], a[2] - o[2]]);
+      }
+      return r;
+    }
+    case 'tag': {
+      const r = { ...n, ch: m(n.ch) };
+      if (fl && n.l) { const nl = fl(n.l); if (nl) r.l = nl; else delete r.l; }
+      return r;
+    }
+  }
+}
+
+/**
+ * Mirror a subtree across the X = 0 plane (body midline). Optional label remap,
+ * e.g. mirrorX(rightLung, { lung_right: 'lung_left' }).
+ */
+export function mirrorX(n: SdfNode, labelMap?: Record<string, string>): SdfNode {
+  return mapNode(
+    n, mirrorXv, (m) => (m ? mirrorM3(m) : m),
+    labelMap ? (l) => (l && labelMap[l] ? labelMap[l] : l) : undefined,
+  );
+}
+
+/** Return union(node, mirrorX(node)). */
+export function bilateral(n: SdfNode, labelMap?: Record<string, string>, k?: number): SdfNode {
+  return k ? smooth(k, n, mirrorX(n, labelMap)) : union(n, mirrorX(n, labelMap));
+}
+
+/** Translate a subtree. */
+export function translate(n: SdfNode, d: V3): SdfNode {
+  return mapNode(n, (p) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]], (m) => m);
+}
+
+/** Count primitives in a subtree (for budgeting). */
+export function countPrims(n: SdfNode): number {
+  if (isPrim(n)) return 1;
+  switch (n.op) {
+    case 'union': case 'inter': return n.ch.reduce((s, c) => s + countPrims(c), 0);
+    case 'sub': return countPrims(n.a) + countPrims(n.b);
+    default: return countPrims(n.ch);
+  }
+}

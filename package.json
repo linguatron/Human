@@ -1,0 +1,27 @@
+{
+  "name": "human-voyage",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Путешествие по телу человека — образовательный 3D-атлас на Three.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "render": "tsx tools/render.ts",
+    "validate": "tsx tools/validate.ts"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

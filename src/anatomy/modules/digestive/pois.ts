@@ -1,0 +1,145 @@
+/**
+ * Teleport points and guided routes of the digestive / urinary module. Everything is derived from
+ * the layout (and the generated small-intestine centreline), so the points stay inside the lumens
+ * when the layout is refined.
+ */
+import type { Poi, PathDef } from '../../types';
+import type { V3 } from '../../../sdf/types';
+import { catmullRom, lerp, add, sub, mul, norm } from '../../../sdf/math';
+import { arcLengths, pointAt, resample } from './util';
+import {
+  MOUTH, ESOPHAGUS, STOMACH, DUODENUM, PAPILLA, COLON, ANAL_CANAL, APPENDIX, CECUM_POUCH, ILEOCECAL_VALVE,
+  KIDNEY,
+} from './layout';
+import { SI_CENTRELINE } from './siPath';
+
+/** Point at fraction u ∈ [0,1] of the arc length of a polyline. */
+function along(pts: V3[], u: number): V3 {
+  const cum = arcLengths(pts);
+  return pointAt(pts, cum, u * cum[cum.length - 1]);
+}
+
+const DIG = 'digestive' as const;
+
+/**
+ * View down the proximal jejunum: the straightest 36 mm stretch of the centreline between 0.12 and
+ * 0.40 m from the duodenojejunal flexure (camera at its start, looking along it).
+ */
+function jejunumView(): { pos: V3; look: V3 } {
+  const pts = resample(SI_CENTRELINE, 0.003);
+  const cum = arcLengths(pts);
+  const ahead = 0.036;
+  let best = -1, bs = 0.15;
+  for (let s = 0.12; s <= Math.min(0.40, cum[cum.length - 1] - ahead); s += 0.003) {
+    const a = pointAt(pts, cum, s), b = pointAt(pts, cum, s + ahead);
+    const straight = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / ahead;
+    if (straight > best + 1e-3) { best = straight; bs = s; }
+  }
+  return { pos: pointAt(pts, cum, bs), look: pointAt(pts, cum, bs + ahead) };
+}
+
+export function digestivePois(): Poi[] {
+  const colon = catmullRom(COLON.map((c) => c.p), 6);
+  const stomachPath = catmullRom(STOMACH.path, 6);
+  const eso = catmullRom(ESOPHAGUS, 6);
+  const duo = catmullRom(DUODENUM.map((d) => d.p), 6);
+  const rect = COLON.filter((c) => c.l === 'dig_rectum').map((c) => c.p);
+  const transverse = COLON.filter((c) => c.l === 'dig_transverse_colon').map((c) => c.p);
+  const midT = transverse[Math.floor(transverse.length / 2)];
+  const cecumC = lerp(CECUM_POUCH.c, COLON[1].p, 0.35);
+  void colon;
+  return [
+    {
+      id: 'dig_mouth', name: 'Рот снаружи', group: DIG,
+      pos: [0, 1.5560, 0.1650], look: [0, 1.5530, 0.0900], scale: 0.010,
+      desc: 'Губы и приоткрытая ротовая щель — вход в пищеварительный тракт. Влетите между зубами.',
+    },
+    {
+      id: 'dig_oral_cavity', name: 'Полость рта', group: DIG,
+      pos: [0, MOUTH.vault.c[1] + 0.0010, 0.0700], look: [0, 1.5510, 0.0250], scale: 0.003, // headlamp ∝ scale²: smaller is too dark here
+      desc: 'Внутри рта: сверху — сводчатое твёрдое нёбо, снизу — спинка языка, по бокам — коренные зубы. Прямо перед вами — мягкое нёбо с язычком и зев, ведущий в глотку.',
+    },
+    {
+      id: 'dig_esophagus', name: 'Пищевод', group: DIG,
+      pos: along(eso, 0.33), look: along(eso, 0.62), scale: 0.0011,
+      desc: 'Мышечная трубка с продольными складками слизистой ведёт вниз, через диафрагму, к желудку.',
+    },
+    {
+      id: 'stomach', name: 'Желудок изнутри', group: DIG,
+      pos: along(stomachPath, 0.42), look: along(stomachPath, 0.93), scale: 0.0035,
+      desc: 'Тело желудка: извилистые складки слизистой сходятся к привратнику, через который пища уходит в двенадцатиперстную кишку.',
+    },
+    {
+      id: 'dig_pylorus', name: 'Привратник', group: DIG,
+      pos: along(stomachPath, 0.70), look: STOMACH.pylorus, scale: 0.0022,
+      desc: 'Пилорическая часть желудка сужается к привратнику — мышечному сфинктеру, который порциями пропускает пищу в кишку.',
+    },
+    {
+      id: 'dig_duodenum', name: 'Двенадцатиперстная кишка', group: DIG,
+      pos: along(duo, 0.30), look: PAPILLA, scale: 0.0018,
+      desc: 'Нисходящая часть двенадцатиперстной кишки: на её стенке — большой сосочек, через который поступают жёлчь и сок поджелудочной железы.',
+    },
+    {
+      id: 'small_intestine', name: 'Тонкая кишка (тощая)', group: DIG,
+      ...jejunumView(), scale: 0.0018,
+      desc: 'Внутри тощей кишки: круговые складки слизистой покрыты ворсинками, через которые всасываются питательные вещества.',
+    },
+    {
+      id: 'dig_appendix', name: 'Слепая кишка и аппендикс', group: DIG,
+      pos: cecumC, look: lerp(APPENDIX[0], ILEOCECAL_VALVE, 0.4), scale: 0.0030,
+      desc: 'Слепая кишка — начало толстой кишки. Сбоку видна подвздошно-слепокишечная (илеоцекальная) заслонка, ниже — устье червеобразного отростка.',
+    },
+    {
+      id: 'dig_colon', name: 'Поперечная ободочная кишка', group: DIG,
+      pos: midT, look: transverse[transverse.length - 2], scale: 0.0030,
+      desc: 'Просвет толстой кишки разделён полулунными складками на гаустры — мешкообразные выпячивания стенки.',
+    },
+    {
+      id: 'dig_rectum', name: 'Прямая кишка', group: DIG,
+      pos: rect[1], look: ANAL_CANAL[2], scale: 0.0028,
+      desc: 'Ампула прямой кишки с поперечными складками; ниже — анальный канал, ведущий наружу.',
+    },
+  ];
+}
+
+/**
+ * Body-cavity views. Their positions must lie in free space between the organs; they were chosen
+ * with a free-space search over the assembled anatomy (see the module report).
+ */
+export function cavityPois(): Poi[] {
+  const kL = KIDNEY.c;
+  return [
+    {
+      id: 'dig_liver', name: 'Печень и жёлчный пузырь', group: DIG,
+      pos: [-0.0220, 1.0640, 0.0820], look: [-0.0550, 1.0950, 0.0300], scale: 0.0030,
+      desc: 'Вид из брюшной полости на нижнюю поверхность печени: правая доля, жёлчный пузырь в своей ямке у её нижнего края и рядом с ним — квадратная доля.',
+    },
+    {
+      id: 'dig_kidneys', name: 'Почки', group: 'urinary',
+      pos: [0.0640, 1.0440, -0.0200], look: add(kL, [0.0020, -0.0020, -0.0050]), scale: 0.0030,
+      desc: 'Левая почка за брюшиной: бобовидный орган, ворота которого с почечными сосудами и лоханкой обращены к позвоночнику. На верхнем полюсе лежит надпочечник, от лоханки вниз уходит мочеточник.',
+    },
+  ];
+}
+
+/** Guided routes through the lumens (also regression checks for the validator). */
+export function digestivePaths(): PathDef[] {
+  const mouth: V3[] = [
+    [0, 1.5528, 0.1000], [0, 1.5528, 0.0900], [0, 1.5528, 0.0840], [0, 1.5540, 0.0760],
+    [0, 1.5560, 0.0620], [0, 1.5560, 0.0480], [0, 1.5520, 0.0340], [0, 1.5505, 0.0240],
+  ];
+  const eso = catmullRom(ESOPHAGUS, 4);
+  const stomachPath = catmullRom(STOMACH.path, 4);
+  const duo = catmullRom(DUODENUM.map((d) => d.p), 4);
+  const colon = catmullRom(COLON.map((c) => c.p), 4);
+  // ileum → valve → cecum, then the colon frame from the cecum upwards
+  const cecumEntry: V3[] = [ILEOCECAL_VALVE, lerp(ILEOCECAL_VALVE, COLON[1].p, 0.5), COLON[1].p];
+  const anus = ANAL_CANAL;
+  const outside = add(anus[anus.length - 1], mul(norm(sub(anus[anus.length - 1], anus[anus.length - 2])), 0.004));
+  return [
+    { id: 'dig_mouth_fauces', name: 'Рот → зев', points: mouth, clearance: 0.0008 },
+    { id: 'dig_esophagus_stomach', name: 'Пищевод → желудок → привратник', points: [...eso.slice(1), ...stomachPath.slice(1)], clearance: 0.0008 },
+    { id: 'dig_duodenum_ileum', name: 'Двенадцатиперстная → тощая → подвздошная кишка', points: [...duo, ...SI_CENTRELINE, ...cecumEntry], clearance: 0.0008 },
+    { id: 'dig_colon_anus', name: 'Слепая кишка → ободочная → прямая → анус', points: [...colon.slice(4), ...anus.slice(1), outside], clearance: 0.0008 },
+  ];
+}

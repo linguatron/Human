@@ -1,0 +1,242 @@
+/**
+ * Application wiring: builds the anatomy, creates subsystems, runs the frame loop and maps
+ * global keyboard shortcuts. Movement keys / mouse look / wheel are handled by FlyControls.
+ */
+import * as THREE from 'three';
+import { MODULES } from '../anatomy/modules';
+import { buildAnatomy, type Anatomy } from '../anatomy/registry';
+import { AnatomyRuntime } from '../anatomy/runtime';
+import type { LayerId, Poi } from '../anatomy/types';
+import { LAYERS } from '../anatomy/types';
+import { AppState, QUALITY, type QualityId } from './state';
+import { createRenderer, pixelRatioFor } from '../render/renderer';
+import { TissueMaterials } from '../render/materials';
+import { Lighting } from '../render/lighting';
+import { LodManager } from '../meshing/LodManager';
+import { FlyControls } from '../controls/FlyControls';
+import { MicroSystem } from '../micro/MicroSystem';
+import { UI, type UIActions } from '../ui/UI';
+import { assignHotkeys, BUILTIN_POIS } from '../data/pois';
+import { LAYER_NAMES } from '../ui/format';
+import { isTyping } from '../ui/dom';
+
+export class App {
+  readonly state = new AppState();
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(70, 1, 0.001, 50);
+  anatomy!: Anatomy;
+  runtime!: AnatomyRuntime;
+  renderer!: THREE.WebGLRenderer;
+  materials!: TissueMaterials;
+  lighting!: Lighting;
+  lod!: LodManager;
+  controls!: FlyControls;
+  micro!: MicroSystem;
+  ui!: UI;
+  pois: Poi[] = [];
+
+  private readonly timer = new THREE.Timer();
+  private fpsAcc = 0;
+  private fpsFrames = 0;
+  private fps = 60;
+  private hudTimer = 0;
+  private regionTimer = 0;
+  private time = 0;
+  private readonly fwd = new THREE.Vector3();
+
+  constructor(private readonly container: HTMLElement) {}
+
+  async start(): Promise<void> {
+    this.state.load();
+    const canvas = document.createElement('canvas');
+    canvas.id = 'scene';
+    this.container.appendChild(canvas);
+    const uiRoot = document.createElement('div');
+    uiRoot.id = 'ui';
+    this.container.appendChild(uiRoot);
+
+    const t0 = performance.now();
+    this.anatomy = buildAnatomy(MODULES);
+    for (const w of this.anatomy.warnings) console.warn('[anatomy]', w);
+    console.info(`[anatomy] built in ${(performance.now() - t0).toFixed(0)} ms`,
+      Object.fromEntries(LAYERS.map((l) => [l, this.anatomy.layers[l].leaves])));
+    this.pois = assignHotkeys([...BUILTIN_POIS, ...this.anatomy.pois]);
+
+    this.runtime = new AnatomyRuntime(this.anatomy, this.state);
+    this.renderer = createRenderer(canvas, this.state);
+    this.materials = new TissueMaterials(this.anatomy);
+    this.lighting = new Lighting(this.scene);
+    this.scene.add(this.camera);
+    this.lod = new LodManager({ scene: this.scene, anatomy: this.anatomy, materials: this.materials, quality: this.state.quality });
+    this.controls = new FlyControls(this.camera, canvas, this.runtime, this.state);
+    this.micro = new MicroSystem(this.scene, this.runtime, this.state);
+    this.ui = new UI(uiRoot, this.state, this.anatomy, this.actions());
+
+    for (const l of LAYERS) this.lod.setLayerVisible(l, this.state.layers[l]);
+    this.materials.setXray(this.state.xray);
+    this.state.on((key) => this.onStateChange(key));
+
+    const start = this.pois.find((p) => p.id === 'overview') ?? BUILTIN_POIS[0];
+    this.controls.setPose({ pos: start.pos, look: start.look, scale: start.scale });
+    // the session starts at the overview with its recommended view (all layers, no x-ray), not with
+    // whatever layer set the previous session ended in
+    if (start.layers) for (const [l, on] of Object.entries(start.layers)) this.state.setLayer(l as LayerId, !!on);
+    this.state.set('xray', start.xray ?? false);
+
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+    canvas.addEventListener('click', () => { if (!this.ui.modalOpen) this.controls.lock(); });
+    document.addEventListener('pointerlockchange', () => this.state.set('flying', this.controls.locked));
+    window.addEventListener('keydown', (e) => this.onKey(e));
+
+    this.ui.setLoading(0.1, 'Построение поверхностей…');
+    this.timer.connect(document);
+    this.renderer.setAnimationLoop((t) => this.frame(t));
+    this.lod.ready.then(() => this.ui.setLoading(1));
+  }
+
+  private actions(): UIActions {
+    return {
+      getPois: () => this.pois,
+      teleport: (poi) => this.teleport(poi),
+      back: () => void this.controls.back((a) => this.ui.setFade(a)),
+      setQuality: (id) => this.setQuality(id),
+      setLayer: (layer, on) => this.state.setLayer(layer, on),
+      setXray: (on) => this.state.set('xray', on),
+      setCollision: (on) => this.state.set('collision', on),
+      setAutoScale: (on) => this.state.set('autoScale', on),
+      setHeadlamp: (on) => this.state.set('headlamp', on),
+      resume: () => this.controls.lock(),
+    };
+  }
+
+  teleport(poi: Poi): void {
+    // layer / x-ray changes are applied at full black (onJump) so nothing pops in visibly
+    const onJump = () => {
+      if (poi.layers) for (const [l, on] of Object.entries(poi.layers)) this.state.setLayer(l as LayerId, !!on);
+      if (poi.xray !== undefined) this.state.set('xray', poi.xray);
+    };
+    void this.controls.teleport({ pos: poi.pos, look: poi.look, scale: poi.scale }, (a) => this.ui.setFade(a), onJump)
+      .then(() => this.ui.toast(poi.name));
+  }
+
+  setQuality(id: QualityId): void {
+    const q = QUALITY.find((x) => x.id === id);
+    if (!q) return;
+    this.state.set('quality', q);
+  }
+
+  private onStateChange(key: string): void {
+    const s = this.state;
+    switch (key) {
+      case 'quality':
+        this.lod.setQuality(s.quality);
+        this.renderer.setPixelRatio(pixelRatioFor(s));
+        this.ui.toast(`Детализация: ${s.quality.name}`);
+        break;
+      case 'layers':
+        for (const l of LAYERS) this.lod.setLayerVisible(l, s.layers[l]);
+        break;
+      case 'xray':
+        this.materials.setXray(s.xray);
+        break;
+    }
+    if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp'].includes(key)) s.save();
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (isTyping(e) || e.metaKey || e.altKey) return;
+    // held keys auto-repeat: toggles would flicker, +/− would rebuild the LOD on every repeat
+    if (e.repeat) { if (/^(Tab|F1|Backspace)$/.test(e.code)) e.preventDefault(); return; }
+    // Ctrl is sprint while flying; otherwise Ctrl+letter shortcuts belong to the browser
+    if (e.ctrlKey) { if (!this.controls.locked) return; e.preventDefault(); }
+    const s = this.state;
+    const qi = QUALITY.indexOf(s.quality);
+    if (this.ui.modalOpen && /^(Digit[1-9]|KeyR|Backspace)$/.test(e.code)) return;
+    switch (e.code) {
+      case 'KeyT': case 'Tab': e.preventDefault(); this.controls.unlock(); this.ui.toggleTeleport(); return;
+      case 'KeyI': this.ui.toggleInfo(); return;
+      case 'KeyH': case 'F1': e.preventDefault(); this.controls.unlock(); this.ui.toggleHelp(); return;
+      case 'KeyO': this.controls.unlock(); this.ui.toggleSettings(); return;
+      case 'KeyX': s.set('xray', !s.xray); this.ui.toast(s.xray ? 'Рентген: вкл' : 'Рентген: выкл'); return;
+      case 'KeyN': s.set('collision', !s.collision); this.ui.toast(s.collision ? 'Столкновения: вкл' : 'Сквозь стены'); return;
+      case 'KeyF': s.set('headlamp', !s.headlamp); this.ui.toast(s.headlamp ? 'Фонарик: вкл' : 'Фонарик: выкл'); return;
+      case 'KeyM': s.set('autoScale', !s.autoScale); this.ui.toast(s.autoScale ? 'Автомасштаб: вкл' : 'Автомасштаб: выкл'); return;
+      case 'KeyR': { const o = this.pois.find((p) => p.id === 'overview'); if (o) this.teleport(o); return; }
+      case 'Backspace': e.preventDefault(); void this.controls.back((a) => this.ui.setFade(a)); return;
+      case 'Equal': case 'NumpadAdd': if (qi < QUALITY.length - 1) this.setQuality(QUALITY[qi + 1].id); return;
+      case 'Minus': case 'NumpadSubtract': if (qi > 0) this.setQuality(QUALITY[qi - 1].id); return;
+    }
+    const m = e.code.match(/^Digit([1-9])$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (e.shiftKey) {
+        const layer = LAYERS[n - 1];
+        if (layer) { s.setLayer(layer, !s.layers[layer]); this.ui.toast(`Слой «${LAYER_NAMES[layer]}»: ${s.layers[layer] ? 'вкл' : 'выкл'}`); }
+        return;
+      }
+      const poi = this.pois.find((p) => p.hotkey === n);
+      if (poi) this.teleport(poi);
+    }
+  }
+
+  private resize(): void {
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    if (!(w > 0 && h > 0)) return; // collapsed container: keep the last valid projection
+    this.renderer.setPixelRatio(pixelRatioFor(this.state)); // DPR changes when moving between monitors
+    this.renderer.setSize(w, h, false);
+    // CSS-pixel viewport height: LodManager uses it for its screen-space error metric
+    this.camera.userData.viewportHeight = h;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private frame(timestamp?: number): void {
+    this.timer.update(timestamp);
+    const dt = Math.max(0, Math.min(this.timer.getDelta(), 0.1));
+    this.time += dt;
+    const s = this.state;
+
+    // a dialog is open but the drag-look fallback still "flies": stop it
+    if (this.ui.modalOpen && this.controls.locked) this.controls.unlock();
+    this.controls.update(dt);
+    const p = this.camera.position;
+
+    // region + insideness (throttled; SDF queries are not free)
+    this.regionTimer -= dt;
+    if (this.regionTimer <= 0) {
+      this.regionTimer = 0.15;
+      const r = this.runtime.region(p.x, p.y, p.z);
+      if (r.lid !== s.region.lid || r.where !== s.region.where) s.set('region', r);
+    }
+    // insideness every frame (one hull evaluation) so the outside/endoscope crossfade is crisp
+    {
+      const hd = this.runtime.hullD(p.x, p.y, p.z);
+      const inside = THREE.MathUtils.clamp(-hd / Math.max(s.effectiveScale * 2, 0.002) + 0.5, 0, 1);
+      s.insideness = THREE.MathUtils.lerp(s.insideness, inside, 1 - Math.exp(-dt * 12));
+    }
+
+    // depth range follows the observer size (log depth buffer handles the ratio)
+    const near = THREE.MathUtils.clamp(s.effectiveScale * 0.02, 1e-7, 0.05);
+    if (Math.abs(this.camera.near - near) / near > 0.05) {
+      this.camera.near = near;
+      this.camera.far = 60;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.lod.update(this.camera, s);
+    this.micro.update(this.camera, dt);
+    this.materials.update(this.camera, s, this.time);
+    this.lighting.update(this.camera, s, dt);
+    this.renderer.render(this.scene, this.camera);
+
+    this.fpsAcc += dt; this.fpsFrames++;
+    if (this.fpsAcc > 0.5) { this.fps = this.fpsFrames / this.fpsAcc; this.fpsAcc = 0; this.fpsFrames = 0; }
+    this.hudTimer -= dt;
+    if (this.hudTimer <= 0) {
+      this.hudTimer = 0.1;
+      const f = this.camera.getWorldDirection(this.fwd);
+      this.ui.update({ fps: this.fps, position: [p.x, p.y, p.z], lod: this.lod.stats(), forward: [f.x, f.y, f.z] });
+    }
+  }
+}

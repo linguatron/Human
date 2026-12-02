@@ -1,0 +1,420 @@
+/**
+ * SHARED ANATOMICAL LANDMARKS — the single source of truth for where things are.
+ *
+ * Units: metres. +Y up, +Z forward (face direction), +X = the body's LEFT side.
+ * Origin: floor, midway between the feet. Adult, 1.75 m, A-pose (arms ~15° from the torso).
+ *
+ * Every content module must place its structures relative to these landmarks so independently
+ * written modules fit together. "R" = body's right side (negative X), "L" = left (positive X).
+ * Helpers `R(p)` / `Lf(p)` produce mirrored points.
+ *
+ * CORRIDORS are capsule chains reserved for a structure (lumen + wall). Other modules must keep
+ * their structures at least `CLEARANCE` away from corridors they do not own.
+ */
+import type { SdfNode, V3 } from '../sdf/types';
+import * as S from '../sdf/build';
+import { add, mul, norm, sub as vsub, lerp } from '../sdf/math';
+
+export const CLEARANCE = 0.0015;
+
+/**
+ * Pairs of modules whose lumens are ALLOWED to connect (shared cavities).
+ * Any other lumen-lumen contact is a bug (e.g. an artery opening into the oesophagus).
+ */
+export const LUMEN_CONNECTIONS: [string, string][] = [
+  ['respiratory', 'digestive'], // pharynx is shared by the airway and the food passage
+  ['respiratory', 'ear'],       // Eustachian tube opens into the nasopharynx
+];
+
+/** Mirror a left-side point to the right side (and vice versa). */
+export const mx = (p: V3): V3 => [-p[0], p[1], p[2]];
+
+// ───────────────────────────── HEAD ─────────────────────────────
+export const HEAD = {
+  vertex: [0, 1.75, -0.012] as V3,
+  /** Centre of the skull vault. */
+  center: [0, 1.668, -0.010] as V3,
+  glabella: [0, 1.668, 0.090] as V3,
+  nasion: [0, 1.656, 0.087] as V3,
+  /** Eyeball centres; radius EYE_R. Cornea apex ≈ centre + (0,0,EYE_R+0.0025). */
+  eyeL: [0.032, 1.645, 0.066] as V3,
+  eyeR: [-0.032, 1.645, 0.066] as V3,
+  eyeRadius: 0.012,
+  noseTip: [0, 1.604, 0.117] as V3,
+  subnasale: [0, 1.589, 0.099] as V3,
+  /** Nostril (naris) opening centres on the skin; openings face down/forward along nostrilDir. */
+  nostrilL: [0.0085, 1.5925, 0.1045] as V3,
+  nostrilR: [-0.0085, 1.5925, 0.1045] as V3,
+  nostrilDir: norm([0, -0.8, 0.6]) as V3,
+  /** Mouth: slightly open (gap ≈ 8 mm) so the observer can fly in. */
+  mouthCenter: [0, 1.552, 0.094] as V3,
+  mouthCornerL: [0.025, 1.553, 0.083] as V3,
+  mouthCornerR: [-0.025, 1.553, 0.083] as V3,
+  upperLipY: 1.556,
+  lowerLipY: 1.548,
+  chin: [0, 1.522, 0.086] as V3,
+  /** Ear canal entrance (porus acusticus externus) on the skin. */
+  earCanalEntryL: [0.071, 1.625, -0.008] as V3,
+  earCanalEntryR: [-0.071, 1.625, -0.008] as V3,
+  /** Auricle (pinna) centre — the auricle is built by the ear module. */
+  auricleL: [0.076, 1.628, -0.016] as V3,
+  auricleR: [-0.076, 1.628, -0.016] as V3,
+};
+
+/** Ear internal landmarks (left side; use mx() for right). */
+export const EAR = {
+  canalEntry: HEAD.earCanalEntryL,
+  /** Eardrum centre; disc radius ≈ 4.5 mm, tilted. */
+  eardrum: [0.050, 1.626, -0.005] as V3,
+  /** Tympanic (middle ear) cavity centre; ≈ 15 mm tall, 6 mm wide (x), 12 mm deep (z). */
+  tympanic: [0.045, 1.627, -0.004] as V3,
+  /** Cochlea centre (base diameter ≈ 9 mm, 2.75 turns); axis points forward-lateral-down. */
+  cochlea: [0.036, 1.622, 0.004] as V3,
+  vestibule: [0.039, 1.629, -0.006] as V3,
+  /** Centre of the semicircular canal cluster (posterior-superior to the vestibule). */
+  semicircular: [0.041, 1.634, -0.013] as V3,
+  /** Eustachian tube: middle ear → nasopharynx lateral wall opening. */
+  eustachianTympanic: [0.043, 1.624, 0.004] as V3,
+  eustachianPharyngeal: [0.013, 1.600, 0.012] as V3,
+};
+
+/**
+ * Brain envelope (shared by skull, brain and scalp). The brain fills it (minus ~1–2 mm);
+ * the skull vault is roughly offset(envelope, +0.0085) minus offset(envelope, +0.002);
+ * the scalp/head skin is ≈ offset(envelope, +0.0145) over the vault.
+ */
+export function brainEnvelope(): SdfNode {
+  return S.smooth(0.012,
+    // cerebrum
+    S.ellipsoid([0, 1.680, -0.010], [0.066, 0.058, 0.084]),
+    // frontal pole slightly lower
+    S.ellipsoid([0, 1.668, 0.030], [0.055, 0.045, 0.045]),
+    // temporal lobes (sit ABOVE the ear structures)
+    S.ellipsoid([0.048, 1.660, 0.006], [0.019, 0.019, 0.033]),
+    S.ellipsoid([-0.048, 1.660, 0.006], [0.019, 0.019, 0.033]),
+    // cerebellum
+    S.ellipsoid([0, 1.624, -0.058], [0.050, 0.025, 0.032]),
+    // brainstem down to the foramen magnum
+    S.capsule([0, 1.648, -0.022], [0, 1.598, -0.034], 0.012),
+  );
+}
+export const FORAMEN_MAGNUM: V3 = [0, 1.597, -0.035];
+
+// ───────────────────────────── NECK / AIRWAY ─────────────────────────────
+export const AIRWAY = {
+  /** Nasal cavity bounds (two halves separated by a midline septum ~2 mm thick). */
+  nasalCavity: { xHalf: 0.016, yMin: 1.579, yMax: 1.645, zFront: 0.098, zBack: 0.030 },
+  choanae: [0, 1.601, 0.028] as V3,
+  nasopharynx: [0, 1.598, 0.011] as V3,
+  oropharynx: [0, 1.556, 0.008] as V3,
+  laryngopharynx: [0, 1.512, 0.005] as V3,
+  epiglottisTip: [0, 1.530, 0.021] as V3,
+  larynxInlet: [0, 1.506, 0.022] as V3,
+  larynx: [0, 1.489, 0.030] as V3,
+  vocalFoldsY: 1.484,
+  tracheaTop: [0, 1.468, 0.026] as V3,
+  carina: [0, 1.318, 0.006] as V3,
+  /** Main bronchi end at the lung hila. */
+  hilumR: [-0.058, 1.292, -0.004] as V3,
+  hilumL: [0.062, 1.296, -0.010] as V3,
+  tracheaRadius: 0.0085,
+  tracheaWall: 0.002,
+};
+
+/** Lung envelopes (bounding ellipsoid-ish regions inside the rib cage). */
+export const LUNGS = {
+  right: { center: [-0.068, 1.290, -0.005] as V3, radii: [0.058, 0.125, 0.085] as V3 },
+  left: { center: [0.072, 1.285, -0.010] as V3, radii: [0.055, 0.125, 0.080] as V3 },
+  /** Diaphragm dome tops. */
+  domeRightY: 1.172,
+  domeLeftY: 1.158,
+  centralTendonY: 1.150,
+};
+
+// ───────────────────────────── DIGESTIVE ─────────────────────────────
+export const DIGESTIVE = {
+  oralCavity: { center: [0, 1.552, 0.060] as V3, half: [0.024, 0.012, 0.032] as V3 },
+  fauces: [0, 1.553, 0.027] as V3,
+  esophagusTop: [0, 1.478, -0.006] as V3,
+  /** Canonical esophagus centreline (lumen r ≈ 7 mm, wall 3 mm). */
+  esophagus: [
+    [0, 1.478, -0.006], [0, 1.43, -0.008], [0.0, 1.38, -0.012], [0.002, 1.32, -0.021],
+    [0.006, 1.26, -0.024], [0.010, 1.20, -0.018], [0.016, 1.155, -0.012], [0.028, 1.128, -0.010],
+  ] as V3[],
+  cardia: [0.038, 1.118, -0.008] as V3,
+  fundus: [0.066, 1.143, -0.010] as V3,
+  stomachBody: [0.072, 1.085, 0.028] as V3,
+  greaterCurvatureLow: [0.052, 1.038, 0.055] as V3,
+  antrum: [0.015, 1.042, 0.060] as V3,
+  pylorus: [-0.014, 1.050, 0.050] as V3,
+  liver: { center: [-0.050, 1.100, 0.022] as V3, radii: [0.095, 0.062, 0.072] as V3 },
+  gallbladder: [-0.045, 1.052, 0.074] as V3,
+  spleen: [0.105, 1.110, -0.055] as V3,
+  pancreasHead: [-0.024, 1.038, 0.012] as V3,
+  pancreasTail: [0.090, 1.085, -0.035] as V3,
+  /** Duodenum C-loop control points (lumen r ≈ 10.5–12 mm; as built by digestive/layout.ts). */
+  duodenum: [
+    [-0.015, 1.050, 0.050], [-0.037, 1.056, 0.036], [-0.056, 1.034, 0.020], [-0.032, 1.014, 0.019],
+    [0.000, 1.014, 0.021], [0.021, 1.017, 0.019], [0.033, 1.027, 0.017],
+  ] as V3[],
+  duodenojejunalFlexure: [0.033, 1.027, 0.017] as V3,
+  /** Bounding box of the small-intestine lumen (≈1.5 m of jejunum + ileum, digestive/siPath.ts). */
+  smallIntestineBox: { min: [-0.095, 0.893, -0.001] as V3, max: [0.095, 1.007, 0.087] as V3 },
+  ileocecal: [-0.0625, 0.9745, 0.0085] as V3,
+  /** Colon frame (lumen r ≈ 18–22.5 mm; refined to the neighbouring modules in digestive/layout.ts). */
+  colon: [
+    [-0.081, 0.967, 0.015], // cecum
+    [-0.094, 0.992, -0.017], [-0.097, 1.010, -0.022], // ascending
+    [-0.092, 1.032, 0.006], // hepatic flexure
+    [-0.046, 1.026, 0.059], [0.025, 1.024, 0.062], [0.058, 1.024, 0.052], // transverse
+    [0.102, 1.042, 0.008], // splenic flexure
+    [0.103, 1.015, -0.026], [0.097, 0.993, -0.023], // descending
+    [0.050, 0.962, 0.009], [-0.003, 0.924, -0.001], // sigmoid
+    [-0.001, 0.895, -0.026], [0.000, 0.868, -0.046], // rectum
+    [0.000, 0.838, -0.062], // anal canal
+  ] as V3[],
+  /** Anus opening on the skin (between the buttocks), canal points up-forward from here. */
+  anus: [0, 0.818, -0.070] as V3,
+  appendixBase: [-0.082, 0.902, 0.040] as V3,
+};
+
+export const URINARY = {
+  kidneyR: { center: [-0.068, 1.020, -0.060] as V3, radii: [0.026, 0.054, 0.019] as V3 },
+  kidneyL: { center: [0.068, 1.035, -0.060] as V3, radii: [0.026, 0.054, 0.019] as V3 },
+  bladder: { center: [0, 0.890, 0.042] as V3, radius: 0.030 },
+};
+
+// ───────────────────────────── HEART & GREAT VESSELS ─────────────────────────────
+export const HEART = {
+  center: [0.020, 1.245, 0.045] as V3,
+  /** Apex points down-left-forward. */
+  apex: [0.075, 1.205, 0.080] as V3,
+  /** Approximate chamber centres. */
+  RA: [-0.018, 1.258, 0.040] as V3,
+  RV: [0.018, 1.235, 0.072] as V3,
+  LA: [0.020, 1.282, 0.012] as V3,
+  LV: [0.045, 1.230, 0.050] as V3,
+};
+
+export const VESSELS = {
+  /** Canonical aorta centreline: root → ascending → arch → descending → abdominal → bifurcation. lumen r ≈ 11.5 mm, wall 2 mm. */
+  aorta: [
+    [0.004, 1.272, 0.046], [-0.006, 1.305, 0.050], [-0.006, 1.335, 0.048], [0.010, 1.360, 0.040],
+    [0.030, 1.372, 0.012], [0.036, 1.358, -0.018], [0.032, 1.330, -0.040], [0.030, 1.260, -0.046],
+    [0.026, 1.180, -0.042], [0.018, 1.130, -0.036], [0.012, 1.060, -0.023], [0.006, 1.000, -0.017],
+  ] as V3[],
+  aortaRadius: 0.0115,
+  /** Inferior vena cava: from iliac confluence up through the liver to the right atrium. lumen r ≈ 11 mm. */
+  ivc: [
+    [-0.024, 0.975, -0.018], [-0.026, 1.040, -0.019], [-0.025, 1.100, -0.016], [-0.022, 1.160, -0.002],
+    [-0.020, 1.205, 0.022],
+  ] as V3[],
+  /** Superior vena cava down into the right atrium. lumen r ≈ 9 mm. */
+  svc: [[-0.034, 1.375, 0.036], [-0.032, 1.330, 0.038], [-0.026, 1.282, 0.040]] as V3[],
+  /** Pulmonary trunk from right ventricle up to bifurcation (lumen r ≈ 12 mm). */
+  pulmonaryTrunk: [[0.030, 1.270, 0.080], [0.034, 1.292, 0.072], [0.036, 1.305, 0.055]] as V3[],
+  carotidL: [[0.022, 1.365, 0.014], [0.024, 1.45, 0.014], [0.024, 1.52, 0.010], [0.020, 1.585, -0.008]] as V3[],
+  jugularL: [[0.036, 1.38, 0.008], [0.037, 1.46, 0.006], [0.036, 1.54, 0.000], [0.032, 1.595, -0.016]] as V3[],
+};
+
+// ───────────────────────────── SPINE ─────────────────────────────
+/**
+ * Vertebral body centres from C1 (index 0) to L5 (index 23).
+ * `rx`,`rz` = body half-width / half-depth; `h` = body half-height.
+ * Spinal canal centre = body centre + (0, 0, -(rz + 0.011)).
+ */
+export const VERTEBRAE: { name: string; c: V3; rx: number; rz: number; h: number }[] = [
+  { name: 'C1', c: [0, 1.586, -0.024], rx: 0.010, rz: 0.006, h: 0.005 },
+  { name: 'C2', c: [0, 1.568, -0.022], rx: 0.010, rz: 0.008, h: 0.008 },
+  { name: 'C3', c: [0, 1.548, -0.021], rx: 0.011, rz: 0.008, h: 0.006 },
+  { name: 'C4', c: [0, 1.530, -0.022], rx: 0.011, rz: 0.008, h: 0.006 },
+  { name: 'C5', c: [0, 1.512, -0.024], rx: 0.012, rz: 0.008, h: 0.006 },
+  { name: 'C6', c: [0, 1.494, -0.028], rx: 0.012, rz: 0.008, h: 0.006 },
+  { name: 'C7', c: [0, 1.474, -0.034], rx: 0.013, rz: 0.009, h: 0.007 },
+  { name: 'T1', c: [0, 1.452, -0.044], rx: 0.013, rz: 0.010, h: 0.008 },
+  { name: 'T2', c: [0, 1.428, -0.052], rx: 0.013, rz: 0.011, h: 0.009 },
+  { name: 'T3', c: [0, 1.403, -0.058], rx: 0.014, rz: 0.012, h: 0.009 },
+  { name: 'T4', c: [0, 1.377, -0.063], rx: 0.014, rz: 0.012, h: 0.010 },
+  { name: 'T5', c: [0, 1.351, -0.067], rx: 0.015, rz: 0.013, h: 0.010 },
+  { name: 'T6', c: [0, 1.324, -0.070], rx: 0.015, rz: 0.013, h: 0.010 },
+  { name: 'T7', c: [0, 1.297, -0.072], rx: 0.016, rz: 0.014, h: 0.011 },
+  { name: 'T8', c: [0, 1.269, -0.073], rx: 0.016, rz: 0.014, h: 0.011 },
+  { name: 'T9', c: [0, 1.240, -0.073], rx: 0.017, rz: 0.015, h: 0.011 },
+  { name: 'T10', c: [0, 1.210, -0.072], rx: 0.017, rz: 0.015, h: 0.012 },
+  { name: 'T11', c: [0, 1.179, -0.070], rx: 0.018, rz: 0.015, h: 0.012 },
+  { name: 'T12', c: [0, 1.147, -0.067], rx: 0.019, rz: 0.016, h: 0.012 },
+  { name: 'L1', c: [0, 1.113, -0.063], rx: 0.021, rz: 0.016, h: 0.013 },
+  { name: 'L2', c: [0, 1.078, -0.057], rx: 0.022, rz: 0.017, h: 0.013 },
+  { name: 'L3', c: [0, 1.043, -0.051], rx: 0.023, rz: 0.017, h: 0.013 },
+  { name: 'L4', c: [0, 1.008, -0.049], rx: 0.024, rz: 0.017, h: 0.013 },
+  { name: 'L5', c: [0, 0.973, -0.052], rx: 0.024, rz: 0.017, h: 0.012 },
+];
+/** Sacrum: from S1 top to coccyx tip. */
+export const SACRUM = { top: [0, 0.950, -0.060] as V3, tip: [0, 0.852, -0.088] as V3 };
+export const spinalCanal = (i: number): V3 => {
+  const v = VERTEBRAE[i];
+  return [v.c[0], v.c[1], v.c[2] - (v.rz + 0.011)];
+};
+/** Spinal cord centreline: foramen magnum → conus at L1. Cord r ≈ 5 mm, dural sac r ≈ 8 mm. */
+export function spinalCordPath(): V3[] {
+  const pts: V3[] = [FORAMEN_MAGNUM];
+  for (let i = 0; i <= 19; i++) pts.push(spinalCanal(i));
+  return pts;
+}
+
+// ───────────────────────────── TORSO ─────────────────────────────
+export const TORSO = {
+  sternalNotch: [0, 1.430, 0.058] as V3,
+  /** Sternum from manubrium top to xiphoid tip (front surface ≈ 8 mm under skin). */
+  sternumTop: [0, 1.425, 0.072] as V3,
+  sternumBottom: [0, 1.205, 0.100] as V3,
+  nippleL: [0.095, 1.272, 0.112] as V3,
+  nippleR: [-0.095, 1.272, 0.112] as V3,
+  navel: [0, 1.030, 0.100] as V3,
+  pubicSymphysis: [0, 0.875, 0.072] as V3,
+  /** Approximate skin cross-sections (half-width x, front z, back z) at given heights. */
+  sections: [
+    { y: 1.44, hw: 0.175, front: 0.065, back: -0.085 }, // shoulder line (without deltoids)
+    { y: 1.38, hw: 0.160, front: 0.095, back: -0.120 },
+    { y: 1.27, hw: 0.160, front: 0.115, back: -0.135 }, // nipples
+    { y: 1.17, hw: 0.148, front: 0.108, back: -0.125 },
+    { y: 1.06, hw: 0.138, front: 0.098, back: -0.112 }, // waist
+    { y: 0.98, hw: 0.155, front: 0.100, back: -0.112 },
+    { y: 0.92, hw: 0.172, front: 0.092, back: -0.130 }, // hips / buttocks
+    { y: 0.85, hw: 0.168, front: 0.080, back: -0.120 },
+  ],
+};
+
+// ───────────────────────────── LIMBS ─────────────────────────────
+/** Left-side joints (use mx() for right). Arms in A-pose, palms facing the thighs. */
+export const LIMBS = {
+  shoulder: [0.180, 1.420, -0.015] as V3,
+  elbow: [0.255, 1.130, -0.035] as V3,
+  wrist: [0.310, 0.875, -0.005] as V3,
+  hip: [0.088, 0.905, -0.005] as V3,
+  knee: [0.095, 0.490, 0.005] as V3,
+  ankle: [0.100, 0.075, -0.025] as V3,
+  heel: [0.100, 0.022, -0.062] as V3,
+  /** Approximate soft-tissue radii along limbs (skin). */
+  upperArmR: [0.046, 0.038] as [number, number],
+  forearmR: [0.040, 0.026] as [number, number],
+  thighR: [0.085, 0.055] as [number, number],
+  calfR: [0.050, 0.034] as [number, number],
+};
+
+export interface Digit { name: string; joints: V3[]; radius: number }
+
+/**
+ * Hand layout for the LEFT hand (mx() every point for the right hand).
+ * Hand hangs down along the forearm direction, palm facing the thigh (−X for the left hand),
+ * thumb pointing forward (+Z). Returns wrist centre, palm frame and five digits; each digit's
+ * `joints` = [base(CMC/MCP), next joints..., tip]. Skin radius per digit in `radius`.
+ */
+export function handLayout() {
+  const wrist = LIMBS.wrist;
+  const down = norm(vsub(wrist, LIMBS.elbow)); // forearm direction
+  const fwd: V3 = [0, 0, 1];
+  const palmN: V3 = [-1, 0, 0]; // palm faces medially for the left hand
+  const at = (along: number, across: number, out = 0): V3 =>
+    add(add(add(wrist, mul(down, along)), mul(fwd, across)), mul(palmN, out));
+  const finger = (name: string, across: number, mcp: number, lens: number[], r: number): Digit => {
+    const joints: V3[] = [at(mcp, across)];
+    let s = mcp;
+    // fingers curl very slightly towards the palm
+    for (let i = 0; i < lens.length; i++) {
+      s += lens[i];
+      joints.push(at(s, across * (1 - 0.06 * (i + 1)), 0.004 * (i + 1)));
+    }
+    return { name, joints, radius: r };
+  };
+  const thumbBase = at(0.022, 0.024, 0.008);
+  const thumbDir = norm(add(mul(down, 0.75), add(mul(fwd, 0.55), mul(palmN, 0.35))));
+  const thumb: Digit = {
+    name: 'thumb',
+    joints: [thumbBase, add(thumbBase, mul(thumbDir, 0.045)), add(thumbBase, mul(thumbDir, 0.078)), add(thumbBase, mul(thumbDir, 0.103))],
+    radius: 0.0105,
+  };
+  return {
+    wrist,
+    down,
+    palmNormal: palmN,
+    forward: fwd,
+    palmCenter: at(0.05, 0.003),
+    palmHalf: { length: 0.05, width: 0.042, thickness: 0.014 },
+    digits: [
+      thumb,
+      finger('index', 0.029, 0.094, [0.045, 0.026, 0.020], 0.0088),
+      finger('middle', 0.009, 0.098, [0.049, 0.030, 0.022], 0.0090),
+      finger('ring', -0.011, 0.094, [0.046, 0.028, 0.021], 0.0085),
+      finger('little', -0.029, 0.086, [0.036, 0.021, 0.019], 0.0075),
+    ] as Digit[],
+  };
+}
+
+/**
+ * Foot layout for the LEFT foot (mx() for right). Sole on the floor (y≈0), toes forward (+Z).
+ */
+export function footLayout() {
+  const ankle = LIMBS.ankle;
+  const heel = LIMBS.heel;
+  const toe = (name: string, x: number, zBase: number, lens: number[], r: number): Digit => {
+    const joints: V3[] = [[x, 0.022, zBase]];
+    let z = zBase;
+    for (let i = 0; i < lens.length; i++) {
+      z += lens[i];
+      joints.push([x + (name === 'hallux' ? -0.002 : 0.002) * (i + 1), 0.016 - 0.002 * i, z]);
+    }
+    return { name, joints, radius: r };
+  };
+  return {
+    ankle,
+    heel,
+    /** Ball of the foot (metatarsal heads) line. */
+    ballZ: 0.135,
+    soleY: 0.0,
+    toes: [
+      toe('hallux', 0.078, 0.140, [0.030, 0.026], 0.0125),
+      toe('second', 0.098, 0.138, [0.026, 0.016, 0.012], 0.0080),
+      toe('third', 0.114, 0.132, [0.022, 0.014, 0.011], 0.0075),
+      toe('fourth', 0.128, 0.124, [0.019, 0.012, 0.010], 0.0072),
+      toe('little', 0.140, 0.113, [0.016, 0.010, 0.009], 0.0068),
+    ] as Digit[],
+  };
+}
+
+// ───────────────────────────── CORRIDORS ─────────────────────────────
+export interface Corridor {
+  /** Module id that owns (builds) the structure. */
+  owner: string;
+  name: string;
+  pts: V3[];
+  r: number;
+  /** Other modules allowed inside the corridor (e.g. the spinal cord inside the spinal canal). */
+  allow?: string[];
+}
+
+/** Reserved capsule chains (lumen + wall). Keep other structures ≥ CLEARANCE outside. */
+export const CORRIDORS: Corridor[] = [
+  { owner: 'respiratory', name: 'trachea', pts: [AIRWAY.tracheaTop, AIRWAY.carina], r: AIRWAY.tracheaRadius + AIRWAY.tracheaWall },
+  { owner: 'respiratory', name: 'bronchusR', pts: [AIRWAY.carina, AIRWAY.hilumR], r: 0.0085 },
+  { owner: 'respiratory', name: 'bronchusL', pts: [AIRWAY.carina, AIRWAY.hilumL], r: 0.008 },
+  { owner: 'respiratory', name: 'larynx', pts: [AIRWAY.larynxInlet, AIRWAY.tracheaTop], r: 0.013 },
+  { owner: 'respiratory', name: 'pharynx', pts: [AIRWAY.nasopharynx, AIRWAY.oropharynx, AIRWAY.laryngopharynx], r: 0.015, allow: ['digestive', 'ear'] },
+  { owner: 'digestive', name: 'esophagus', pts: DIGESTIVE.esophagus, r: 0.010, allow: ['respiratory'] },
+  { owner: 'cardio', name: 'aorta', pts: VESSELS.aorta, r: VESSELS.aortaRadius + 0.002 },
+  { owner: 'cardio', name: 'ivc', pts: VESSELS.ivc, r: 0.0125 },
+  { owner: 'cardio', name: 'svc', pts: VESSELS.svc, r: 0.0105 },
+  { owner: 'skeleton', name: 'spinal_canal', pts: spinalCordPath(), r: 0.009, allow: ['nervous'] },
+];
+
+/** Utility: points sampled along a polyline every `step` metres (for validation / tours). */
+export function samplePolyline(pts: V3[], step: number): V3[] {
+  const out: V3[] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const n = Math.max(1, Math.ceil(d / step));
+    for (let j = 1; j <= n; j++) out.push(lerp(a, b, j / n));
+  }
+  return out;
+}

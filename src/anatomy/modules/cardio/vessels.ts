@@ -1,0 +1,350 @@
+/**
+ * Great vessels and the peripheral vascular tree (lumens).
+ * Left-sided limb / neck vessels are authored once and mirrored (labels remapped where they carry a side).
+ *
+ * Systems: 'aorta' (2 mm wall), 'arteries' (1.4 mm), 'arteries_small' (1.1 mm), 'veins' (1.1 mm),
+ * 'pulm_art' (1.5 mm), 'pulm_veins' (1.1 mm).
+ */
+import type { V3 } from '../../../sdf/types';
+import { add, sub, mul, norm, lerp, catmullRom, catmullRomRadii } from '../../../sdf/math';
+import { LIMBS, VESSELS, mx } from '../../landmarks';
+import { type Vessel, type LumenSys, perp, closestOnPolyline, tangentAt } from './geom';
+import { PT_PTS, PV, PVn, SVC_IN, IVC_IN, PV_IN } from './heart';
+
+const LINING: Record<LumenSys, string> = {
+  heart: 'endocardium', aorta: 'artery_lumen', arteries: 'artery_lumen', arteries_small: 'artery_lumen',
+  veins: 'vein_lumen', pulm_art: 'vein_lumen', pulm_veins: 'artery_lumen',
+};
+
+const ves = (id: string, l: string, sys: LumenSys, pts: V3[], r: number | number[], conn: string[], smooth = 4): Vessel => ({
+  id, l, sys, t: LINING[sys], pts, r: typeof r === 'number' ? pts.map(() => r) : r, conn, smooth,
+});
+
+/** Linear radius ramp over the control points. */
+const ramp = (n: number, a: number, b: number) => Array.from({ length: n }, (_, i) => a + ((b - a) * i) / Math.max(1, n - 1));
+
+/** Mirror a left-side vessel to the right side. */
+function mirror(v: Vessel, labels: Record<string, string>): Vessel {
+  const rid = (id: string) => (id.endsWith('_l') ? id.slice(0, -2) + '_r' : id);
+  return {
+    ...v,
+    id: rid(v.id),
+    l: labels[v.l] ?? v.l,
+    pts: v.pts.map(mx),
+    conn: v.conn.map(rid),
+  };
+}
+
+export interface VesselBuild {
+  vessels: Vessel[];
+  /** Dense aorta centreline (for paths / POIs). */
+  aortaLine: V3[];
+}
+
+// ───────────────────────────── aorta ─────────────────────────────
+const AO = VESSELS.aorta;
+const AO_R = [0.0115, 0.0115, 0.0115, 0.0110, 0.0109, 0.0110, 0.0110, 0.0108, 0.0105, 0.0101, 0.0096, 0.0088];
+const AO_SEG = 6;
+export const AORTA_LINE: V3[] = catmullRom(AO, AO_SEG);
+const AORTA_RAD: number[] = catmullRomRadii(AO_R, AO_SEG);
+
+/** Point on the aorta centreline nearest to `hint`, plus the radius and tangent there. */
+function aortaAt(hint: V3): { p: V3; r: number; t: V3; i: number } {
+  const c = closestOnPolyline(AORTA_LINE, hint);
+  return { p: c.p, r: AORTA_RAD[c.i], t: tangentAt(AORTA_LINE, c.i), i: c.i };
+}
+/** Branch origin: a point inside the aortic lumen, pushed `f`·r towards `dir`. */
+function origin(hint: V3, dir: V3, f = 0.45): V3 {
+  const a = aortaAt(hint);
+  return add(a.p, mul(norm(perp(dir, a.t)), a.r * f));
+}
+/** Index of the first sample with y below `y` (descending part). */
+function idxBelowY(y: number, from: number): number {
+  for (let i = from; i < AORTA_LINE.length; i++) if (AORTA_LINE[i][1] < y) return i;
+  return AORTA_LINE.length - 1;
+}
+
+function aorta(): Vessel[] {
+  const n = AORTA_LINE.length;
+  const iArch = aortaAt(AO[3]).i, iDesc = aortaAt(AO[6]).i, iAbd = idxBelowY(1.147, iDesc);
+  const piece = (id: string, l: string, a: number, b: number): Vessel => ({
+    id, l, sys: 'aorta', t: 'artery_lumen', pts: AORTA_LINE.slice(a, b + 1), r: AORTA_RAD.slice(a, b + 1), conn: [], smooth: 0,
+  });
+  const asc = piece('ao_asc', 'cardio_aorta_asc', 0, iArch);
+  const arch = piece('ao_arch', 'cardio_aortic_arch', iArch, iDesc);
+  const desc = piece('ao_desc', 'cardio_aorta_desc', iDesc, iAbd);
+  const abd = piece('ao_abd', 'cardio_aorta_abd', iAbd, n - 1);
+  asc.conn = ['aorta_root', 'ao_arch'];
+  arch.conn = ['ao_asc', 'ao_desc', 'bct', 'cca_l', 'sca_l'];
+  desc.conn = ['ao_arch', 'ao_abd'];
+  abd.conn = ['ao_desc', 'celiac', 'sma', 'renal_a_l', 'renal_a_r', 'cia_l', 'cia_r'];
+  return [asc, arch, desc, abd];
+}
+
+// ───────────────────────────── neck & arm arteries ─────────────────────────────
+const UP: V3 = [0, 1, 0];
+
+function archBranches(): Vessel[] {
+  const out: Vessel[] = [];
+  // brachiocephalic trunk → right common carotid + right subclavian
+  const bctBif: V3 = [-0.0200, 1.4180, 0.0300];
+  out.push(ves('bct', 'cardio_bct', 'arteries', [origin([0.008, 1.362, 0.040], UP), [-0.0030, 1.3830, 0.0375], [-0.0135, 1.4030, 0.0335], bctBif],
+    [0.0060, 0.0059, 0.0057, 0.0055], ['ao_arch', 'cca_r', 'sca_r']));
+  // left common carotid → bifurcation at C4 (internal + external carotid)
+  const lccaO = origin([0.024, 1.372, 0.018], UP);
+  const cc = VESSELS.carotidL;
+  const bifL: V3 = [0.0240, 1.5300, 0.0095];
+  out.push(ves('cca_l', 'cardio_cca_l', 'arteries', [lccaO, [0.0240, 1.3930, 0.0165], cc[1], [0.0240, 1.4950, 0.0115], bifL],
+    [0.0037, 0.0036, 0.0035, 0.0035, 0.0036], ['ao_arch', 'ica_l', 'eca_l']));
+  out.push(ves('cca_r', 'cardio_cca_r', 'arteries', [bctBif, [-0.0225, 1.4350, 0.0220], mx(cc[1]), [-0.0240, 1.4950, 0.0115], mx(bifL)],
+    [0.0037, 0.0036, 0.0035, 0.0035, 0.0036], ['bct', 'ica_r', 'eca_r']));
+  const icaL = ves('ica_l', 'cardio_ica_l', 'arteries_small',
+    [[0.0240, 1.5280, 0.0095], [0.0236, 1.5550, 0.0040], [0.0222, 1.5720, -0.0020], cc[3], [0.0195, 1.5920, -0.0100]],
+    [0.0030, 0.0028, 0.0027, 0.0026, 0.0025], ['cca_l']);
+  const ecaL = ves('eca_l', 'cardio_eca_l', 'arteries_small',
+    [[0.0240, 1.5300, 0.0100], [0.0265, 1.5450, 0.0160], [0.0295, 1.5620, 0.0215]], [0.0024, 0.0022, 0.0019], ['cca_l']);
+  out.push(icaL, ecaL, mirror(icaL, { cardio_ica_l: 'cardio_ica_r' }), mirror(ecaL, { cardio_eca_l: 'cardio_eca_r' }));
+  // subclavian arteries arch over the pleural cupola, behind the internal jugular veins
+  const scaTail: V3[] = [[0.0750, 1.4470, -0.0030], [0.1000, 1.4380, -0.0040], [0.1250, 1.4180, -0.0070]];
+  out.push(ves('sca_l', 'cardio_sca_l', 'arteries',
+    [origin([0.034, 1.370, -0.004], UP), [0.0380, 1.3950, -0.0080], [0.0440, 1.4250, -0.0080], [0.0560, 1.4430, -0.0060], ...scaTail],
+    [0.0047, 0.0046, 0.0045, 0.0044, 0.0044, 0.0043, 0.0042], ['ao_arch', 'axa_l']));
+  out.push(ves('sca_r', 'cardio_sca_r', 'arteries',
+    [bctBif, [-0.0220, 1.4240, 0.0120], [-0.0280, 1.4300, -0.0040], [-0.0400, 1.4380, -0.0100], [-0.0580, 1.4450, -0.0080], ...scaTail.map(mx)],
+    [0.0046, 0.0045, 0.0045, 0.0045, 0.0044, 0.0044, 0.0043, 0.0042], ['bct', 'axa_r']));
+  return out;
+}
+
+/** Arm frame helpers (left arm). */
+function armFrames() {
+  const d1 = norm(sub(LIMBS.elbow, LIMBS.shoulder));
+  const med1 = norm(perp([-1, 0, 0], d1));
+  const ant1 = norm(perp([0, 0, 1], d1));
+  const up = (t: number, m: number, a: number): V3 => add(add(lerp(LIMBS.shoulder, LIMBS.elbow, t), mul(med1, m)), mul(ant1, a));
+  return { up };
+}
+
+function armArteries(): Vessel[] {
+  const { up } = armFrames();
+  const axa = ves('axa_l', 'cardio_axa', 'arteries', [[0.1250, 1.4180, -0.0070], [0.1450, 1.3950, -0.0060], up(0.10, 0.0300, 0.0020), up(0.20, 0.0250, 0.0040)],
+    [0.0042, 0.0040, 0.0038, 0.0036], ['sca_l', 'bra_l']);
+  // brachial artery: medial bicipital groove → cubital fossa (in front of the elbow joint)
+  const bif: V3 = [0.2580, 1.1050, -0.0090];
+  const bra = ves('bra_l', 'cardio_bra', 'arteries_small',
+    [up(0.20, 0.0250, 0.0040), up(0.40, 0.0200, 0.0070), up(0.62, 0.0180, 0.0100), up(0.84, 0.0120, 0.0180), [0.2459, 1.1413, -0.0082], [0.2470, 1.1165, -0.0080], bif],
+    [0.0030, 0.0028, 0.0027, 0.0026, 0.0025, 0.0025, 0.0024], ['axa_l', 'rad_l', 'uln_l']);
+  // forearm arteries on the flexor (palmar) side, which faces the thigh in this pose; routed with a
+  // clearance search between the radius / ulna, the median nerve and the skin
+  const rad = ves('rad_l', 'cardio_rad', 'arteries_small',
+    [bif, [0.2680, 1.0850, -0.0050], [0.2770, 1.0625, -0.0050], [0.2845, 1.0400, -0.0050], [0.2845, 0.9890, -0.0050], [0.2860, 0.9395, -0.0035],
+      [0.2905, 0.9170, 0.0010], [0.2920, 0.8930, 0.0040], [0.2935, 0.8850, 0.0060]],
+    [0.0019, 0.0018, 0.0017, 0.0016, 0.0016, 0.0015, 0.0015, 0.0015, 0.0015], ['bra_l']);
+  const uln = ves('uln_l', 'cardio_uln', 'arteries_small',
+    [bif, [0.2545, 1.0820, -0.0140], [0.2620, 1.0595, -0.0140], [0.2680, 1.0355, -0.0140], [0.2740, 0.9980, -0.0140], [0.2815, 0.9620, -0.0140],
+      [0.2870, 0.9250, -0.0140], [0.2905, 0.8885, -0.0140], [0.2935, 0.8850, -0.0130]],
+    [0.0021, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016, 0.0016, 0.0016, 0.0016], ['bra_l']);
+  return [axa, bra, rad, uln];
+}
+
+// ───────────────────────────── abdominal branches ─────────────────────────────
+const FWD: V3 = [0, 0, 1];
+
+function abdominalBranches(): Vessel[] {
+  const out: Vessel[] = [];
+  // coeliac trunk (L1) → common hepatic, splenic, left gastric
+  const tri: V3 = [0.0155, 1.1090, -0.0095];
+  out.push(ves('celiac', 'cardio_celiac', 'arteries', [origin([0.016, 1.110, -0.030], FWD, 0.5), [0.0160, 1.1100, -0.0170], tri],
+    [0.0034, 0.0033, 0.0032], ['ao_abd', 'cha', 'splenic_a', 'lga']));
+  out.push(ves('cha', 'cardio_cha', 'arteries_small', [tri, [0.0040, 1.1070, -0.0060], [-0.0090, 1.1030, -0.0020], [-0.0200, 1.0980, 0.0030]],
+    [0.0024, 0.0023, 0.0022, 0.0021], ['celiac']));
+  out.push(ves('splenic_a', 'cardio_splenic_a', 'arteries_small', [tri, [0.0290, 1.1060, -0.0190], [0.0410, 1.1030, -0.0280], [0.0510, 1.1000, -0.0330]],
+    [0.0024, 0.0023, 0.0022, 0.0021], ['celiac']));
+  out.push(ves('lga', 'cardio_lga', 'arteries_small', [tri, [0.0180, 1.1140, -0.0060], [0.0210, 1.1180, -0.0030]],
+    [0.0016, 0.0015, 0.0013], ['celiac']));
+  // superior mesenteric artery: leaves at a steep angle, the left renal vein passes beneath it
+  out.push(ves('sma', 'cardio_sma', 'arteries', [origin([0.0155, 1.099, -0.030], FWD, 0.5), [0.0150, 1.0920, -0.0100], [0.0135, 1.0780, 0.0060], [0.0120, 1.0550, 0.0130]],
+    [0.0034, 0.0033, 0.0031, 0.0029], ['ao_abd']));
+  // renal arteries (L1/L2): the right one passes behind the IVC
+  out.push(ves('renal_a_r', 'cardio_renal_a_r', 'arteries', [origin([0.010, 1.075, -0.027], [-1, 0, -0.3], 0.5), [-0.0060, 1.0700, -0.0340], [-0.0200, 1.0600, -0.0400], [-0.0340, 1.0450, -0.0460], [-0.0440, 1.0330, -0.0510], [-0.0490, 1.0280, -0.0545]],
+    [0.0028, 0.0028, 0.0027, 0.0026, 0.0025, 0.0024], ['ao_abd']));
+  out.push(ves('renal_a_l', 'cardio_renal_a_l', 'arteries', [origin([0.016, 1.078, -0.027], [1, 0, -0.3], 0.5), [0.0300, 1.0720, -0.0340], [0.0400, 1.0580, -0.0420], [0.0470, 1.0460, -0.0500], [0.0525, 1.0400, -0.0545]],
+    [0.0028, 0.0028, 0.0027, 0.0026, 0.0024], ['ao_abd']));
+  return out;
+}
+
+// ───────────────────────────── pelvis & leg arteries ─────────────────────────────
+/** Leg frame helpers (left leg). */
+function legFrames() {
+  const d1 = norm(sub(LIMBS.knee, LIMBS.hip));
+  const med1 = norm(perp([-1, 0, 0], d1));
+  const ant1 = norm(perp([0, 0, 1], d1));
+  const d2 = norm(sub(LIMBS.ankle, LIMBS.knee));
+  const lat2 = norm(perp([1, 0, 0], d2));
+  const ant2 = norm(perp([0, 0, 1], d2));
+  const th = (t: number, m: number, a: number): V3 => add(add(lerp(LIMBS.hip, LIMBS.knee, t), mul(med1, m)), mul(ant1, a));
+  const sh = (t: number, l: number, a: number): V3 => add(add(lerp(LIMBS.knee, LIMBS.ankle, t), mul(lat2, l)), mul(ant2, a));
+  return { th, sh };
+}
+
+/**
+ * Pelvic routing (computed with a clearance-maximising path search through the space left by the
+ * digestive / urinary / skeleton / nervous modules, then hand-smoothed). The pelvis is crowded: small
+ * intestine loops fill the front of the sacral promontory and the sigmoid colon the left iliac fossa.
+ * - Arteries: the right common iliac crosses in front of the IVC origin; the left one runs behind the
+ *   ileal loops. The external iliac arteries reach the inguinal ligament through the gap between the
+ *   small intestine and the colon and cross the superior pubic ramus to become the femoral arteries.
+ * - Veins lie posterior / medial to the arteries; the left common iliac vein passes behind the right
+ *   common iliac artery (as in the body). There is no room for the external iliac veins next to the
+ *   arteries over the pubic ramus, so they reach the thigh below the ramus (simplification).
+ */
+const CIA_BIF_L: V3 = [0.0385, 0.9650, -0.0240];
+const CIA_BIF_R: V3 = [-0.0425, 0.9575, -0.0015];
+const CIA_L: V3[] = [[0.0145, 0.9905, -0.0165], [0.0205, 0.9830, -0.0165], [0.0265, 0.9770, -0.0195], [0.0325, 0.9710, -0.0240], CIA_BIF_L];
+const CIA_R: V3[] = [[-0.0050, 0.9920, -0.0120], [-0.0110, 0.9860, -0.0060], [-0.0185, 0.9800, -0.0015], [-0.0275, 0.9725, -0.0015], [-0.0350, 0.9650, -0.0015], CIA_BIF_R];
+/** End of the external iliac artery at the inguinal ligament, over the superior pubic ramus (left). */
+const EIA_END_L: V3 = [0.0730, 0.8960, 0.0505];
+const EIA_L: V3[] = [CIA_BIF_L, [0.0390, 0.9545, -0.0240], [0.0415, 0.9455, -0.0235], [0.0445, 0.9365, -0.0195], [0.0450, 0.9290, -0.0120],
+  [0.0455, 0.9245, -0.0030], [0.0470, 0.9230, 0.0080], [0.0510, 0.9228, 0.0165], [0.0580, 0.9225, 0.0240], [0.0655, 0.9170, 0.0315],
+  [0.0700, 0.9125, 0.0375], [0.0728, 0.9065, 0.0435], EIA_END_L];
+const EIA_R: V3[] = [CIA_BIF_R, [-0.0485, 0.9500, -0.0030], [-0.0515, 0.9410, -0.0015], [-0.0520, 0.9335, 0.0060], [-0.0545, 0.9265, 0.0175],
+  [-0.0620, 0.9205, 0.0305], [-0.0680, 0.9125, 0.0410], [-0.0725, 0.9050, 0.0475], [-EIA_END_L[0], EIA_END_L[1], EIA_END_L[2]]];
+/** Common iliac veins start inside the IVC origin. */
+const IVC_ORIGIN: V3 = [-0.0230, 0.9640, -0.0245];
+const CIV_L: V3[] = [[-0.0180, 0.9660, -0.0240], [-0.0095, 0.9665, -0.0240], [-0.0005, 0.9635, -0.0240], [0.0050, 0.9580, -0.0290], [0.0070, 0.9485, -0.0300]];
+const CIV_R: V3[] = [[-0.0250, 0.9640, -0.0245], [-0.0275, 0.9575, -0.0270], [-0.0350, 0.9500, -0.0270]];
+/** External iliac vein ends (start of the femoral vein), left side; the right is mirrored. */
+const EIV_END_L: V3 = [0.0535, 0.8600, 0.0300];
+const EIV_L: V3[] = [CIV_L[CIV_L.length - 1], [0.0070, 0.9380, -0.0300], [0.0100, 0.9290, -0.0285], [0.0160, 0.9230, -0.0225], [0.0220, 0.9170, -0.0165],
+  [0.0280, 0.9110, -0.0105], [0.0295, 0.9020, -0.0090], [0.0300, 0.8930, -0.0030], [0.0355, 0.8870, 0.0030], [0.0415, 0.8810, 0.0090],
+  [0.0475, 0.8750, 0.0150], [0.0530, 0.8690, 0.0210], EIV_END_L];
+const EIV_R: V3[] = [CIV_R[CIV_R.length - 1], [-0.0395, 0.9410, -0.0270], [-0.0440, 0.9320, -0.0270], [-0.0440, 0.9215, -0.0270], [-0.0440, 0.9110, -0.0255],
+  [-0.0425, 0.9035, -0.0180], [-0.0425, 0.8975, -0.0090], [-0.0425, 0.8900, 0.0000], [-0.0470, 0.8825, 0.0075], [-0.0530, 0.8765, 0.0135],
+  [-0.0530, 0.8690, 0.0210], [-EIV_END_L[0], EIV_END_L[1], EIV_END_L[2]]];
+
+/** Left femoral → popliteal → tibial arteries (authored on the left, mirrored). */
+function legArteries(): Vessel[] {
+  const { th, sh } = legFrames();
+  // starts at the inguinal ligament in front of the hip joint (mid-inguinal point)
+  const fem = ves('fem_a_l', 'cardio_fem_a', 'arteries',
+    [EIA_END_L, [0.0730, 0.8800, 0.0495], [0.0730, 0.8655, 0.0465], th(0.16, 0.0160, 0.0410), th(0.30, 0.0170, 0.0270), th(0.50, 0.0175, 0.0125), th(0.66, 0.0175, -0.0030), th(0.78, 0.0110, -0.0200)],
+    [0.0043, 0.0043, 0.0042, 0.0042, 0.0041, 0.0040, 0.0038, 0.0036], ['eia_l', 'pop_a_l']);
+  const popBif = sh(0.12, 0.0000, -0.0300);
+  const pop = ves('pop_a_l', 'cardio_pop_a', 'arteries_small',
+    [th(0.78, 0.0110, -0.0200), th(0.90, 0.0060, -0.0290), [LIMBS.knee[0] - 0.0030, LIMBS.knee[1], LIMBS.knee[2] - 0.0320], sh(0.06, -0.0020, -0.0320), popBif],
+    [0.0034, 0.0033, 0.0032, 0.0031, 0.0030], ['fem_a_l', 'ata_l', 'pta_l']);
+  const ata = ves('ata_l', 'cardio_ata', 'arteries_small',
+    [popBif, sh(0.15, 0.0100, -0.0150), sh(0.19, 0.0150, 0.0000), sh(0.24, 0.0160, 0.0130), sh(0.45, 0.0145, 0.0140), sh(0.70, 0.0120, 0.0140), sh(0.88, 0.0080, 0.0170), sh(0.98, 0.0040, 0.0250)],
+    [0.0021, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016, 0.0015, 0.0014], ['pop_a_l']);
+  const pta = ves('pta_l', 'cardio_pta', 'arteries_small',
+    [popBif, sh(0.22, -0.0080, -0.0220), sh(0.45, -0.0090, -0.0200), sh(0.70, -0.0110, -0.0190), sh(0.90, -0.0150, -0.0180), sh(1.02, -0.0170, -0.0170)],
+    [0.0022, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016], ['pop_a_l']);
+  return [fem, pop, ata, pta];
+}
+
+function iliacArteries(): Vessel[] {
+  const out: Vessel[] = [];
+  const aoEnd = AO[AO.length - 1];
+  out.push(ves('cia_l', 'cardio_cia_l', 'arteries', [origin(aoEnd, [1, -1, 0], 0.4), ...CIA_L], ramp(CIA_L.length + 1, 0.0052, 0.0049), ['ao_abd', 'eia_l', 'iia_l']));
+  out.push(ves('cia_r', 'cardio_cia_r', 'arteries', [origin(aoEnd, [-1, -1, 0.3], 0.4), ...CIA_R], ramp(CIA_R.length + 1, 0.0052, 0.0049), ['ao_abd', 'eia_r', 'iia_r']));
+  out.push(ves('eia_l', 'cardio_eia', 'arteries', EIA_L, ramp(EIA_L.length, 0.0046, 0.0043), ['cia_l', 'fem_a_l']));
+  out.push(ves('eia_r', 'cardio_eia', 'arteries', EIA_R, ramp(EIA_R.length, 0.0046, 0.0043), ['cia_r', 'fem_a_r']));
+  // internal iliac arteries: short stubs dipping posteriorly into the true pelvis
+  out.push(ves('iia_l', 'cardio_iia', 'arteries', [CIA_BIF_L, [0.0340, 0.9610, -0.0285], [0.0300, 0.9575, -0.0325]], [0.0036, 0.0034, 0.0031], ['cia_l']));
+  out.push(ves('iia_r', 'cardio_iia', 'arteries', [CIA_BIF_R, [-0.0470, 0.9545, -0.0050], [-0.0505, 0.9515, -0.0090]], [0.0034, 0.0032, 0.0030], ['cia_r']));
+  return out;
+}
+
+// ───────────────────────────── veins ─────────────────────────────
+function veins(): Vessel[] {
+  const out: Vessel[] = [];
+  // superior vena cava from the confluence of the brachiocephalic veins into the RA
+  const svcTop: V3 = [-0.0340, 1.3770, 0.0375];
+  out.push(ves('svc', 'cardio_svc', 'veins', [svcTop, [-0.0320, 1.3300, 0.0395], [-0.0265, 1.2880, 0.0400], SVC_IN],
+    [0.0088, 0.0090, 0.0090, 0.0092], ['RA', 'bcv_r', 'bcv_l']));
+  // internal jugular veins (venous angle at the bottom)
+  const jg = VESSELS.jugularL;
+  // venous angle behind the sternoclavicular joint (raised above the arch: refined VESSELS.jugularL)
+  const angleL: V3 = [0.0400, 1.4100, 0.0160];
+  const ijvL = ves('ijv_l', 'cardio_ijv_l', 'veins', [[0.0310, 1.6000, -0.0180], jg[3], jg[2], jg[1], [0.0380, 1.4300, 0.0090], angleL],
+    [0.0042, 0.0045, 0.0050, 0.0055, 0.0058, 0.0060], ['bcv_l', 'sclv_l']);
+  out.push(ijvL, mirror(ijvL, { cardio_ijv_l: 'cardio_ijv_r' }));
+  const sclvL = ves('sclv_l', 'cardio_sclv_l', 'veins', [angleL, [0.0550, 1.4180, 0.0180], [0.0720, 1.4220, 0.0200], [0.0920, 1.4240, 0.0200]],
+    [0.0055, 0.0052, 0.0050, 0.0048], ['ijv_l', 'bcv_l']);
+  out.push(sclvL, mirror(sclvL, { cardio_sclv_l: 'cardio_sclv_r' }));
+  // brachiocephalic veins: the left one crosses in front of the arch branches
+  out.push(ves('bcv_l', 'cardio_bcv_l', 'veins', [angleL, [0.0300, 1.4080, 0.0300], [0.0150, 1.4040, 0.0460], [-0.0050, 1.3980, 0.0520], [-0.0220, 1.3900, 0.0480], svcTop],
+    [0.0060, 0.0060, 0.0060, 0.0060, 0.0062, 0.0070], ['ijv_l', 'sclv_l', 'svc']));
+  out.push(ves('bcv_r', 'cardio_bcv_r', 'veins', [mx(angleL), [-0.0390, 1.3950, 0.0260], svcTop],
+    [0.0062, 0.0066, 0.0075], ['ijv_r', 'sclv_r', 'svc']));
+  // inferior vena cava: iliac confluence → behind the liver (tunnels through it) → diaphragm → RA
+  const iv = VESSELS.ivc;
+  out.push(ves('ivc', 'cardio_ivc', 'veins', [IVC_ORIGIN, [-0.0250, 0.9850, -0.0225], [-0.0258, 1.0100, -0.0215], iv[1], iv[2], iv[3], iv[4], IVC_IN],
+    [0.0095, 0.0100, 0.0102, 0.0105, 0.0108, 0.0110, 0.0110, 0.0110], ['RA', 'civ_r', 'civ_l', 'renal_v_r', 'renal_v_l', 'hv_r', 'hv_m', 'hv_l']));
+  // hepatic veins open into the IVC just below the diaphragm
+  out.push(ves('hv_r', 'cardio_hepatic_v', 'veins', [[-0.0240, 1.1380, -0.0080], [-0.0450, 1.1330, -0.0040], [-0.0660, 1.1250, 0.0000]], [0.0045, 0.0040, 0.0034], ['ivc']));
+  out.push(ves('hv_m', 'cardio_hepatic_v', 'veins', [[-0.0225, 1.1400, -0.0040], [-0.0300, 1.1360, 0.0150], [-0.0350, 1.1280, 0.0310]], [0.0040, 0.0036, 0.0030], ['ivc']));
+  out.push(ves('hv_l', 'cardio_hepatic_v', 'veins', [[-0.0200, 1.1420, -0.0030], [-0.0060, 1.1380, 0.0090], [0.0080, 1.1300, 0.0170]], [0.0036, 0.0032, 0.0028], ['ivc']));
+  // renal veins: the left one passes between the aorta and the superior mesenteric artery
+  out.push(ves('renal_v_r', 'cardio_renal_v_r', 'veins', [[-0.0470, 1.0160, -0.0450], [-0.0390, 1.0240, -0.0380], [-0.0310, 1.0310, -0.0300], [-0.0250, 1.0360, -0.0220]],
+    [0.0042, 0.0044, 0.0045, 0.0046], ['ivc']));
+  out.push(ves('renal_v_l', 'cardio_renal_v_l', 'veins', [[0.0510, 1.0290, -0.0460], [0.0420, 1.0420, -0.0390], [0.0320, 1.0620, -0.0150], [0.0160, 1.0680, -0.0050], [0.0000, 1.0670, -0.0045], [-0.0140, 1.0620, -0.0110], [-0.0250, 1.0580, -0.0180]],
+    [0.0040, 0.0041, 0.0042, 0.0042, 0.0043, 0.0044, 0.0046], ['ivc']));
+  // common iliac veins (the left one crosses behind the right common iliac artery)
+  out.push(ves('civ_r', 'cardio_civ_r', 'veins', CIV_R, ramp(CIV_R.length, 0.0060, 0.0056), ['ivc', 'eiv_r']));
+  out.push(ves('civ_l', 'cardio_civ_l', 'veins', CIV_L, ramp(CIV_L.length, 0.0058, 0.0054), ['ivc', 'eiv_l']));
+  // external iliac → femoral → popliteal veins (left authored, mirrored)
+  const { th, sh } = legFrames();
+  const eivL = ves('eiv_l', 'cardio_eiv', 'veins', EIV_L, ramp(EIV_L.length, 0.0050, 0.0046), ['civ_l', 'fem_v_l']);
+  const eivR = ves('eiv_r', 'cardio_eiv', 'veins', EIV_R, ramp(EIV_R.length, 0.0052, 0.0046), ['civ_r', 'fem_v_r']);
+  const femVL = ves('fem_v_l', 'cardio_fem_v', 'veins',
+    [EIV_END_L, th(0.13, 0.0290, 0.0330), th(0.30, 0.0290, 0.0170), th(0.50, 0.0280, 0.0020), th(0.66, 0.0230, -0.0140), th(0.78, 0.0150, -0.0320)],
+    ramp(6, 0.0047, 0.0045), ['eiv_l', 'pop_v_l']);
+  const popVL = ves('pop_v_l', 'cardio_pop_v', 'veins',
+    [th(0.78, 0.0150, -0.0320), th(0.90, -0.0040, -0.0380), [LIMBS.knee[0] + 0.0080, LIMBS.knee[1], LIMBS.knee[2] - 0.0370], sh(0.08, 0.0095, -0.0380)],
+    ramp(4, 0.0042, 0.0038), ['fem_v_l']);
+  out.push(eivL, eivR);
+  for (const v of [femVL, popVL]) out.push(v, mirror(v, {}));
+  return out;
+}
+
+// ───────────────────────────── pulmonary circulation ─────────────────────────────
+function pulmonary(): Vessel[] {
+  const out: Vessel[] = [];
+  const bif = PT_PTS[PT_PTS.length - 1];
+  out.push(ves('pt', 'cardio_pt', 'pulm_art', [add(PV, mul(PVn, -0.002)), ...PT_PTS], [0.0105, 0.0105, 0.0110, 0.0112, 0.0110], ['RV', 'rpa', 'lpa']));
+  // right pulmonary artery: under the arch, behind the ascending aorta and SVC, in front of the carina
+  const rpaEnd: V3 = [-0.0560, 1.3070, 0.0180];
+  out.push(ves('rpa', 'cardio_rpa', 'pulm_art',
+    [bif, [0.0220, 1.3060, 0.0300], [0.0050, 1.3030, 0.0240], [-0.0120, 1.3000, 0.0210], [-0.0300, 1.2990, 0.0195], [-0.0450, 1.3030, 0.0200], rpaEnd],
+    [0.0072, 0.0070, 0.0068, 0.0068, 0.0067, 0.0066, 0.0064], ['pt', 'rpa_up', 'rpa_low']));
+  out.push(ves('rpa_up', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0660, 1.3270, 0.0230], [-0.0740, 1.3450, 0.0250]], [0.0042, 0.0037, 0.0032], ['rpa']));
+  out.push(ves('rpa_low', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0700, 1.2980, 0.0170], [-0.0770, 1.2750, 0.0120], [-0.0820, 1.2520, 0.0060]], [0.0050, 0.0045, 0.0040, 0.0035], ['rpa']));
+  // left pulmonary artery arches over the left main bronchus, medial to the upper-lobe bronchus,
+  // and descends behind the lower-lobe bronchus
+  const lpaTop: V3 = [0.0540, 1.3230, 0.0080];
+  const lpaEnd: V3 = [0.0560, 1.3180, -0.0180];
+  out.push(ves('lpa', 'cardio_lpa', 'pulm_art', [bif, [0.0460, 1.3160, 0.0340], [0.0520, 1.3220, 0.0160], lpaTop, [0.0555, 1.3220, -0.0040], lpaEnd],
+    [0.0070, 0.0068, 0.0066, 0.0065, 0.0064, 0.0062], ['pt', 'lpa_up', 'lpa_low']));
+  out.push(ves('lpa_up', 'cardio_pa_lobar', 'pulm_art', [lpaTop, [0.0565, 1.3300, 0.0110], [0.0575, 1.3340, 0.0115]], [0.0040, 0.0037, 0.0035], ['lpa']));
+  out.push(ves('lpa_low', 'cardio_pa_lobar', 'pulm_art', [lpaEnd, [0.0600, 1.3020, -0.0270], [0.0630, 1.2880, -0.0320]], [0.0050, 0.0046, 0.0042], ['lpa']));
+  // four pulmonary veins from the hila into the left atrium
+  out.push(ves('pv_rs', 'cardio_pv_rs', 'pulm_veins', [[-0.0600, 1.2800, 0.0120], [-0.0450, 1.2810, 0.0110], [-0.0250, 1.2830, 0.0085], PV_IN.rs], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
+  out.push(ves('pv_ri', 'cardio_pv_ri', 'pulm_veins', [[-0.0580, 1.2640, 0.0000], [-0.0400, 1.2660, 0.0020], [-0.0220, 1.2700, 0.0030], PV_IN.ri], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
+  out.push(ves('pv_ls', 'cardio_pv_ls', 'pulm_veins', [[0.0640, 1.2840, 0.0100], [0.0500, 1.2840, 0.0100], PV_IN.ls], [0.0050, 0.0054, 0.0058], ['LA']));
+  out.push(ves('pv_li', 'cardio_pv_li', 'pulm_veins', [[0.0620, 1.2670, -0.0060], [0.0480, 1.2725, -0.0020], PV_IN.li], [0.0050, 0.0054, 0.0058], ['LA']));
+  return out;
+}
+
+export function buildVessels(): VesselBuild {
+  const vessels: Vessel[] = [
+    ...aorta(),
+    ...archBranches(),
+    ...abdominalBranches(),
+    ...iliacArteries(),
+    ...veins(),
+    ...pulmonary(),
+  ];
+  const right: Record<string, string> = {};
+  for (const v of [...armArteries(), ...legArteries()]) vessels.push(v, mirror(v, right));
+  return { vessels, aortaLine: AORTA_LINE };
+}

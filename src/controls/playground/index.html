@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Песочница управления полётом</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #05070a; overflow: hidden; font: 13px/1.45 system-ui, sans-serif; color: #e8edf2; }
+      canvas { display: block; width: 100%; height: 100%; }
+      #hud { position: fixed; left: 10px; top: 10px; background: rgba(0, 0, 0, .6); padding: 8px 10px; border-radius: 6px; white-space: pre; pointer-events: none; font-variant-numeric: tabular-nums; }
+      #help { position: fixed; right: 10px; top: 10px; background: rgba(0, 0, 0, .6); padding: 8px 10px; border-radius: 6px; white-space: pre; pointer-events: none; max-width: 46vw; }
+      #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; }
+      #hint { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 18px; pointer-events: none; text-shadow: 0 1px 3px #000; }
+      #cross { position: fixed; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; pointer-events: none; opacity: .7;
+        background: linear-gradient(#fff, #fff) center/2px 14px no-repeat, linear-gradient(#fff, #fff) center/14px 2px no-repeat; }
+    </style>
+  </head>
+  <body>
+    <div id="cross"></div>
+    <div id="hint">Кликните, чтобы начать полёт</div>
+    <div id="hud"></div>
+    <div id="help"></div>
+    <div id="fade"></div>
+    <script type="module" src="./playground.ts"></script>
+  </body>
+</html>

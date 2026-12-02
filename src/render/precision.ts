@@ -1,0 +1,108 @@
+/**
+ * Precision helpers for world-anchored procedural detail at every scale (2 m … 5 µm).
+ *
+ * The fragment shader needs world-space noise at frequencies up to ~10⁷ cycles/m while world
+ * coordinates are ~1 m: float32 (≈ 0.1 µm resolution at 1.6 m) is not enough. We therefore
+ *  - give the shader the camera-relative position (from the view-space position, which three.js
+ *    computes from double-precision matrices → precise near the camera), and
+ *  - split the camera position into `hi` (snapped to a 2^-12 m grid, exactly representable in
+ *    float32) and `lo` (the small remainder).
+ * For a power-of-two frequency f, hi·f is an exact float, so lattice cells are computed as
+ * floor(hi·f) + floor(frac(hi·f) + (lo + rel)·f) without catastrophic cancellation.
+ *
+ * This file also contains a JS reference of the GLSL band noise (used by unit tests to verify
+ * derivatives, world anchoring and float32 robustness).
+ */
+
+/** Snap grid of the high part of the camera position (metres). Must be a power of two. */
+export const CAM_HI_GRID = 1 / 4096;
+
+/** Split a coordinate into float32-exact hi and small lo parts (hi + lo == x in double). */
+export function splitCoord(x: number): [number, number] {
+  const hi = Math.round(x / CAM_HI_GRID) * CAM_HI_GRID;
+  return [hi, x - hi];
+}
+
+/** Hann window weights for 3 octave bands at fractional level `fr` ∈ [0,1); they sum to 1. */
+export function bandWeights3(fr: number): [number, number, number] {
+  const w = (t: number) => (0.5 - 0.5 * Math.cos((2 * Math.PI / 3) * (t + 2))) / 1.5;
+  return [w(-1 - fr), w(-fr), w(1 - fr)];
+}
+
+/** Triangle window for 2 bands; sums to 1. */
+export function bandWeights2(fr: number): [number, number] {
+  return [1 - fr, fr];
+}
+
+/** Base detail level (log2 of cycles per metre) for a fragment at distance d (see the shader). */
+export function detailLevel(distance: number, detail = 40): number {
+  return Math.log2(detail / Math.max(distance, 1e-9)) + 0.5;
+}
+
+// ───────────────────────── JS reference of the GLSL noise ─────────────────────────
+
+type F = (x: number) => number;
+const id: F = (x) => x;
+
+/** PCG3D hash (Jarzynski & Olano), identical to tsPcg3d in the shader. */
+export function pcg3d(x: number, y: number, z: number): [number, number, number] {
+  let a = (Math.imul(x >>> 0, 1664525) + 1013904223) >>> 0;
+  let b = (Math.imul(y >>> 0, 1664525) + 1013904223) >>> 0;
+  let c = (Math.imul(z >>> 0, 1664525) + 1013904223) >>> 0;
+  a = (a + Math.imul(b, c)) >>> 0; b = (b + Math.imul(c, a)) >>> 0; c = (c + Math.imul(a, b)) >>> 0;
+  a = (a ^ (a >>> 16)) >>> 0; b = (b ^ (b >>> 16)) >>> 0; c = (c ^ (c >>> 16)) >>> 0;
+  a = (a + Math.imul(b, c)) >>> 0; b = (b + Math.imul(c, a)) >>> 0; c = (c + Math.imul(a, b)) >>> 0;
+  return [a, b, c];
+}
+
+function grad(ix: number, iy: number, iz: number): [number, number, number] {
+  const h = pcg3d(ix | 0, iy | 0, iz | 0);
+  const k = 2 / 16777215;
+  return [(h[0] >>> 8) * k - 1, (h[1] >>> 8) * k - 1, (h[2] >>> 8) * k - 1];
+}
+
+/** Gradient noise with analytic derivatives: [value, d/dx, d/dy, d/dz] (lattice units). */
+export function noised(ix: number, iy: number, iz: number, fx: number, fy: number, fz: number): [number, number, number, number] {
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10), uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+  const dux = 30 * fx * fx * (fx * (fx - 2) + 1), duy = 30 * fy * fy * (fy * (fy - 2) + 1), duz = 30 * fz * fz * (fz * (fz - 2) + 1);
+  const ga = grad(ix, iy, iz), gb = grad(ix + 1, iy, iz), gc = grad(ix, iy + 1, iz), gd = grad(ix + 1, iy + 1, iz);
+  const ge = grad(ix, iy, iz + 1), gf = grad(ix + 1, iy, iz + 1), gg = grad(ix, iy + 1, iz + 1), gh = grad(ix + 1, iy + 1, iz + 1);
+  const dot = (g: number[], x: number, y: number, z: number) => g[0] * x + g[1] * y + g[2] * z;
+  const va = dot(ga, fx, fy, fz), vb = dot(gb, fx - 1, fy, fz), vc = dot(gc, fx, fy - 1, fz), vd = dot(gd, fx - 1, fy - 1, fz);
+  const ve = dot(ge, fx, fy, fz - 1), vf = dot(gf, fx - 1, fy, fz - 1), vg = dot(gg, fx, fy - 1, fz - 1), vh = dot(gh, fx - 1, fy - 1, fz - 1);
+  const k1 = vb - va, k2 = vc - va, k3 = ve - va;
+  const k4 = va - vb - vc + vd, k5 = va - vc - ve + vg, k6 = va - vb - ve + vf;
+  const k7 = -va + vb + vc - vd + ve - vf - vg + vh;
+  const v = va + ux * k1 + uy * k2 + uz * k3 + ux * uy * k4 + uy * uz * k5 + uz * ux * k6 + ux * uy * uz * k7;
+  const d = [0, 1, 2].map((i) =>
+    ga[i] + ux * (gb[i] - ga[i]) + uy * (gc[i] - ga[i]) + uz * (ge[i] - ga[i])
+    + ux * uy * (ga[i] - gb[i] - gc[i] + gd[i]) + uy * uz * (ga[i] - gc[i] - ge[i] + gg[i]) + uz * ux * (ga[i] - gb[i] - ge[i] + gf[i])
+    + ux * uy * uz * (-ga[i] + gb[i] + gc[i] - gd[i] + ge[i] - gf[i] - gg[i] + gh[i]));
+  // du * (k123 + u.yzx*k456 + u.zxy*k645 + u.yzx*u.zxy*k7)
+  d[0] += dux * (k1 + uy * k4 + uz * k6 + uy * uz * k7);
+  d[1] += duy * (k2 + uz * k5 + ux * k4 + uz * ux * k7);
+  d[2] += duz * (k3 + ux * k6 + uy * k5 + ux * uy * k7);
+  return [v, d[0], d[1], d[2]];
+}
+
+/**
+ * Reference of `tsBand` in the shader: noise of integer level `lvl` (frequency 2^lvl per axis,
+ * times 2^ax[i]) at world point camHi + local, where local = camLo + rel.
+ * `f32 = true` emulates float32 arithmetic (Math.fround after every operation) like the GPU.
+ */
+export function bandNoise(
+  lvl: number, ax: [number, number, number], camHi: number[], local: number[], f32 = false,
+): [number, number, number, number] {
+  const r: F = f32 ? Math.fround : id;
+  const cell = [0, 0, 0], frac = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const f = Math.pow(2, lvl + ax[i]);
+    const A = r(r(camHi[i]) * f);
+    const Ai = Math.floor(A);
+    const q = r(r(A - Ai) + r(r(local[i]) * f));
+    const qi = Math.floor(q);
+    cell[i] = Ai + qi;
+    frac[i] = r(q - qi);
+  }
+  return noised(cell[0], cell[1], cell[2], frac[0], frac[1], frac[2]);
+}

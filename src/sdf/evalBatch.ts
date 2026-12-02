@@ -1,0 +1,291 @@
+/**
+ * Vectorised evaluation of compiled (and usually pruned) SDF trees over many points at once.
+ * Used by the meshing workers: one pass for the distance grid, one pass with material channels
+ * for the final vertices.
+ *
+ * Material channels (CH = 6 floats per point): r, g, b (linear), roughness, wetness, bump.
+ * Plus a dominant tissue id per point.
+ */
+import type { CNode, CPrim } from './types';
+import { isCPrim } from './types';
+import { primDist, dispValue, roundCone } from './prims';
+
+export const CH = 6;
+
+class Pool {
+  private free = new Map<number, Float32Array[]>();
+  get(n: number): Float32Array {
+    const l = this.free.get(n);
+    return l && l.length ? l.pop()! : new Float32Array(n);
+  }
+  put(a: Float32Array) {
+    let l = this.free.get(a.length);
+    if (!l) { l = []; this.free.set(a.length, l); }
+    l.push(a);
+  }
+}
+
+export class BatchEvaluator {
+  private pool = new Pool();
+  /** tissueChannels[tid*CH + c] */
+  constructor(private tissueChannels: Float32Array) {}
+
+  // ───────────────────────── distance only ─────────────────────────
+  dist(n: CNode, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number, out: Float32Array): void {
+    if (isCPrim(n)) { primBatch(n, X, Y, Z, cnt, out); return; }
+    switch (n.op) {
+      case 'union': {
+        this.dist(n.ch[0], X, Y, Z, cnt, out);
+        if (n.ch.length === 1) return;
+        const tmp = this.pool.get(out.length);
+        const k = n.k;
+        for (let c = 1; c < n.ch.length; c++) {
+          this.dist(n.ch[c], X, Y, Z, cnt, tmp);
+          if (k > 0) {
+            const ik = 1 / k;
+            for (let i = 0; i < cnt; i++) {
+              const a = out[i], b = tmp[i];
+              let h = 0.5 + 0.5 * (b - a) * ik;
+              h = h < 0 ? 0 : h > 1 ? 1 : h;
+              out[i] = b + (a - b) * h - k * h * (1 - h);
+            }
+          } else {
+            for (let i = 0; i < cnt; i++) if (tmp[i] < out[i]) out[i] = tmp[i];
+          }
+        }
+        this.pool.put(tmp);
+        return;
+      }
+      case 'inter': {
+        this.dist(n.ch[0], X, Y, Z, cnt, out);
+        const tmp = this.pool.get(out.length);
+        const k = n.k;
+        for (let c = 1; c < n.ch.length; c++) {
+          this.dist(n.ch[c], X, Y, Z, cnt, tmp);
+          if (k > 0) {
+            const ik = 1 / k;
+            for (let i = 0; i < cnt; i++) {
+              const a = out[i], b = tmp[i];
+              let h = 0.5 - 0.5 * (b - a) * ik;
+              h = h < 0 ? 0 : h > 1 ? 1 : h;
+              out[i] = b + (a - b) * h + k * h * (1 - h);
+            }
+          } else {
+            for (let i = 0; i < cnt; i++) if (tmp[i] > out[i]) out[i] = tmp[i];
+          }
+        }
+        this.pool.put(tmp);
+        return;
+      }
+      case 'sub': {
+        this.dist(n.a, X, Y, Z, cnt, out);
+        const tmp = this.pool.get(out.length);
+        this.dist(n.b, X, Y, Z, cnt, tmp);
+        const k = n.k;
+        if (k > 0) {
+          const ik = 1 / k;
+          for (let i = 0; i < cnt; i++) {
+            const a = out[i], b = -tmp[i];
+            let h = 0.5 - 0.5 * (b - a) * ik;
+            h = h < 0 ? 0 : h > 1 ? 1 : h;
+            out[i] = b + (a - b) * h + k * h * (1 - h);
+          }
+        } else {
+          for (let i = 0; i < cnt; i++) { const b = -tmp[i]; if (b > out[i]) out[i] = b; }
+        }
+        this.pool.put(tmp);
+        return;
+      }
+      case 'shell': {
+        this.dist(n.ch, X, Y, Z, cnt, out);
+        const t = n.t;
+        for (let i = 0; i < cnt; i++) out[i] = Math.abs(out[i]) - t;
+        return;
+      }
+      case 'offset': {
+        this.dist(n.ch, X, Y, Z, cnt, out);
+        const r = n.r;
+        for (let i = 0; i < cnt; i++) out[i] -= r;
+        return;
+      }
+      case 'neg': {
+        this.dist(n.ch, X, Y, Z, cnt, out);
+        for (let i = 0; i < cnt; i++) out[i] = -out[i];
+        return;
+      }
+      case 'disp': {
+        this.dist(n.ch, X, Y, Z, cnt, out);
+        const { fn, amp, freq, axis, seed } = n;
+        // only points near the surface need displacement; far points keep their value
+        const lim = Math.abs(amp) * 4 + 1e-9;
+        for (let i = 0; i < cnt; i++) {
+          if (Math.abs(out[i]) > lim) continue;
+          out[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed);
+        }
+        return;
+      }
+    }
+  }
+
+  // ───────────────────────── distance + material ─────────────────────────
+  /**
+   * outD: distance; outC: CH channels per point (interleaved); outT: dominant tissue id.
+   */
+  mat(
+    n: CNode, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number,
+    outD: Float32Array, outC: Float32Array, outT: Float32Array,
+  ): void {
+    if (isCPrim(n)) {
+      primBatch(n, X, Y, Z, cnt, outD);
+      const tid = (n as CPrim).tid;
+      const tc = this.tissueChannels, o = tid * CH;
+      for (let i = 0; i < cnt; i++) {
+        const j = i * CH;
+        for (let c = 0; c < CH; c++) outC[j + c] = tc[o + c];
+        outT[i] = tid;
+      }
+      return;
+    }
+    const pool = this.pool;
+    switch (n.op) {
+      case 'union': case 'inter': {
+        const isU = n.op === 'union';
+        this.mat(n.ch[0], X, Y, Z, cnt, outD, outC, outT);
+        if (n.ch.length === 1) return;
+        const tD = pool.get(outD.length), tC = pool.get(outC.length), tT = pool.get(outT.length);
+        const k = n.k, ik = k > 0 ? 1 / k : 0;
+        for (let c = 1; c < n.ch.length; c++) {
+          this.mat(n.ch[c], X, Y, Z, cnt, tD, tC, tT);
+          for (let i = 0; i < cnt; i++) {
+            const a = outD[i], b = tD[i];
+            let h: number; // weight of a
+            if (k > 0) {
+              h = isU ? 0.5 + 0.5 * (b - a) * ik : 0.5 - 0.5 * (b - a) * ik;
+              h = h < 0 ? 0 : h > 1 ? 1 : h;
+              outD[i] = isU ? b + (a - b) * h - k * h * (1 - h) : b + (a - b) * h + k * h * (1 - h);
+            } else {
+              const takeA = isU ? a <= b : a >= b;
+              h = takeA ? 1 : 0;
+              outD[i] = takeA ? a : b;
+            }
+            if (h < 1) {
+              const j = i * CH;
+              if (h <= 0) { for (let q = 0; q < CH; q++) outC[j + q] = tC[j + q]; }
+              else { for (let q = 0; q < CH; q++) outC[j + q] = tC[j + q] + (outC[j + q] - tC[j + q]) * h; }
+              if (h < 0.5) outT[i] = tT[i];
+            }
+          }
+        }
+        pool.put(tD); pool.put(tC); pool.put(tT);
+        return;
+      }
+      case 'sub': {
+        this.mat(n.a, X, Y, Z, cnt, outD, outC, outT);
+        const tD = pool.get(outD.length), tC = pool.get(outC.length), tT = pool.get(outT.length);
+        this.mat(n.b, X, Y, Z, cnt, tD, tC, tT);
+        const k = n.k, ik = k > 0 ? 1 / k : 0;
+        for (let i = 0; i < cnt; i++) {
+          const a = outD[i], b = -tD[i];
+          let h: number;
+          if (k > 0) {
+            h = 0.5 - 0.5 * (b - a) * ik;
+            h = h < 0 ? 0 : h > 1 ? 1 : h;
+            outD[i] = b + (a - b) * h + k * h * (1 - h);
+          } else {
+            h = a >= b ? 1 : 0;
+            outD[i] = a >= b ? a : b;
+          }
+          if (h < 1) {
+            const j = i * CH;
+            if (h <= 0) { for (let q = 0; q < CH; q++) outC[j + q] = tC[j + q]; }
+            else { for (let q = 0; q < CH; q++) outC[j + q] = tC[j + q] + (outC[j + q] - tC[j + q]) * h; }
+            if (h < 0.5) outT[i] = tT[i];
+          }
+        }
+        pool.put(tD); pool.put(tC); pool.put(tT);
+        return;
+      }
+      case 'shell': {
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        for (let i = 0; i < cnt; i++) outD[i] = Math.abs(outD[i]) - n.t;
+        return;
+      }
+      case 'offset': {
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        for (let i = 0; i < cnt; i++) outD[i] -= n.r;
+        return;
+      }
+      case 'neg': {
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        for (let i = 0; i < cnt; i++) outD[i] = -outD[i];
+        return;
+      }
+      case 'disp': {
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        const { fn, amp, freq, axis, seed } = n;
+        const lim = Math.abs(amp) * 4 + 1e-9;
+        for (let i = 0; i < cnt; i++) {
+          if (Math.abs(outD[i]) > lim) continue;
+          outD[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed);
+        }
+        return;
+      }
+    }
+  }
+}
+
+/** Evaluate one primitive over many points (specialised loops for the hot primitive kinds). */
+export function primBatch(p: CPrim, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number, out: Float32Array): void {
+  switch (p.k) {
+    case 'sphere': {
+      const cx = p.c[0], cy = p.c[1], cz = p.c[2], r = p.r;
+      for (let i = 0; i < cnt; i++) {
+        const dx = X[i] - cx, dy = Y[i] - cy, dz = Z[i] - cz;
+        out[i] = Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
+      }
+      return;
+    }
+    case 'capsule': {
+      const ax = p.a[0], ay = p.a[1], az = p.a[2];
+      const bax = p.b[0] - ax, bay = p.b[1] - ay, baz = p.b[2] - az;
+      const bb = bax * bax + bay * bay + baz * baz, ibb = bb > 0 ? 1 / bb : 0, r = p.r;
+      for (let i = 0; i < cnt; i++) {
+        const pax = X[i] - ax, pay = Y[i] - ay, paz = Z[i] - az;
+        let h = (pax * bax + pay * bay + paz * baz) * ibb;
+        h = h < 0 ? 0 : h > 1 ? 1 : h;
+        const qx = pax - bax * h, qy = pay - bay * h, qz = paz - baz * h;
+        out[i] = Math.sqrt(qx * qx + qy * qy + qz * qz) - r;
+      }
+      return;
+    }
+    case 'ellipsoid': {
+      const cx = p.c[0], cy = p.c[1], cz = p.c[2];
+      const irx = 1 / p.r[0], iry = 1 / p.r[1], irz = 1 / p.r[2];
+      const rmin = Math.min(p.r[0], p.r[1], p.r[2]);
+      const rmax = Math.max(p.r[0], p.r[1], p.r[2]);
+      const m = p.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      for (let i = 0; i < cnt; i++) {
+        const dx = X[i] - cx, dy = Y[i] - cy, dz = Z[i] - cz;
+        const lx = m[0] * dx + m[1] * dy + m[2] * dz;
+        const ly = m[3] * dx + m[4] * dy + m[5] * dz;
+        const lz = m[6] * dx + m[7] * dy + m[8] * dz;
+        const ax = lx * irx, ay = ly * iry, az = lz * irz;
+        const k0 = Math.sqrt(ax * ax + ay * ay + az * az);
+        const bx = ax * irx, by = ay * iry, bz = az * irz;
+        const k1 = Math.sqrt(bx * bx + by * by + bz * bz);
+        let f = k1 < 1e-12 ? -rmin : (k0 * (k0 - 1)) / k1;
+        // outside, |p| − rmax is a true lower bound; it fixes the far-field underestimate (see prims.ts)
+        if (k0 > 1) { const sph = Math.sqrt(lx * lx + ly * ly + lz * lz) - rmax; if (sph > f) f = sph; }
+        out[i] = f;
+      }
+      return;
+    }
+    case 'cone': {
+      const a = p.a, b = p.b;
+      for (let i = 0; i < cnt; i++) out[i] = roundCone(X[i], Y[i], Z[i], a[0], a[1], a[2], b[0], b[1], b[2], p.ra, p.rb);
+      return;
+    }
+    default:
+      for (let i = 0; i < cnt; i++) out[i] = primDist(p, X[i], Y[i], Z[i]);
+  }
+}
