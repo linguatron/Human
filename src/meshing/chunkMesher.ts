@@ -17,8 +17,18 @@
  *  6. Normal = that normalised SDF gradient (the gradient of a distance field is constant along the
  *     normal ray, so it equals the gradient at the refined vertex).
  *  7. BatchEvaluator.mat at the final vertices → colour + roughness/wetness/bump + pattern id.
- *  8. Optional occlusion statistics (`occFields`): the hull maximum and the minimum distance to each
- *     lumen system over the vertices, for the LOD manager's per-layer occlusion test.
+ *  8. Hull depth per vertex (`depth`, the aDepth attribute): signed distance to the body hull, exact
+ *     within ±DEPTH_CAP — the hull culled with that margin per chunk, then per vertex block (a block
+ *     that culls to EMPTY / FULL gets ±DEPTH_CAP without evaluation).
+ *  9. Optional occlusion statistics (`occFields`): the hull maximum (taken from the depths when
+ *     field 0 is the hull) and the minimum distance to each lumen system over the vertices, for the
+ *     LOD manager's per-layer occlusion test.
+ * 10. Optional exposure (`exposure`): a vertex is INTERIOR when it lies more than EXPOSE_CELLS cells
+ *     (at least EXPOSE_MIN) below the hull and farther than that from every lumen (occFields 1…); a face whose vertices are
+ *     all interior can only be seen from the body cavity between the organs (never from a lumen or
+ *     from outside — the anatomy is opaque but for its lumens), so the faces are sorted into exposed /
+ *     interior classes and the LOD manager skips interior faces while its occlusion model applies
+ *     (outer surfaces of lumen walls and organs, the inner side of the skin shell).
  *
  * Thin walls: a wall thinner than ~2 cells falls between the samples and shatters into holes (the
  * 4 mm skin shell at 1 cm cells, 1–3 mm lumen walls, the 1 mm sclera). With `minThickness` set and
@@ -57,6 +67,9 @@ import { IntList, QuadList, extractQuads, massPoints, resetCellVerts } from './s
 
 /** Number of face classes: 0 = core, 1..7 = skirt combinations (bit0 +x, bit1 +y, bit2 +z). */
 export const FACE_CLASSES = 8;
+/** Index classes: face class k of exposed faces, INTERIOR + k of interior faces (see header, 10). */
+export const INTERIOR = FACE_CLASSES;
+export const INDEX_CLASSES = 2 * FACE_CLASSES;
 
 /** Mesh of one layer of one chunk. All arrays are freshly allocated (transferable). */
 export interface ChunkMeshData {
@@ -69,9 +82,17 @@ export interface ChunkMeshData {
   color: Float32Array;
   /** vec4: roughness, wetness, bump, patternId. */
   mat: Float32Array;
+  /**
+   * Per vertex: signed distance to the body hull (m; negative inside), exact within ±DEPTH_CAP and
+   * clamped to it. +DEPTH_CAP everywhere when the mesher has no hull.
+   */
+  depth: Float32Array;
   /** Triangles sorted by face class. */
   index: Uint16Array | Uint32Array;
-  /** Index offsets of the face classes: class k = index[classStart[k] .. classStart[k+1]); length 9. */
+  /**
+   * Index offsets of the index classes: class c = index[classStart[c] .. classStart[c+1]); length
+   * INDEX_CLASSES + 1. c = k (exposed faces) or INTERIOR + k (interior faces), k = face class.
+   */
   classStart: Uint32Array;
   /** Local AABB [minX, minY, minZ, maxX, maxY, maxZ]. */
   bbox: Float32Array;
@@ -116,10 +137,16 @@ export interface MeshTiming {
   evals: number;
   /** …of which spent on vertex refinement. */
   evalsRefine: number;
+  /** Hull depth of the vertices: time (ms) and primitive evaluations. */
+  depth: number;
+  evalsDepth: number;
 }
 
 export function newTiming(): MeshTiming {
-  return { prune: 0, grid: 0, nets: 0, refine: 0, build: 0, total: 0, samples: 0, blocks: 0, vertices: 0, triangles: 0, evals: 0, evalsRefine: 0 };
+  return {
+    prune: 0, grid: 0, nets: 0, refine: 0, build: 0, total: 0, samples: 0, blocks: 0, vertices: 0, triangles: 0,
+    evals: 0, evalsRefine: 0, depth: 0, evalsDepth: 0,
+  };
 }
 
 // ── tunables (in cells) ──
@@ -154,6 +181,17 @@ const CLAMP = 0.5;
 const CAP = 4096;
 /** Occlusion statistics are exact within this many cells (values beyond are clamped). */
 export const OCC_CAP = 2;
+/** Hull depth (aDepth) is exact within ±DEPTH_CAP metres and clamped to it. */
+export const DEPTH_CAP = 0.05;
+/** Vertices farther than this many cells below the hull and from every lumen are interior. */
+export const EXPOSE_CELLS = 1.5;
+/**
+ * …but never closer than this (m) to the hull: the outer skin surface is not exactly the hull (smooth
+ * blends, relief, thickening differ by a few tenths of a millimetre), and at fine cells 1.5 cells is
+ * only ~0.2 mm — the skin in front of the tragus was sorted as interior and vanished (a hole in the
+ * cheek). Half the 4 mm skin shell: its inner side stays interior.
+ */
+export const EXPOSE_MIN = 0.002;
 /**
  * …and only decided down to this many cells on the visible side: the hull maximum stops once a vertex
  * is within it of the skin (it cannot be hidden), a lumen minimum once one is that close to a cavity.
@@ -205,6 +243,8 @@ export class ChunkMesher {
   private readonly D = new Float32Array(CAP);
   private readonly C = new Float32Array(CAP * CH);
   private readonly T = new Float32Array(CAP);
+  /** Vertex indices of a batch. */
+  private readonly VI = new Int32Array(CAP);
   // surface nets scratch
   private readonly vertCells = new IntList(4096);
   private readonly quads = new QuadList(8192);
@@ -218,6 +258,10 @@ export class ChunkMesher {
   private fill = 1;
   private margin = 1;
   private readonly fit = { d: 0, gx: 0, gy: 0, gz: 0 };
+  /** Vertex blocks of the current mesh (occGroups), shared by hullDepth and occStats. */
+  private groups: [Int32Array, Int32Array, Float64Array] | null = null;
+  /** Union of the lumen systems (occFields 1…) for the exposure classification; null = off. */
+  private readonly lumenAll: CNode | null;
 
   /** Rewritten trees per (root, cell size). */
   private readonly trees = new WeakMap<CNode, Map<number, MeshTrees>>();
@@ -231,6 +275,7 @@ export class ChunkMesher {
    *                     "Thin solids").
    * @param occFields    fields whose extremes over the vertices are reported in `mesh.occ` (the
    *                     LOD manager's occlusion test: the hull, then the lumen components). Optional.
+   * @param exposure     sort faces into exposed / interior classes (needs the hull and occFields 1…).
    */
   constructor(
     tissueChannels: Float32Array,
@@ -239,8 +284,17 @@ export class ChunkMesher {
     private readonly hull: CNode | null = null,
     private readonly inflateCells = 0,
     private readonly occFields: readonly CNode[] = [],
+    exposure = false,
   ) {
     this.be = new BatchEvaluator(tissueChannels);
+    const lum = occFields.slice(1);
+    this.lumenAll = !exposure || !hull || !lum.length ? null : lum.length === 1 ? lum[0] : {
+      op: 'union', ch: lum, k: 0,
+      bb: [
+        Math.min(...lum.map((l) => l.bb[0])), Math.min(...lum.map((l) => l.bb[1])), Math.min(...lum.map((l) => l.bb[2])),
+        Math.max(...lum.map((l) => l.bb[3])), Math.max(...lum.map((l) => l.bb[4])), Math.max(...lum.map((l) => l.bb[5])),
+      ],
+    };
   }
 
   /**
@@ -372,13 +426,24 @@ export class ChunkMesher {
     const t4 = now();
     if (timing) timing.refine += t4 - t3;
 
-    // 8. index buffer (sorted by face class) + bounds
-    const mesh = this.build(nv, position, normal, color, mat);
-    if (this.occFields.length) mesh.occ = this.occStats(nv, mesh.bbox);
+    // 8. bounds, hull depth and exposure of the vertices
+    const [bbox, sphere] = bounds(nv, position);
     const t5 = now();
+    this.groups = null;
+    const depth = new Float32Array(nv);
+    const e1 = this.de.primEvals;
+    this.hullDepth(nv, bbox, depth);
+    const interior = this.lumenAll ? this.interiorVertices(nv, bbox, depth) : null;
+    if (timing) timing.evalsDepth += this.de.primEvals - e1;
+    const t6 = now();
+    // 9. index buffer (sorted by index class), occlusion statistics
+    const mesh = this.build(nv, position, normal, color, mat, depth, bbox, sphere, interior);
+    if (this.occFields.length) mesh.occ = this.occStats(nv, bbox, depth);
+    const t7 = now();
     if (timing) {
-      timing.build += t5 - t4;
-      timing.total += t5 - t0;
+      timing.build += t5 - t4 + (t7 - t6);
+      timing.depth += t6 - t5;
+      timing.total += t7 - t0;
       timing.vertices += nv;
       timing.triangles += mesh.index.length / 3;
     }
@@ -594,37 +659,130 @@ export class ChunkMesher {
     }
   }
 
-  // ───────────────────────── occlusion statistics ─────────────────────────
+  // ───────────────────────── hull depth / occlusion statistics ─────────────────────────
+
+  /**
+   * Signed distance of every final vertex (this.P) to the hull, exact within ±DEPTH_CAP and clamped
+   * to it: the hull culled with that margin for the vertex bounds, then per OCC_GROUP³-cell vertex
+   * block (blocks provably beyond the cap are filled without evaluation).
+   */
+  private hullDepth(nv: number, lbox: Float32Array, out: Float32Array): void {
+    const cap = DEPTH_CAP, h = this.hull;
+    if (!h) { out.fill(cap); return; }
+    const mx = this.mx, my = this.my, mz = this.mz;
+    const t = cull(h, [mx + lbox[0], my + lbox[1], mz + lbox[2], mx + lbox[3], my + lbox[4], mz + lbox[5]], cap);
+    if (t === EMPTY || t === FULL) { out.fill(t === EMPTY ? cap : -cap); return; }
+    const [order, start, gb] = (this.groups ??= this.occGroups(nv));
+    const { X, Y, Z, D, P, de } = this;
+    const ng = start.length - 1;
+    for (let g = 0; g < ng; g++) {
+      const s0 = start[g], s1 = start[g + 1];
+      if (s0 === s1) continue;
+      const o6 = g * 6;
+      const gt = cull(t, [gb[o6], gb[o6 + 1], gb[o6 + 2], gb[o6 + 3], gb[o6 + 4], gb[o6 + 5]], cap);
+      if (gt === EMPTY || gt === FULL) {
+        const v = gt === EMPTY ? cap : -cap;
+        for (let s = s0; s < s1; s++) out[order[s]] = v;
+        continue;
+      }
+      for (let s = s0; s < s1; s += OCC_BATCH) {
+        const n = Math.min(OCC_BATCH, s1 - s);
+        for (let j = 0; j < n; j++) {
+          const o = order[s + j] * 3;
+          X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
+        }
+        de.dist(gt, X, Y, Z, n, D);
+        for (let j = 0; j < n; j++) {
+          const d = D[j];
+          out[order[s + j]] = d > cap ? cap : d < -cap ? -cap : d;
+        }
+      }
+    }
+  }
+
+  /**
+   * Interior vertices (1): more than EXPOSE_CELLS cells (at least EXPOSE_MIN) below the hull (from
+   * `depth`) and farther than that from every lumen. Null when every vertex is exposed.
+   */
+  private interiorVertices(nv: number, lbox: Float32Array, depth: Float32Array): Uint8Array | null {
+    const E = Math.max(EXPOSE_CELLS * this.cell, EXPOSE_MIN);
+    if (E >= DEPTH_CAP) return null;
+    const out = new Uint8Array(nv);
+    let cand = 0;
+    for (let v = 0; v < nv; v++) if (depth[v] < -E) { out[v] = 1; cand++; }
+    if (!cand) return null;
+    const mx = this.mx, my = this.my, mz = this.mz;
+    const t = cull(this.lumenAll!, [mx + lbox[0], my + lbox[1], mz + lbox[2], mx + lbox[3], my + lbox[4], mz + lbox[5]], E);
+    if (t === EMPTY) return out;
+    if (t === FULL) return null;
+    const [order, start, gb] = (this.groups ??= this.occGroups(nv));
+    const { X, Y, Z, D, P, de } = this;
+    const ng = start.length - 1;
+    for (let g = 0; g < ng; g++) {
+      const s0 = start[g], s1 = start[g + 1];
+      if (s0 === s1) continue;
+      const o6 = g * 6;
+      const gt = cull(t, [gb[o6], gb[o6 + 1], gb[o6 + 2], gb[o6 + 3], gb[o6 + 4], gb[o6 + 5]], E);
+      if (gt === EMPTY) continue;
+      if (gt === FULL) {
+        for (let s = s0; s < s1; s++) out[order[s]] = 0;
+        continue;
+      }
+      // only the candidates of the block are evaluated (vertices near the skin are exposed anyway)
+      let n = 0;
+      const flush = (): void => {
+        de.dist(gt, X, Y, Z, n, D);
+        for (let j = 0; j < n; j++) if (!(D[j] > E)) out[this.VI[j]] = 0;
+        n = 0;
+      };
+      for (let s = s0; s < s1; s++) {
+        const v = order[s];
+        if (!out[v]) continue;
+        const o = v * 3;
+        X[n] = P[o]; Y[n] = P[o + 1]; Z[n] = P[o + 2]; this.VI[n] = v;
+        if (++n === OCC_BATCH) flush();
+      }
+      if (n) flush();
+    }
+    return out;
+  }
 
   /**
    * [max of field 0, min of fields 1…] over the final vertex positions, clamped to ±OCC_CAP cells
    * (exact inside: cull() keeps values within its margin exact and bounds the rest beyond it), and
    * only resolved down to −OCC_NEAR cells (max) / +OCC_NEAR cells (min). Field 0 is the body hull (a
-   * surface deep below the skin), the others are lumen systems (a surface far from a cavity).
+   * surface deep below the skin), the others are lumen systems (a surface far from a cavity). When
+   * field 0 is the mesher's hull, its maximum comes from the vertex depths (exact within DEPTH_CAP,
+   * which exceeds OCC_CAP cells at every chunk resolution ≥ 16).
    */
-  private occStats(nv: number, lbox: Float32Array): Float32Array {
+  private occStats(nv: number, lbox: Float32Array, depth: Float32Array): Float32Array {
     const F = this.occFields, M = OCC_CAP * this.cell, near = OCC_NEAR * this.cell;
     const out = new Float32Array(F.length);
     const mx = this.mx, my = this.my, mz = this.mz;
     const box: Box = [mx + lbox[0], my + lbox[1], mz + lbox[2], mx + lbox[3], my + lbox[4], mz + lbox[5]];
     const { X, Y, Z, D, P, de } = this;
-    // vertices bucketed by OCC_GROUP³-cell blocks: most fields are decided per block by culling
-    let order: Int32Array | null = null, start: Int32Array | null = null, gb: Float64Array | null = null;
     for (let f = 0; f < F.length; f++) {
       const wantMax = f === 0;
+      if (f === 0 && F[0] === this.hull && M <= DEPTH_CAP) {
+        let best = -Infinity;
+        for (let v = 0; v < nv; v++) if (depth[v] > best) best = depth[v];
+        out[0] = Math.max(-M, Math.min(M, best));
+        continue;
+      }
       const t = cull(F[f], box, M);
       if (t === EMPTY || t === FULL) {
         out[f] = t === EMPTY ? M : -M;
         continue;
       }
-      if (!order) [order, start, gb] = this.occGroups(nv);
+      // vertices bucketed by OCC_GROUP³-cell blocks: most fields are decided per block by culling
+      const [order, start, gb] = (this.groups ??= this.occGroups(nv));
       let best = wantMax ? -M : M;
-      const ng = start!.length - 1;
+      const ng = start.length - 1;
       for (let g = 0; g < ng && !(wantMax ? best >= -near : best <= near); g++) {
-        const s0 = start![g], s1 = start![g + 1];
+        const s0 = start[g], s1 = start[g + 1];
         if (s0 === s1) continue;
         const o6 = g * 6;
-        const gt = cull(t, [gb![o6], gb![o6 + 1], gb![o6 + 2], gb![o6 + 3], gb![o6 + 4], gb![o6 + 5]], M);
+        const gt = cull(t, [gb[o6], gb[o6 + 1], gb[o6 + 2], gb[o6 + 3], gb[o6 + 4], gb[o6 + 5]], M);
         // a block beyond ±M decides the extreme at the cap: EMPTY (field ≥ M everywhere) raises the
         // max to M, FULL (≤ −M, e.g. a membrane deep inside a cavity) lowers the min to −M
         if (gt === EMPTY) { if (wantMax) best = M; continue; }
@@ -632,7 +790,7 @@ export class ChunkMesher {
         for (let s = s0; s < s1; s += OCC_BATCH) {
           const n = Math.min(OCC_BATCH, s1 - s);
           for (let j = 0; j < n; j++) {
-            const o = order![s + j] * 3;
+            const o = order[s + j] * 3;
             X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
           }
           de.dist(gt, X, Y, Z, n, D);
@@ -674,14 +832,23 @@ export class ChunkMesher {
 
   // ───────────────────────── index buffer ─────────────────────────
 
-  private build(nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array): ChunkMeshData {
+  private build(
+    nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array, depth: Float32Array,
+    bbox: Float32Array, sphere: Float32Array, interior: Uint8Array | null,
+  ): ChunkMeshData {
     const q = this.quads, P = this.P;
     const nq = q.count, qv = q.v, qc = q.cls;
-    const classStart = new Uint32Array(FACE_CLASSES + 1);
+    // index class of each quad: its face class, + INTERIOR when all four vertices are interior
+    if (interior)
+      for (let i = 0; i < nq; i++) {
+        const o = i * 4;
+        if (interior[qv[o]] && interior[qv[o + 1]] && interior[qv[o + 2]] && interior[qv[o + 3]]) qc[i] += INTERIOR;
+      }
+    const classStart = new Uint32Array(INDEX_CLASSES + 1);
     for (let i = 0; i < nq; i++) classStart[qc[i] + 1] += 6;
-    for (let k = 0; k < FACE_CLASSES; k++) classStart[k + 1] += classStart[k];
+    for (let k = 0; k < INDEX_CLASSES; k++) classStart[k + 1] += classStart[k];
     const index = nv <= 65535 ? new Uint16Array(nq * 6) : new Uint32Array(nq * 6);
-    const cur = classStart.slice(0, FACE_CLASSES);
+    const cur = classStart.slice(0, INDEX_CLASSES);
     for (let i = 0; i < nq; i++) {
       const o = i * 4;
       const a = qv[o], b = qv[o + 1], c = qv[o + 2], d = qv[o + 3];
@@ -701,28 +868,28 @@ export class ChunkMesher {
       }
       cur[qc[i]] = w;
     }
-    // bounds (local)
-    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-    for (let v = 0; v < nv; v++) {
-      const o = v * 3, x = position[o], y = position[o + 1], z = position[o + 2];
-      if (x < x0) x0 = x; if (x > x1) x1 = x;
-      if (y < y0) y0 = y; if (y > y1) y1 = y;
-      if (z < z0) z0 = z; if (z > z1) z1 = z;
-    }
-    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
-    let r2 = 0;
-    for (let v = 0; v < nv; v++) {
-      const o = v * 3;
-      const dx = position[o] - cx, dy = position[o + 1] - cy, dz = position[o + 2] - cz;
-      const d = dx * dx + dy * dy + dz * dz;
-      if (d > r2) r2 = d;
-    }
-    return {
-      vertexCount: nv, position, normal, color, mat, index, classStart,
-      bbox: new Float32Array([x0, y0, z0, x1, y1, z1]),
-      sphere: new Float32Array([cx, cy, cz, Math.sqrt(r2) * 1.0001 + 1e-9]),
-    };
+    return { vertexCount: nv, position, normal, color, mat, depth, index, classStart, bbox, sphere };
   }
+}
+
+/** Local AABB [min xyz, max xyz] and bounding sphere [centre, r] of the vertices. */
+function bounds(nv: number, position: Float32Array): [Float32Array, Float32Array] {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let v = 0; v < nv; v++) {
+    const o = v * 3, x = position[o], y = position[o + 1], z = position[o + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+  let r2 = 0;
+  for (let v = 0; v < nv; v++) {
+    const o = v * 3;
+    const dx = position[o] - cx, dy = position[o + 1] - cy, dz = position[o + 2] - cz;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d > r2) r2 = d;
+  }
+  return [new Float32Array([x0, y0, z0, x1, y1, z1]), new Float32Array([cx, cy, cz, Math.sqrt(r2) * 1.0001 + 1e-9])];
 }
 
 function clamp(x: number, lo: number, hi: number): number {

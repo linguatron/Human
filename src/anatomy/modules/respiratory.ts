@@ -42,11 +42,11 @@ function upperAirwayPath(): V3[] {
     NOSE.startL,
     N,
     add(N, mul(NOSE.inward, 0.007)),
-    [0.0072, 1.6030, 0.0950],          // internal nasal valve
-    [0.0068, 1.5930, 0.0890],          // front of the cavity (atrium)
-    [0.0075, 1.5852, 0.0790],          // inferior meatus
-    [0.0075, 1.5852, 0.0420],
-    [0.0060, 1.5900, 0.0320],          // choana
+    [NOSE.valve[0], NOSE.valve[1] - 0.0015, 0.0950], // internal nasal valve
+    [0.0068, NOSE.floorY + 0.0040, 0.0890], // front of the cavity (atrium)
+    [0.0075, NOSE.floorY + 0.0030, 0.0790], // inferior meatus (nasal floor = level of the alar base)
+    [0.0075, NOSE.floorY + 0.0030, 0.0420],
+    [0.0060, NOSE.floorY + 0.0040, 0.0320], // choana
     [0.0040, 1.5900, 0.0180],          // nasopharynx
     [0.0, 1.5800, 0.0040],
     [0.0, 1.5650, 0.0010],             // pharyngeal isthmus behind the soft palate
@@ -115,7 +115,7 @@ export const respiratoryModule: AnatomyModule = {
       },
       {
         id: 'resp_nasal_cavity', name: 'Носовая полость', group: 'respiratory',
-        pos: [0.0082, 1.6025, 0.0835], look: [0.0070, 1.5965, 0.0400], scale: 0.0012, // ≥ ~1/4 of the free space: the headlamp scales with the observer
+        pos: [0.0082, 1.6050, 0.0835], look: [0.0070, 1.6035, 0.0400], scale: 0.0012, // ≥ ~1/4 of the free space: the headlamp scales with the observer
         desc: 'Левая половина носовой полости, вид назад, к хоанам. Слева — гладкая носовая перегородка, справа — носовые раковины и носовые ходы под ними.',
       },
       {
@@ -146,8 +146,11 @@ export const respiratoryModule: AnatomyModule = {
       },
       {
         id: 'resp_lungs', name: 'Лёгкие и сердце в грудной полости', group: 'respiratory',
-        pos: [0.016, 1.176, 0.042], look: [0.040, 1.235, 0.058], scale: 0.004,
-        desc: 'Грудная полость под сердцем, над сухожильным центром диафрагмы. Вверху — нижняя (диафрагмальная) поверхность сердца с венечными сосудами, слева — медиальная поверхность левого лёгкого; по бокам на куполах диафрагмы лежат нижние доли обоих лёгких.',
+        // the heart rests on the diaphragm: there is no free space under it any more, so this is an
+        // overview with semi-transparent skin and hidden bones
+        pos: [0.10, 1.30, 0.36], look: [0.0, 1.27, 0.0], scale: 0.02,
+        layers: { body: true, skeleton: false }, xray: true,
+        desc: 'Органы грудной полости при полупрозрачной коже (кости скрыты). Сердце лежит в средостении между лёгкими и опирается на сухожильный центр диафрагмы. Правое лёгкое косой и горизонтальной щелями разделено на три доли, левое — косой щелью на две; у сердца на переднем крае левого лёгкого — сердечная вырезка. Под правым куполом диафрагмы — печень.',
       },
     ];
 

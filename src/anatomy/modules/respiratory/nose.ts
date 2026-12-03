@@ -12,7 +12,7 @@
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { frameZ, frame, norm } from '../../../sdf/math';
-import { HEAD } from '../../landmarks';
+import { HEAD, AIRWAY } from '../../landmarks';
 import { add, mul, cross } from './util';
 
 /** Exported geometry parameters (used by POIs / paths). */
@@ -23,11 +23,16 @@ export const NOSE = {
   startL: add(HEAD.nostrilL, mul(HEAD.nostrilDir, 0.0045)) as V3,
   /** Septum half thickness. */
   septumHalf: 0.0012,
-  floorY: 1.5815,
+  /** Nasal floor (upper surface of the hard palate): level with the alar base / nostrils. */
+  floorY: AIRWAY.nasalCavity.yMin + 0.0025,
+  /** Lumen roof of the box (the roof planes clip it further). */
+  topY: 1.6411,
   backZ: 0.031,
+  /** Internal nasal valve (limen nasi) between the vestibule and the cavity proper (left). */
+  valve: [0.0072, 1.6015, 0.0955] as V3,
   /** Inferior concha (left): centre / radii. */
-  conchaInf: { c: [0.0112, 1.5935, 0.0615] as V3, r: [0.0065, 0.0050, 0.0285] as V3 },
-  conchaMid: { c: [0.0110, 1.6100, 0.0625] as V3, r: [0.0063, 0.0046, 0.0225] as V3, tilt: 0.21 },
+  conchaInf: { c: [0.0112, 1.5980, 0.0615] as V3, r: [0.0065, 0.0046, 0.0285] as V3 },
+  conchaMid: { c: [0.0110, 1.6115, 0.0625] as V3, r: [0.0063, 0.0046, 0.0225] as V3, tilt: 0.21 },
   conchaSup: { c: [0.0092, 1.6235, 0.0640] as V3, r: [0.0045, 0.0030, 0.0125] as V3, tilt: 0.3 },
 };
 
@@ -41,7 +46,8 @@ function halfSpace(n: V3, p: V3, tags?: { t?: string; l?: string }): SdfNode {
 function cavityHalfL(): SdfNode {
   const T = { t: 'nasal_mucosa', l: 'resp_nasal_cavity' };
   // bounding rounded box: x 0.0003…0.0150, y floor…1.641, z 0.026…0.097 (overlaps the nasopharynx)
-  const bx = S.box([0.00765, 1.6113, 0.0615], [0.00735, 0.0298, 0.0355], { ...T, round: 0.003 });
+  const yc = (NOSE.floorY + NOSE.topY) / 2, yh = (NOSE.topY - NOSE.floorY) / 2;
+  const bx = S.box([0.00765, yc, 0.0615], [0.00735, yh, 0.0355], { ...T, round: 0.003 });
   // roof: flat under the sphenoid (y < 1.6095) OR sloped up towards the cribriform plate
   const roofFlat = halfSpace([0, 1, 0], [0, 1.6095, 0], { t: 'nasal_mucosa', l: 'resp_olfactory' });
   // sloped plane through (z 0.045, y 1.6095) and (z 0.075, y 1.637): outward normal (0, 1, -0.917)
@@ -51,7 +57,7 @@ function cavityHalfL(): SdfNode {
   // narrow bony bridge of the nose
   const dorsum = halfSpace([0, 1, 2.0], [0, 1.640, 0.080], T);
   // front of the floor: keeps the cavity behind the skin of the upper lip / columella base
-  const frontFloor = halfSpace([0, -0.45, 1], [0, 1.590, 0.0905], T);
+  const frontFloor = halfSpace([0, -0.45, 1], [0, NOSE.floorY + 0.0035, 0.0915], T);
   // lateral wall converging upwards above y 1.612: x + 0.25 (y - 1.612) < 0.0148
   const lateral = halfSpace([1, 0.25, 0], [0.0148, 1.612, 0], T);
   // front: the cavity narrows towards the piriform aperture / nasal valve: x + 0.6 (z - 0.082) < 0.0148
@@ -95,7 +101,7 @@ function vestibuleL(): SdfNode {
     // vestibule widens slightly inside the ala
     S.ellipsoid(add(N, mul(u, 0.0068)), [0.0042, 0.0058, 0.0050], { ...T, m }),
     // internal nasal valve (limen nasi): tall narrow slit into the cavity
-    S.ellipsoid([0.0072, 1.6045, 0.0955], [0.0034, 0.0075, 0.0045], { t: 'nasal_mucosa', l: 'resp_nasal_cavity' }),
+    S.ellipsoid(NOSE.valve, [0.0034, 0.0075, 0.0045], { t: 'nasal_mucosa', l: 'resp_nasal_cavity' }),
   );
 }
 

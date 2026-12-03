@@ -21,6 +21,8 @@ export interface InitMsg {
   inflateCells?: number;
   /** Fields whose extremes over each mesh's vertices are returned in mesh.occ (hull, lumen sets). */
   occFields?: CNode[];
+  /** Sort faces into exposed / interior classes (hull + occFields 1…; see chunkMesher.ts). */
+  exposure?: boolean;
 }
 
 /** Mesh the cubic node [min, min + size]³ with `res` cells per edge, for each listed layer. */
@@ -68,7 +70,7 @@ export function transferables(r: MeshResponse): Transferable[] {
   for (const l of r.results) {
     const m = l.mesh;
     if (!m) continue;
-    out.push(m.position.buffer, m.normal.buffer, m.color.buffer, m.mat.buffer, m.index.buffer, m.classStart.buffer, m.bbox.buffer, m.sphere.buffer);
+    out.push(m.position.buffer, m.normal.buffer, m.color.buffer, m.mat.buffer, m.depth.buffer, m.index.buffer, m.classStart.buffer, m.bbox.buffer, m.sphere.buffer);
     if (m.occ) out.push(m.occ.buffer);
   }
   return out as Transferable[];

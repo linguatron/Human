@@ -13,19 +13,24 @@ import { add, mul, norm, cross, frame, catmullRom } from '../../../sdf/math';
 import { CORRIDORS, CLEARANCE, VESSELS } from '../../landmarks';
 import { halfSpace, torsoInterior } from './util';
 import {
-  GALLBLADDER, PORTA, PAPILLA, PANCREAS, SPLEEN, DIAPHRAGM_DOMES, DIAPHRAGM_GAP, STOMACH,
+  GALLBLADDER, PORTA, PAPILLA, PANCREAS, SPLEEN, DIAPHRAGM_GAP, STOMACH, ESOPHAGUS,
 } from './layout';
 import { colonProxy, duodenumProxy, stomachProxy } from './gut';
 import { kidneyProxy } from './urinary';
+import { domeBody } from '../respiratory/thorax';
 
-/** Region below the diaphragm (offset of the respiratory dome body). */
+/**
+ * Region below the diaphragm: the respiratory module's dome body (domes, central tendon moulded to
+ * the heart, posterior recesses) shrunk by the sheet half-thickness + a small gap.
+ */
 export function underDiaphragm(gap = DIAPHRAGM_GAP): SdfNode {
-  const D = DIAPHRAGM_DOMES;
-  return S.offset(S.smooth(D.k,
-    S.ellipsoid(D.right.c, D.right.r),
-    S.ellipsoid(D.left.c, D.left.r),
-    S.ellipsoid(D.tendon.c, D.tendon.r),
-  ), -gap);
+  return S.offset(domeBody(), -gap);
+}
+
+/** Abdominal oesophagus (hiatus → cardia) inflated by `extra` (lumen r ≈ 7–9 mm). */
+function abdominalEsophagusProxy(extra: number): SdfNode {
+  const pts = ESOPHAGUS.slice(-3);
+  return S.union(S.capsule(pts[0], pts[1], 0.0072 + extra), S.capsule(pts[1], pts[2], 0.0085 + extra));
 }
 
 /** Capsule chain of a named corridor inflated by `extra`. */
@@ -66,13 +71,18 @@ export function gallbladder(): { node: SdfNode; ducts: SdfNode; proxy: SdfNode }
 export function liver(gbProxy: SdfNode): SdfNode {
   const T = (l: string) => ({ t: 'liver', l });
   const lobes = S.smooth(0.016,
-    // right lobe fills the right dome
+    // right lobe: the lower part keeps the inferior border, the upper part fills the right dome up to
+    // ≈ the 5th–6th rib (the diaphragm trims it); the bare area lies against the diaphragm at the IVC
     S.ellipsoid([-0.0660, 1.1060, 0.0080], [0.0680, 0.0640, 0.0740], T('dig_liver_right')),
-    // left lobe: thinner wedge across the midline over the stomach, tapering to the left
+    S.ellipsoid([-0.0600, 1.1620, 0.0030], [0.0680, 0.0680, 0.0760], T('dig_liver_right')),
+    // left lobe: thinner wedge across the midline over the stomach, under the central tendon (and the
+    // heart above it), tapering to the left under the left dome
     S.ellipsoid([0.0060, 1.1220, 0.0340], [0.0540, 0.0340, 0.0440], T('dig_liver_left')),
+    S.ellipsoid([0.0040, 1.1580, 0.0380], [0.0500, 0.0380, 0.0460], T('dig_liver_left')),
     S.ellipsoid([0.0500, 1.1340, 0.0280], [0.0300, 0.0160, 0.0300], T('dig_liver_left')),
-    // caudate lobe beside the IVC
-    S.ellipsoid([-0.0200, 1.1100, -0.0140], [0.0140, 0.0230, 0.0130], T('dig_liver_caudate')),
+    S.ellipsoid([0.0460, 1.1660, 0.0360], [0.0300, 0.0180, 0.0320], T('dig_liver_left')),
+    // caudate lobe between the IVC and the fissure for the ligamentum venosum, up to the diaphragm
+    S.ellipsoid([-0.0120, 1.1400, -0.0120], [0.0130, 0.0320, 0.0130], T('dig_liver_caudate')),
   );
   // inferior (visceral) surface: rises from right-front to left-back; sharp inferior border
   const visceral = halfSpace([0.55, -1.0, -0.25], [0, 1.0925, 0]);
@@ -80,7 +90,7 @@ export function liver(gbProxy: SdfNode): SdfNode {
     lobes,
     visceral,
     underDiaphragm(),
-    torsoInterior(1.00, 1.20, 0.016),
+    torsoInterior(1.00, 1.24, 0.016),
   );
   // quadrate lobe: small bulge between the gallbladder and the round ligament
   const quadrate = S.inter(
@@ -96,7 +106,8 @@ export function liver(gbProxy: SdfNode): SdfNode {
     colonProxy(0.0025 + 0.0040),
     kidneyProxy(0.0035),
     corridorProxy('ivc', CLEARANCE + 0.0010),
-    corridorProxy('esophagus', CLEARANCE + 0.0010),
+    // the abdominal oesophagus (refined path; the corridor's old lower end is not used any more)
+    abdominalEsophagusProxy(0.0030 + 0.0025),
     corridorProxy('aorta', CLEARANCE + 0.0010),
     // fissure for the round ligament (falciform notch) on the anterior border
     S.capsule([0.0040, 1.0950, 0.0820], [-0.0020, 1.0700, 0.0400], 0.0028),
@@ -143,7 +154,7 @@ export function spleen(): SdfNode {
   const shape = S.smoothInter(0.004,
     S.subtract(core, S.union(hilum, notches), 0.004),
     underDiaphragm(),
-    torsoInterior(1.02, 1.20, 0.017),
+    torsoInterior(1.02, 1.22, 0.017),
   );
   const imp = S.union(
     stomachProxy(STOMACH.wall + 0.0030),

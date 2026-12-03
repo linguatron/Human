@@ -2,12 +2,28 @@
  * Main-thread wrapper of one meshed (node, layer): a THREE.Mesh whose index buffer keeps the core
  * faces first and packs only the skirt classes currently needed behind them (single draw call).
  *
- * Attribute contract with render/materials.ts: position (local; mesh.position = node min),
- * normal, color (linear RGB), aMat (roughness, wetness, bump, patternId).
+ * Attribute contract with render/materials.ts (every chunk mesh of every layer has all of them):
+ *   position  vec3  LOCAL to the node min corner (mesh.position = node min; world = min + position)
+ *   normal    vec3  unit SDF gradient, pointing out of the solid (direction of increasing distance)
+ *   color     vec3  tissue colour, linear RGB
+ *   aMat      vec4  roughness, wetness, bump, patternId (tissue procedural pattern)
+ *   aDepth    float signed distance from the vertex to the body hull (Anatomy.hull) in metres:
+ *                   negative inside the body, ≈ 0 on the skin surface, −SKIN_T on the inner side of
+ *                   the skin shell; exact within ±DEPTH_CAP (0.05 m) and clamped to ±DEPTH_CAP
+ *                   (so ≤ −0.05 = "at least 5 cm deep", +0.05 = "at least 5 cm outside", e.g. the
+ *                   lumen openings 3–5 mm outside the skin show small positive values). Meshes built
+ *                   without a hull get +DEPTH_CAP everywhere. Interpolated linearly across triangles.
+ * Index: Uint16 (≤ 65535 vertices) or Uint32; the core faces first, then the skirt classes in use
+ * (see setClasses). Chunks of the glass layer draw their skirts too (LodManager noSkirts: watertight
+ * seams), so its draws overlap by up to a cell along LOD seams; the renderer keeps one surface per
+ * pixel (depth prepass, render/materials.ts). Other transparent materials (X-ray skin) are drawn
+ * without skirts unless their material sets `userData.seamOverlap = true`.
  */
 import * as THREE from 'three';
 import type { LayerId } from '../anatomy/types';
-import { FACE_CLASSES, type ChunkMeshData } from './chunkMesher';
+import { FACE_CLASSES, INTERIOR, type ChunkMeshData } from './chunkMesher';
+
+export { DEPTH_CAP } from './chunkMesher';
 
 /** For a 7-bit set of differing +neighbours (bit o = offset o ∈ 1..7, o = x | y<<1 | z<<2) → class mask. */
 export const CLASSES_FOR_DIFF: Uint8Array = (() => {
@@ -28,12 +44,14 @@ export class ChunkMesh {
   readonly bytes: number;
   readonly res: number;
   readonly vertexCount: number;
-  /** Currently drawn skirt classes (bit k = class k); −1 before the first setClasses. */
+  /** Currently drawn skirt classes (bit k = class k) and interior flag; −1 before the first setClasses. */
   private classMask = -1;
+  private interior = false;
+  /** Index count of the exposed core faces (always drawn, at the start of the index buffer). */
   private readonly coreCount: number;
   private readonly classStart: Uint32Array;
-  /** Pristine copy of the skirt part of the index buffer (classes 1..7 in order). */
-  private readonly skirt: Uint16Array | Uint32Array;
+  /** Pristine copy of the index buffer after the exposed core (index classes 1 … INDEX_CLASSES − 1). */
+  private readonly tail: Uint16Array | Uint32Array;
   private readonly indexAttr: THREE.BufferAttribute;
   /** Occlusion statistics of the vertices (see ChunkMeshData.occ). */
   readonly occ: Float32Array | null;
@@ -47,6 +65,7 @@ export class ChunkMesh {
     g.setAttribute('normal', new THREE.BufferAttribute(data.normal, 3));
     g.setAttribute('color', new THREE.BufferAttribute(data.color, 3));
     g.setAttribute('aMat', new THREE.BufferAttribute(data.mat, 4));
+    g.setAttribute('aDepth', new THREE.BufferAttribute(data.depth, 1));
     this.indexAttr = new THREE.BufferAttribute(data.index, 1);
     g.setIndex(this.indexAttr);
     const b = data.bbox, s = data.sphere;
@@ -55,12 +74,12 @@ export class ChunkMesh {
     this.geometry = g;
     this.classStart = data.classStart;
     this.coreCount = data.classStart[1];
-    this.skirt = data.index.slice(this.coreCount);
+    this.tail = data.index.slice(this.coreCount);
     this.res = res;
     this.occ = data.occ ?? null;
     this.vertexCount = data.vertexCount;
     this.bytes = data.position.byteLength + data.normal.byteLength + data.color.byteLength + data.mat.byteLength +
-      data.index.byteLength + this.skirt.byteLength + 512;
+      data.depth.byteLength + data.index.byteLength + this.tail.byteLength + 512;
 
     const m = new THREE.Mesh(g, material);
     m.position.set(min[0], min[1], min[2]);
@@ -71,7 +90,7 @@ export class ChunkMesh {
     m.name = `lod:${layer}`;
     m.userData.layer = layer;
     this.mesh = m;
-    this.setClasses(0);
+    this.setClasses(0, true);
   }
 
   /** Triangles currently drawn. */
@@ -79,26 +98,36 @@ export class ChunkMesh {
     return this.geometry.drawRange.count / 3;
   }
 
-  /** Triangles of the core faces (without skirts). */
-  get coreTriangles(): number {
-    return this.coreCount / 3;
+  /** Triangles of the core faces (without skirts); exposed ones only unless `interior`. */
+  coreTriangles(interior = true): number {
+    const cs = this.classStart;
+    return (cs[1] + (interior ? cs[INTERIOR + 1] - cs[INTERIOR] : 0)) / 3;
   }
 
-  /** Draw the core plus the skirt classes in `mask` (bit k = class k, k = 1..7). */
-  setClasses(mask: number): void {
+  /**
+   * Draw the exposed core faces plus the skirt classes in `mask` (bit k = class k, k = 1..7), and the
+   * interior faces of those classes too when `interior` (see chunkMesher.ts, "exposure").
+   */
+  setClasses(mask: number, interior: boolean): void {
     mask &= 0xfe;
-    if (mask === this.classMask) return;
+    if (mask === this.classMask && interior === this.interior) return;
     this.classMask = mask;
+    this.interior = interior;
     const idx = this.indexAttr.array as Uint16Array | Uint32Array;
-    const cs = this.classStart, base = this.coreCount;
+    const cs = this.classStart, base = this.coreCount, tail = this.tail;
     let w = base;
-    for (let k = 1; k < FACE_CLASSES; k++) {
-      if (!((mask >> k) & 1)) continue;
-      const a = cs[k] - base, b = cs[k + 1] - base;
+    const copy = (c: number): void => {
+      const a = cs[c] - base, b = cs[c + 1] - base;
       if (b > a) {
-        idx.set(this.skirt.subarray(a, b), w);
+        idx.set(tail.subarray(a, b), w);
         w += b - a;
       }
+    };
+    if (interior) copy(INTERIOR);
+    for (let k = 1; k < FACE_CLASSES; k++) {
+      if (!((mask >> k) & 1)) continue;
+      copy(k);
+      if (interior) copy(INTERIOR + k);
     }
     if (w > base) {
       this.indexAttr.clearUpdateRanges();

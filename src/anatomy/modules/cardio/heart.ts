@@ -18,9 +18,13 @@ const AO = VESSELS.aorta;
 /** Aortic valve: axis and annulus centre (9 mm below the first aortic landmark). */
 export const AVn: V3 = norm(sub(AO[1], AO[0]));
 export const AV: V3 = add(AO[0], mul(AVn, -0.009));
-/** Pulmonary valve and trunk (refined from VESSELS.pulmonaryTrunk: kept ≥ 3 mm behind the sternum). */
-export const PV: V3 = [0.0285, 1.2760, 0.0675];
-export const PT_PTS: V3[] = [PV, [0.0330, 1.2915, 0.0650], [0.0357, 1.3015, 0.0585], [0.0370, 1.3075, 0.0495]];
+/**
+ * Pulmonary valve and trunk (VESSELS.pulmonaryTrunk; kept ≥ 3 mm behind the sternum): ≈ 6 cm up,
+ * back and to the left, bifurcating in the concavity of the aortic arch (its wall ≈ 1.5 cm below the
+ * underside of the arch; the left pulmonary artery is tied to the arch by the ≈ 1 cm ligamentum arteriosum).
+ */
+export const PV: V3 = VESSELS.pulmonaryTrunk[0];
+export const PT_PTS: V3[] = VESSELS.pulmonaryTrunk.slice();
 /**
  * Back surface of the sternum / costal cartilages (plane fitted ~12 mm behind the TORSO sternum line):
  * the sternocostal surface of the heart is flattened against it. Solid where dot(p, CHEST_N) < CHEST_O.
@@ -29,6 +33,8 @@ const CHEST_N: V3 = norm([0, 0.127, 1]);
 const CHEST_O = (0.072 + 1.425 * 0.127 - 0.0125) / Math.hypot(0.127, 1);
 const behindSternum = (inset: number, t = 'myocardium', l = 'cardio_rv') => S.plane(CHEST_N, CHEST_O - inset, { t, l });
 export const PVn: V3 = norm(sub(PT_PTS[1], PV));
+/** Lumen radii of the trunk: a point 2.5 mm below the valve, then one per PT_PTS point. */
+export const PT_RADII = [0.0105, 0.0108, 0.0112, 0.0113, 0.0112, 0.0110];
 /** Mitral and tricuspid annulus centres. */
 export const MV: V3 = [0.0315, 1.2625, 0.0255];
 export const TV: V3 = [-0.0085, 1.2385, 0.0545];
@@ -173,7 +179,7 @@ export function buildHeart(): HeartBuild {
     S.tube([add(AV, mul(AVn, -0.0025)), add(AV, mul(AVn, 0.012)), AO[0], AO[1]], [AVR, 0.0112, 0.0115, 0.0115], { t: 'artery_lumen', l: 'cardio_aortic_root' }),
     ...sinuses,
   );
-  const ptRoot = S.tube([add(PV, mul(PVn, -0.0025)), ...PT_PTS], [0.0105, 0.0108, 0.0112, 0.0112, 0.0110], { t: 'vein_lumen', l: 'cardio_pt' });
+  const ptRoot = S.tube([add(PV, mul(PVn, -0.0025)), ...PT_PTS], PT_RADII, { t: 'vein_lumen', l: 'cardio_pt' });
 
   // ───────── atria with auricles ─────────
   const RA_SEPT: V3 = [-0.0135, 1.2620, 0.0215];

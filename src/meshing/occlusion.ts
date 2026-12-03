@@ -14,6 +14,10 @@
  * (sphere tracing) — then the systems behind it (recursively) and / or the outside are visible too.
  * Undecided searches count as visible, so the result over-estimates what can be seen rather than
  * under-estimates it (up to the sampling of the portals).
+ *
+ * The searches take ≈0.3–0.7 s of CPU on the full anatomy: LodManager runs them in the occlusion
+ * worker (occlusion.worker.ts) and imports the results (importContacts); prepare() time-slices them
+ * on the main thread only when no worker is available.
  */
 import type { Box, CNode, V3 } from '../sdf/types';
 import { INF_BOX } from '../sdf/types';
@@ -44,6 +48,10 @@ export interface CavityView {
 export class ContactSearch {
   done = false;
   result: V3[] | null = null;
+  /** Boxes visited so far (statistics). */
+  get visited(): number {
+    return this.boxes;
+  }
   private readonly stack: Box[];
   private readonly pts: V3[] = [];
   private boxes = 0;
@@ -83,12 +91,21 @@ export class ContactSearch {
     return true;
   }
 
-  private finish(r: V3[] | null): boolean {
+  /** Mark the search done with a result computed elsewhere (the occlusion worker). */
+  finish(r: V3[] | null): boolean {
     this.result = r;
     this.done = true;
     this.stack.length = 0;
     return true;
   }
+}
+
+/** Results of all contact searches of a Cavities (transferable between threads). */
+export interface ContactResults {
+  /** Per system: opening points ([] = closed, null = undecided). */
+  openings: (V3[] | null)[];
+  /** Portal searches: [key i·4096 + j, points]. */
+  portals: [number, V3[] | null][];
 }
 
 /** Keep at most CONTACT_POINTS points: greedy farthest-point sampling. */
@@ -125,6 +142,8 @@ export class Cavities {
   private readonly queue: ContactSearch[];
   /** Union of the lumens of each component (sight tests). */
   private readonly compTrees: CNode[];
+  /** The outside of the body (−hull). */
+  private readonly outside: CNode;
 
   constructor(
     hull: CNode,
@@ -133,6 +152,7 @@ export class Cavities {
     private readonly comp: readonly number[],
     clamp: Box,
   ) {
+    this.outside = { op: 'neg', ch: hull, bb: INF_BOX };
     // outside = the hull offset by OPEN_DEPTH, complemented
     const out: CNode = { op: 'neg', ch: { op: 'offset', ch: hull, r: OPEN_DEPTH, bb: INF_BOX }, bb: INF_BOX };
     this.openings = systems.map((s) => new ContactSearch({ op: 'inter', ch: [s, out], k: 0, bb: s.bb }, s.bb, clamp));
@@ -158,6 +178,33 @@ export class Cavities {
   /** All openings and portals are known. */
   get ready(): boolean {
     return this.queue.length === 0;
+  }
+
+  /** Results of the finished searches (call when ready). */
+  exportContacts(): ContactResults {
+    return {
+      openings: this.openings.map((s) => (s.done ? s.result : null)),
+      portals: [...this.portals].map(([k, s]) => [k, s.done ? s.result : null]),
+    };
+  }
+
+  /** Take the results of the same searches run elsewhere (same hull / systems / components). */
+  importContacts(r: ContactResults): void {
+    r.openings.forEach((o, i) => this.openings[i]?.finish(o));
+    for (const [k, p] of r.portals) this.portals.get(k)?.finish(p);
+    this.queue.length = 0;
+  }
+
+  /**
+   * Free space seen from a camera in the lumen components `comps` (negative inside): the union of
+   * their lumens, plus the outside of the body (−hull) when an opening is in sight, plus `clear`
+   * (transparent solids the eye sees through: the glass layer — eardrum, cornea, lens, valves).
+   */
+  freeField(comps: readonly number[], outside: boolean, clear: CNode | null = null): CNode {
+    const parts = [...new Set(comps)].map((k) => this.compTrees[k]).filter((t): t is CNode => !!t);
+    if (outside) parts.push(this.outside);
+    if (clear) parts.push(clear);
+    return parts.length === 1 ? parts[0] : { op: 'union', ch: parts, k: 0, bb: unionBox(parts.map((p) => p.bb)) };
   }
 
   /** Advance the searches until `deadline` (performance.now() ms); true when everything is known. */

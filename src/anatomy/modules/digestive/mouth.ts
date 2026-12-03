@@ -15,6 +15,23 @@ import { compile } from '../../../sdf/compile';
 import { evalD } from '../../../sdf/evalScalar';
 import { arcLengths, pointAt, tangentAt, toWorld, halfSpace } from './util';
 import { MOUTH as MOUTH0, UPPER_ARCH as UPPER_ARCH0, LOWER_ARCH as LOWER_ARCH0, LOWER_CREST_R, PHARYNX_PROXY } from './layout';
+import { DIGESTIVE } from '../../landmarks';
+import { PHARYNX } from '../respiratory/pharynx';
+
+// ───────────────────────── oral complex lift ─────────────────────────
+/*
+ * Face proportions: with the layout of layout.ts the stomion lay 37 mm below the subnasale (real
+ * upper lip ≈ 20–24 mm) and the nasal floor 13 mm below the nostrils (the alar base is level
+ * with it in reality). The whole oral complex — dental arches with the teeth and gums, alveolar processes,
+ * palate, oral cavity proper with the vestibule and the oral fissure, and the oral part of the
+ * tongue — is therefore built in the layout frame and lifted by ORAL_LIFT as one rigid block
+ * (skeleton/skull.ts lifts the alveolar processes, the hard palate and the mandible by the same
+ * amount; body/head.ts places the lips at HEAD.mouthCenter, which already includes it). The
+ * fauces, the back of the tongue and the soft palate (respiratory/pharynx.ts PHARYNX) connect the
+ * lifted cavity to the unchanged oropharynx.
+ */
+export const ORAL_LIFT = 0.009;
+const lifted = (n: SdfNode): SdfNode => S.translate(n, [0, ORAL_LIFT, 0]);
 
 // ───────────────────────── dental arches behind the lips ─────────────────────────
 /*
@@ -50,6 +67,16 @@ const MOUTH = {
   upperIncisalY: MOUTH0.upperIncisalY + 0.0016,
   lowerIncisalY: MOUTH0.lowerIncisalY - 0.0058,
 };
+/**
+ * Faucial isthmus and the link into the oropharynx in the TRUE frame (not lifted): under the
+ * sloping soft palate, above the back of the tongue; the link overlaps the respiratory oropharynx.
+ */
+const FAUCES = {
+  isthmus: { c: DIGESTIVE.fauces, r: [0.0150, 0.0112, 0.0135] as V3 },
+  link: { c: [0, 1.5530, 0.0168] as V3, r: [0.0125, 0.0088, 0.0060] as V3 },
+};
+/** Soft palate + uvula keep-out: the respiratory module's own geometry. */
+const PALATE_PROXY = { softPalate: PHARYNX.softPalate, uvula: PHARYNX.uvula };
 
 type Kind = 'incisor' | 'canine' | 'premolar' | 'molar';
 interface ToothSpec {
@@ -268,19 +295,23 @@ const mirrorTooth = (t: PlacedTooth): PlacedTooth => ({
 
 function tongue(): { solid: SdfNode; body: SdfNode } {
   const T = { t: 'tongue', l: 'dig_tongue' };
-  // the tongue follows the set-back, slightly lowered lower arch (apex stays behind the incisors)
+  // the tongue follows the set-back, slightly lowered lower arch (apex stays behind the incisors);
+  // its oral part rises with the oral complex (ORAL_LIFT), the back less: it slopes down to the
+  // unchanged oropharynx, vallecula and hyoid
   const zb = (z: number) => z - archSetback(z);
-  const mv = (c: V3): V3 => [c[0], c[1] + lowerDrop(zb(c[2])), zb(c[2])];
+  const L = ORAL_LIFT;
+  const up = (c: V3, k = 1): V3 => [c[0], c[1] + k * L, c[2]];
+  const mv = (c: V3): V3 => up([c[0], c[1] + lowerDrop(zb(c[2])), zb(c[2])]);
   const raw = S.smooth(0.006,
     // apex resting behind the lower incisors (front ≈ 1 mm behind their lingual surfaces)
-    S.ellipsoid([0, 1.5385, 0.0640], [0.0120, 0.0040, 0.0060], T),
+    S.ellipsoid(up([0, 1.5385, 0.0640]), [0.0120, 0.0040, 0.0060], T),
     // oral (anterior two-thirds) part
-    S.ellipsoid([0, 1.5355, 0.0545], [0.0200, 0.0080, 0.0160], T),
+    S.ellipsoid(up([0, 1.5355, 0.0545]), [0.0200, 0.0080, 0.0160], T),
     S.ellipsoid(mv([0, 1.5355, 0.0460]), [0.0222, 0.0110, 0.0175], T),
-    // dorsum curving back towards the oropharynx (behind the arches: not moved)
-    S.ellipsoid([0, 1.5345, 0.0335], [0.0180, 0.0085, 0.0090], T),
+    // dorsum curving back towards the oropharynx (behind the arches: not set back)
+    S.ellipsoid(up([0, 1.5345, 0.0335], 0.8), [0.0180, 0.0085, 0.0090], T),
     // root (pharyngeal part) descending to the hyoid (keeps clear of the larynx corridor)
-    S.ellipsoid([0, 1.5240, 0.0420], [0.0165, 0.0110, 0.0110], T),
+    S.ellipsoid(up([0, 1.5240, 0.0420], 0.6), [0.0165, 0.0110, 0.0110], T),
   );
   const C = compile(raw, RES);
   // circumvallate papillae: a V-shaped row in front of the sulcus terminalis
@@ -288,12 +319,12 @@ function tongue(): { solid: SdfNode; body: SdfNode } {
   const vPts: [number, number][] = [[0, 0.0318], [0.0042, 0.0336], [0.0083, 0.0356], [0.0120, 0.0378]];
   for (const [x, z0] of vPts) for (const sx of x === 0 ? [1] : [1, -1]) {
     const z = zb(z0);
-    const y = topY(C, sx * x, z, 1.520, 1.560);
+    const y = topY(C, sx * x, z, 1.520, 1.580);
     papillae.push(S.sphere([sx * x, y + 0.0002, z], 0.0011, T));
   }
   // median sulcus on the dorsum
   const zs0 = zb(0.072), zs1 = zb(0.042);
-  const sulcus = S.capsule([0, topY(C, 0, zs0, 1.52, 1.56) + 0.0006, zs0], [0, topY(C, 0, zs1, 1.52, 1.56) + 0.0006, zs1], 0.0011, T);
+  const sulcus = S.capsule([0, topY(C, 0, zs0, 1.52, 1.58) + 0.0006, zs0], [0, topY(C, 0, zs1, 1.52, 1.58) + 0.0006, zs1], 0.0011, T);
   const body = S.subtract(S.smooth(0.0008, raw, ...papillae), sulcus, 0.0008);
   // keep clear of the respiratory pharynx lumen (oropharynx, vallecula, laryngopharynx)
   const P = PHARYNX_PROXY;
@@ -344,7 +375,7 @@ export function buildMouth(): MouthParts {
 
   // ── teeth (left quadrants authored, mirrored) ──
   const teethL = S.union(...upper.map((t) => toothNode(t, true)), ...lower.map((t) => toothNode(t, false)));
-  const teeth = S.bilateral(teethL);
+  const teeth = lifted(S.bilateral(teethL));
 
   // ── gingiva ──
   const G = { t: 'gum', l: 'dig_gum' };
@@ -359,12 +390,12 @@ export function buildMouth(): MouthParts {
     papilla(upper[0], mirrorTooth(upper[0])),
     papilla(lower[0], mirrorTooth(lower[0])),
   ), G.t, G.l);
-  const gums = S.union(S.tag(S.bilateral(S.smooth(0.0008, ...gumParts)), G.t, G.l), midPapillae);
+  const gums = lifted(S.union(S.tag(S.bilateral(S.smooth(0.0008, ...gumParts)), G.t, G.l), midPapillae));
   // alveolar ridges covered by mucosa (they enclose the skeleton's alveolar bone with ≥ 1 mm)
-  const ridges = S.union(
+  const ridges = lifted(S.union(
     horseshoe(UPPER_ARCH, UPPER_ALVEOLAR_RS.map((r) => r + 0.0010), G),
     horseshoe(LOWER_ARCH, LOWER_CREST_R + 0.0010, G),
-  );
+  ));
 
   const tg = tongue();
 
@@ -393,21 +424,25 @@ export function buildMouth(): MouthParts {
   }), OM('dig_oral_cavity'));
   const mirrorBand = (parts: SdfNode[]) => S.bilateral(S.union(...parts));
 
-  // oral fissure between the lips (5.4 mm open at the midline, ±17 mm wide: matches body/head.ts)
+  // oral fissure between the lips (5.4 mm open at the midline, ±17 mm wide: matches body/head.ts;
+  // layout frame: centre ORAL_LIFT below HEAD.mouthCenter)
   const slit = S.ellipsoid([0, 1.5522, 0.0880], [0.0165, 0.0027, 0.0190], OM('dig_mouth_opening'));
-  const cav = S.smooth(0.0025,
+  const proper = lifted(S.smooth(0.0025,
     slit,
     S.ellipsoid(MOUTH.vault.c, MOUTH.vault.r, OM('dig_oral_cavity')),
     S.ellipsoid(MOUTH.floor.c, MOUTH.floor.r, OM('dig_oral_cavity')),
-    S.ellipsoid(MOUTH.fauces.c, MOUTH.fauces.r, OM('dig_fauces')),
-    S.ellipsoid(MOUTH.faucesLink.c, MOUTH.faucesLink.r, OM('dig_fauces')),
     mirrorBand(occlusal),
     mirrorBand(upperVest),
     mirrorBand(lowerVest),
+  ));
+  const cav = S.smooth(0.0025,
+    proper,
+    S.ellipsoid(FAUCES.isthmus.c, FAUCES.isthmus.r, OM('dig_fauces')),
+    S.ellipsoid(FAUCES.link.c, FAUCES.link.r, OM('dig_fauces')),
   );
 
   // soft palate + uvula of the respiratory module: keep our cavity just under them
-  const P = PHARYNX_PROXY;
+  const P = PALATE_PROXY;
   const softPalate = S.tag(S.offset(S.union(
     S.ellipsoid(P.softPalate.c, P.softPalate.r, { m: frameZ(P.softPalate.dir, [0, 1, 0]) }),
     S.capsule(P.uvula.a, P.uvula.b, P.uvula.r),
@@ -419,7 +454,7 @@ export function buildMouth(): MouthParts {
     ridges,
     tg.body,
     softPalate,
-    ...palatalRugae(),
+    lifted(S.union(...palatalRugae())),
   );
   const lumen = S.subtract(cav, cuts, 0.0006);
 

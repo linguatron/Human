@@ -14,6 +14,17 @@
  * slightly off-axis (inside the collision radius) so relief gets a little shading.
  * Background and fog turn near-black warm red. Headlamp off → dim ambient.
  *
+ * Auto-exposure of the endoscope (`exposure`): a fixed lamp made walls closer than the reference
+ * distance wash out (with auto-scale the nearest wall is often ~1.25 observer sizes away) and left
+ * observers that are small against their cavity in the dark. The lamp is normalised so the NEAREST
+ * wall (state.wallDist, from the flight model's clearance query) always receives the reference
+ * irradiance: intensity × (w² + r0²) / (d_ref² + r0²), w = max(wallDist, exposureMinWall × scale),
+ * clamped to [exposureMin, exposureMax]. Farther walls (the far end of a tube) still fall off with
+ * 1/d². It adapts in log space (darkening faster than brightening) and snaps on teleports / big
+ * jumps / while the lamp is off, so there is no visible pumping. A second, image-based stage
+ * (ExposureMeter: non-blocking readback of a few rows of the frame) corrects for how bright the
+ * walls are — pale skin of the ear canal vs dark-red myocardium — within ×0.3…×3 (METER).
+ *
  * The light set is constant (lights are faded via intensity, never added/removed or hidden), so
  * toggling never triggers shader recompilation.
  */
@@ -23,6 +34,7 @@ import { getActiveRenderer } from './renderer';
 import { StudioBackground } from './background';
 import { createStudioEnvironment, STUDIO_DIRS } from './environment';
 import { LIGHT_SOFT } from './shaderUtil';
+import { ExposureMeter } from './exposureMeter';
 
 /** Tunables (exported for tests). */
 export const LIGHT = {
@@ -30,7 +42,7 @@ export const LIGHT = {
   key: 2.6,
   rim: 1.9,
   env: 0.6,
-  /** Lamp irradiance (lux-like) at distance LAMP_REF × scale. */
+  /** Lamp irradiance (lux-like) at distance LAMP_REF × scale (before auto-exposure). */
   lampIrradiance: 11.0,
   lampRef: 3,
   lampFill: 0.3,
@@ -48,7 +60,22 @@ export const LIGHT = {
   fogK: 40,
   ambientLampOn: 0.12,
   ambientLampOff: 0.4,
+  /** Auto-exposure: irradiance of the nearest wall relative to lampIrradiance (calibration). */
+  exposureTarget: 0.8,
+  /** Walls closer than this (× scale) count as this close (inside tissue: wallDist = 0). */
+  exposureMinWall: 0.75,
+  /** Clamp of the exposure factor. */
+  exposureMin: 0.05,
+  exposureMax: 12,
+  /** Adaptation time constants (s): brightening / darkening. */
+  exposureUp: 0.35,
+  exposureDown: 0.12,
+  /** A camera jump of more than this (× scale) in one frame snaps the exposure (teleport). */
+  exposureSnapJump: 6,
 };
+
+/** state.wallDist at or above this (m) is the "nothing measured / nothing near" value. */
+const WALL_UNKNOWN = 9.99;
 
 const OUT_TOP = new THREE.Color(0x2b3342);
 const OUT_HORIZON = new THREE.Color(0x1c2129);
@@ -75,6 +102,15 @@ export class Lighting {
   inside = 0;
   lampOn = 1;
   yaw = 0;
+  /** Current auto-exposure factor of the headlamp (1 = reference lamp). */
+  exposure = 1;
+  /** Exposure the lamp is adapting to (diagnostics). */
+  exposureTarget = 1;
+  /** Image-based metering (null without a WebGL2 renderer, e.g. in tests). */
+  readonly meter: ExposureMeter | null = null;
+  private readonly prevAfterRender: THREE.Object3D['onAfterRender'] | null = null;
+  private readonly lastCam = new THREE.Vector3(NaN, NaN, NaN);
+  private lastScale = NaN;
   private initialised = false;
   private readonly tmpV = new THREE.Vector3();
   private readonly tmpC = new THREE.Color();
@@ -116,6 +152,18 @@ export class Lighting {
     if (r) {
       this.renderer = r;
       this.buildEnvironment();
+      const gl = r.getContext();
+      if (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext) {
+        const meter = new ExposureMeter(gl);
+        this.meter = meter;
+        // capture right after the scene was drawn (into the canvas: no render target bound)
+        const prev = scene.onAfterRender;
+        this.prevAfterRender = prev;
+        scene.onAfterRender = function (this: THREE.Scene, renderer, sc, cam, ...rest) {
+          prev.call(this, renderer, sc, cam, ...rest);
+          if (renderer.getRenderTarget() === null) meter.capture();
+        } as THREE.Object3D['onAfterRender'];
+      }
       // A restored WebGL context gets fresh, EMPTY render targets: the pre-filtered studio
       // environment would light everything black. three.js re-initialises itself in its own
       // (earlier registered) listener; rebuild the environment after it.
@@ -198,14 +246,17 @@ export class Lighting {
     // (d_ref² + r0²) keeps the irradiance at the reference distance unchanged by the softening
     const r0 = LIGHT.lampSoft * s;
     LIGHT_SOFT.value = r0 * r0;
-    this.lamp.intensity = LIGHT.lampIrradiance * (ref * ref + r0 * r0) * lamp;
+    const snapped = this.updateExposure(camera, state, s, lamp, dt);
+    const metered = this.meter ? this.meter.update(dt, lamp > 0.9, snapped) : 1;
+    const lampI = LIGHT.lampIrradiance * (ref * ref + r0 * r0) * this.exposure * metered;
+    this.lamp.intensity = lampI * lamp;
     this.lamp.distance = s * LIGHT.rangeK;
     this.lamp.decay = 2;
     const lo = LIGHT.lampOffset, fo = LIGHT.fillOffset;
     this.lamp.position.set(lo[0] * s, lo[1] * s, lo[2] * s);
     // beam parallel to the view axis
     this.lamp.target.position.set(lo[0] * s, lo[1] * s, lo[2] * s - 1);
-    this.lampFill.intensity = LIGHT.lampIrradiance * LIGHT.lampFill * (ref * ref + r0 * r0) * lamp;
+    this.lampFill.intensity = lampI * LIGHT.lampFill * lamp;
     this.lampFill.distance = s * LIGHT.rangeK * 0.5;
     this.lampFill.decay = 2;
     this.lampFill.position.set(fo[0] * s, fo[1] * s, fo[2] * s);
@@ -220,7 +271,42 @@ export class Lighting {
     this.background.update(camera, top, hor, bot, 0.35 * out);
   }
 
+  /**
+   * Exposure the nearest wall at distance w (m) asks for (observer size s). w ≥ 10 m means "not
+   * measured" (collision and auto-scale off: no clearance query) → the reference lamp.
+   */
+  static exposureFor(w: number, s: number): number {
+    const ref = LIGHT.lampRef * s, r0 = LIGHT.lampSoft * s;
+    if (!(w < WALL_UNKNOWN)) return THREE.MathUtils.clamp(LIGHT.exposureTarget, LIGHT.exposureMin, LIGHT.exposureMax);
+    const d = Math.max(w, LIGHT.exposureMinWall * s);
+    const x = LIGHT.exposureTarget * (d * d + r0 * r0) / (ref * ref + r0 * r0);
+    return THREE.MathUtils.clamp(x, LIGHT.exposureMin, LIGHT.exposureMax);
+  }
+
+  /** Distance-based stage of the auto-exposure. Returns true when it snapped (teleport, big jump). */
+  private updateExposure(camera: THREE.Camera, state: AppState, s: number, lamp: number, dt: number): boolean {
+    const target = Lighting.exposureFor(state.wallDist, s);
+    this.exposureTarget = target;
+    camera.getWorldPosition(this.tmpV);
+    const jump = this.tmpV.distanceTo(this.lastCam);
+    const scaleJump = Math.abs(Math.log(s / this.lastScale));
+    this.lastCam.copy(this.tmpV);
+    this.lastScale = s;
+    // snap: first frame, teleport / big jump, big scale step, or while the lamp is (nearly) off
+    const jumped = !(jump <= LIGHT.exposureSnapJump * s) || !(scaleJump < 0.7);
+    if (jumped || lamp < 0.02) {
+      this.exposure = target;
+      return jumped;
+    }
+    const tau = target < this.exposure ? LIGHT.exposureDown : LIGHT.exposureUp;
+    const k = 1 - Math.exp(-dt / tau);
+    this.exposure = Math.exp(Math.log(this.exposure) + (Math.log(target) - Math.log(this.exposure)) * k);
+    return false;
+  }
+
   dispose(): void {
+    if (this.prevAfterRender) this.scene.onAfterRender = this.prevAfterRender;
+    this.meter?.dispose();
     this.renderer?.domElement.removeEventListener?.('webglcontextrestored', this.onContextRestored);
     this.renderer = null;
     this.lamp.parent?.remove(this.lamp, this.lamp.target, this.lampFill);

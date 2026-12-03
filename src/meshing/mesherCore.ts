@@ -59,7 +59,10 @@ export function createMesherCore(post: Post, schedule: Schedule): (msg: ToWorker
   return (msg: ToWorker): void => {
     switch (msg.type) {
       case 'init':
-        mesher = new ChunkMesher(msg.tissueChannels, msg.tissuePatterns, msg.minThickness ?? 0, msg.hull ?? null, msg.inflateCells ?? 0, msg.occFields ?? []);
+        mesher = new ChunkMesher(
+          msg.tissueChannels, msg.tissuePatterns, msg.minThickness ?? 0, msg.hull ?? null, msg.inflateCells ?? 0, msg.occFields ?? [],
+          msg.exposure ?? false,
+        );
         layers = msg.layers;
         return;
       case 'mesh':

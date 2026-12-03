@@ -11,6 +11,9 @@ import { PATTERN_MAX_FEATURE, TISSUE_FRAG_PARS } from '../src/render/tissueShade
 import type { Anatomy } from '../src/anatomy/registry';
 import { AppState, QUALITY } from '../src/app/state';
 import { createMicroMaterial } from '../src/micro/microMaterials';
+import { CAVITY, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS, cavityFactor, eyeStrength, hullStrength, updateCavity } from '../src/render/cavity';
+import { ExposureMeter, METER, meterStats, meterTarget } from '../src/render/exposureMeter';
+import { HEAD } from '../src/anatomy/landmarks';
 
 const fakeAnatomy = { tissues: TISSUES } as unknown as Anatomy;
 
@@ -102,7 +105,16 @@ describe('tissue shader patch', () => {
     const use = (s: string) => f.indexOf(s);
     expect(declared(/vec3 geometryViewDir =/)).toBeLessThan(use('dot( nonPerturbedNormal, geometryViewDir )'));
     expect(declared(/vec3 nonPerturbedNormal = normal;/)).toBeLessThan(use('tsGv'));
-    expect(declared(/vec3 totalSpecular =/)).toBeLessThan(use('dot( totalSpecular, vec3( 0.3333 ) )'));
+    expect(declared(/vec3 totalSpecular =/)).toBeLessThan(use('dot( totalSpecular * vTsOcc, vec3( 0.3333 ) )'));
+    expect(declared(/vec3 outgoingLight =/)).toBeLessThan(use('outgoingLight *= vTsOcc;'));
+    // direct-light cavity occlusion: after the light loop, before the totals are formed
+    const dir = use('reflectedLight.directDiffuse *= tsDirOcc;');
+    expect(dir).toBeGreaterThan(declared(/RE_Direct\( directLight/));
+    expect(dir).toBeLessThan(declared(/vec3 totalDiffuse =/));
+    expect(use('outgoingLight *= vTsOcc;')).toBeLessThan(f.indexOf('gl_FragColor = vec4( outgoingLight, diffuseColor.a );'));
+    // shading-normal fix: derivatives of the view position, after three's normal is set up
+    expect(declared(/vec3 nonPerturbedNormal = normal;/)).toBeLessThan(use('tsFn = cross('));
+    expect(use('nonPerturbedNormal = normal;\n}')).toBeLessThan(use('tsGv'));
     expect(declared(/float geometryRoughness =/)).toBeLessThan(use('+ geometryRoughness, 1.0 )'));
     expect(declared(/vec3 clearcoatNormal = nonPerturbedNormal;/)).toBeLessThan(use('clearcoatNormal = normalize( mix'));
   });
@@ -425,13 +437,16 @@ describe('depth / light softening / pattern sizes', () => {
     const state = new AppState();
     const L = new Lighting(scene);
     state.insideness = 1;
+    // no wall measured (wallDist 10 m): the reference lamp (× the calibration of the auto-exposure)
+    state.wallDist = 10;
     for (const s of [3e-3, 1e-4, 6e-6]) {
       state.effectiveScale = s;
       for (let i = 0; i < 200; i++) L.update(camera, state, 1 / 30);
       const r0 = LIGHT.lampSoft * s;
       expect(LIGHT_SOFT.value).toBeCloseTo(r0 * r0, 20);
       const d = LIGHT.lampRef * s;
-      expect(L.lamp.intensity / (d * d + LIGHT_SOFT.value)).toBeCloseTo(LIGHT.lampIrradiance, 6);
+      expect(L.exposure).toBeCloseTo(LIGHT.exposureTarget, 9);
+      expect(L.lamp.intensity / (d * d + LIGHT_SOFT.value)).toBeCloseTo(LIGHT.lampIrradiance * LIGHT.exposureTarget, 6);
       // a cell touching the lamp is lit ~ (d_ref² + r0²) / r0² ≈ 12x the reference, not infinitely
       expect(L.lamp.intensity / LIGHT_SOFT.value).toBeLessThan(LIGHT.lampIrradiance * 15);
       expect(L.lamp.position.length()).toBeLessThan(0.3 * s);
@@ -441,5 +456,330 @@ describe('depth / light softening / pattern sizes', () => {
       expect(dir.z).toBeCloseTo(-1, 9);
     }
     L.dispose();
+  });
+});
+
+describe('cavity occlusion seen from outside', () => {
+  const C0 = { ...CAVITY, insideFade: [...CAVITY.insideFade] as [number, number] };
+  const restore = () => Object.assign(CAVITY, C0, { insideFade: [...C0.insideFade] });
+  const far = new THREE.Vector3(0, 1.6, 2); // camera well in front of the face
+
+  function stateWith(p: Partial<{ insideness: number; body: boolean; xray: boolean }> = {}) {
+    const st = new AppState();
+    st.insideness = p.insideness ?? 0;
+    st.layers = { ...st.layers, body: p.body ?? true };
+    st.xray = p.xray ?? false;
+    return st;
+  }
+
+  it('is injected into the tissue and micro shaders with shared uniforms', () => {
+    const sh = physicalShader();
+    patchTissueShader(sh, {});
+    expect(sh.vertexShader).toContain('attribute float aDepth;');
+    expect(sh.vertexShader).toContain('varying float vTsOcc;');
+    expect(sh.fragmentShader).toContain('varying float vTsOcc;');
+    // computed after the vertex is projected (needs `transformed`), applied before the output
+    const v = resolveIncludes(sh.vertexShader);
+    expect(v.indexOf('vec3 transformed =')).toBeLessThan(v.indexOf('vTsOcc = 1.0;'));
+    expect(v.indexOf('vec4 tsWp = vec4( transformed, 1.0 );')).toBeGreaterThan(-1);
+    const f = resolveIncludes(sh.fragmentShader);
+    expect(f.indexOf('outgoingLight *= vTsOcc;')).toBeLessThan(f.indexOf('gl_FragColor = vec4( outgoingLight'));
+    for (const k of Object.keys(CAVITY_UNIFORMS) as (keyof typeof CAVITY_UNIFORMS)[]) {
+      expect(sh.uniforms[k]).toBe(CAVITY_UNIFORMS[k]);
+    }
+    for (const open of [false, true]) {
+      const m = createMicroMaterial(open);
+      const lib = THREE.ShaderLib.standard;
+      const ms = { vertexShader: lib.vertexShader, fragmentShader: lib.fragmentShader, uniforms: THREE.UniformsUtils.clone(lib.uniforms) as Record<string, { value: unknown }> };
+      m.onBeforeCompile(ms as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+      expect(ms.vertexShader).toContain('attribute float aDepth;');
+      expect(ms.uniforms.uTsCavity).toBe(CAVITY_UNIFORMS.uTsCavity);
+      const mv = resolveIncludes(ms.vertexShader);
+      // instanced: the world position includes the instance matrix
+      expect(mv).toContain('tsWp = instanceMatrix * tsWp;');
+      const mf = resolveIncludes(ms.fragmentShader);
+      expect(mf.indexOf('outgoingLight *= vTsOcc;')).toBeGreaterThan(mf.indexOf('vec3 outgoingLight ='));
+      expect(mf.indexOf('outgoingLight *= vTsOcc;')).toBeLessThan(mf.indexOf('gl_FragColor = vec4( outgoingLight'));
+      expect(balanced(mv)).toBe(true);
+      expect(balanced(mf)).toBe(true);
+    }
+    for (const code of [CAVITY_VERT_PARS, CAVITY_VERT_MAIN]) {
+      expect(/^[\x00-\x7f]*$/.test(code)).toBe(true);
+      expect(balanced(code)).toBe(true);
+    }
+  });
+
+  it('darkens with depth below the skin: skin and everything outside the hull untouched, near-black deep inside', () => {
+    restore();
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.copy(far);
+    updateCavity(cam, stateWith(), 0);
+    const p: [number, number, number] = [0, 1.0, 0]; // far from the eyes
+    expect(cavityFactor(0, p)).toBe(1); // skin surface
+    expect(cavityFactor(0.01, p)).toBe(1); // outside the hull (e.g. cornea / eyeball front)
+    expect(cavityFactor(-CAVITY.start, p)).toBeCloseTo(1, 9);
+    let prev = 1;
+    for (let d = 0.0005; d <= 0.05; d += 0.0005) {
+      const f = cavityFactor(-d, p);
+      expect(f).toBeLessThanOrEqual(prev + 1e-12); // monotonic, smooth
+      expect(prev - f).toBeLessThan(0.12);
+      prev = f;
+    }
+    // the canal / nostril / mouth walls: noticeably shadowed within a few mm, near-black by ~2 cm
+    expect(cavityFactor(-0.003, p)).toBeGreaterThan(0.6);
+    expect(cavityFactor(-0.006, p)).toBeLessThan(0.45);
+    expect(cavityFactor(-0.012, p)).toBeLessThan(0.1);
+    expect(cavityFactor(-0.024, p)).toBeCloseTo(CAVITY.residual, 6);
+    expect(cavityFactor(-0.05, p)).toBeCloseTo(CAVITY.residual, 6);
+  });
+
+  it('only from outside with the skin visible and opaque', () => {
+    restore();
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.copy(far);
+    const p: [number, number, number] = [0, 1.0, 0];
+    const deep = (st: AppState, xray: number) => { updateCavity(cam, st, xray); return cavityFactor(-0.02, p); };
+    expect(deep(stateWith(), 0)).toBeLessThan(0.05);
+    expect(hullStrength(stateWith(), 0)).toBe(1);
+    // skin hidden or X-ray: inner organs are seen directly
+    expect(deep(stateWith({ body: false }), 0)).toBe(1);
+    expect(deep(stateWith({ xray: true }), 1)).toBe(1);
+    expect(deep(stateWith(), 0.5)).toBeGreaterThan(0.5); // X-ray fading in
+    // fades out as the camera enters the body
+    expect(deep(stateWith({ insideness: CAVITY.insideFade[1] }), 0)).toBe(1);
+    expect(deep(stateWith({ insideness: 1 }), 0)).toBe(1);
+    const mid = deep(stateWith({ insideness: (CAVITY.insideFade[0] + CAVITY.insideFade[1]) / 2 }), 0);
+    expect(mid).toBeGreaterThan(0.2);
+    expect(mid).toBeLessThan(0.8);
+  });
+
+  it('eye: the fundus seen through the pupil goes dark, iris / sclera / cornea keep their light', () => {
+    restore();
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.set(HEAD.eyeL[0], HEAD.eyeL[1], HEAD.eyeL[2] + 0.1);
+    const st = stateWith();
+    st.effectiveScale = 0.006;
+    updateCavity(cam, st, 0);
+    const c = HEAD.eyeL, R = HEAD.eyeRadius;
+    const at = (dx: number, dy: number, dz: number): [number, number, number] => [c[0] + dx, c[1] + dy, c[2] + dz];
+    // the eyeball's front lies outside the hull (aDepth > 0): only the eye term acts
+    expect(cavityFactor(0.003, at(0, 0, R - 0.0003))).toBeCloseTo(1, 3); // iris / cornea front
+    expect(cavityFactor(0.003, at(0, 0, R - 0.003))).toBeGreaterThan(0.85); // lens front
+    expect(cavityFactor(0.003, at(0, 0, -R + 0.0012))).toBeLessThan(0.05); // retina at the back
+    expect(cavityFactor(0.003, at(0, 0, 0))).toBeLessThan(0.3); // vitreous centre
+    // the outside of the sclera (seen from the side / behind with the skin hidden) stays lit
+    expect(cavityFactor(0.003, at(R + 0.0003, 0, -0.004))).toBe(1);
+    expect(cavityFactor(0.003, at(0, 0, -R - 0.0003))).toBe(1);
+    // the other eye works the same
+    const d = HEAD.eyeR;
+    expect(cavityFactor(0.003, [d[0], d[1], d[2] - R + 0.0012])).toBeLessThan(0.05);
+    // camera inside the eyeball: no eye term (the endoscope lights it)
+    cam.position.set(c[0], c[1], c[2]);
+    updateCavity(cam, st, 0);
+    expect(eyeStrength(0, cam.position, st.effectiveScale)).toBe(0);
+    expect(cavityFactor(0.003, at(0, 0, -R + 0.0012))).toBe(1);
+    // ...and no hull term either (the globe is a closed chamber, partly outside the hull)
+    expect(CAVITY_UNIFORMS.uTsCavityS.value.y).toBe(0);
+    expect(cavityFactor(-0.02, at(0, 0, -R + 0.0012))).toBe(1);
+  });
+
+  it('constants are live-tunable (copied into the uniforms every frame)', () => {
+    restore();
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.copy(far);
+    CAVITY.residual = 1;
+    updateCavity(cam, stateWith(), 0);
+    expect(cavityFactor(-0.03, [0, 1, 0])).toBe(1);
+    restore();
+    updateCavity(cam, stateWith(), 0);
+    expect(CAVITY_UNIFORMS.uTsCavity.value.x).toBe(CAVITY.start);
+    expect(CAVITY_UNIFORMS.uTsCavity.value.y).toBe(CAVITY.aperture);
+    expect(CAVITY_UNIFORMS.uTsCavityS.value.x).toBe(CAVITY.residual);
+  });
+
+  it('TissueMaterials.update drives the gating from state and the X-ray fade', () => {
+    restore();
+    const tm = new TissueMaterials(fakeAnatomy);
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.copy(far);
+    const st = stateWith();
+    tm.update(cam, st, 0);
+    expect(CAVITY_UNIFORMS.uTsCavityS.value.y).toBe(1);
+    tm.setXray(true);
+    let t = 0;
+    for (let i = 0; i < 30; i++) tm.update(cam, st, (t += 1 / 60));
+    expect(CAVITY_UNIFORMS.uTsCavityS.value.y).toBe(0);
+    tm.setXray(false);
+    for (let i = 0; i < 30; i++) tm.update(cam, st, (t += 1 / 60));
+    expect(CAVITY_UNIFORMS.uTsCavityS.value.y).toBe(1);
+    st.layers = { ...st.layers, body: false };
+    tm.update(cam, st, (t += 1 / 60));
+    expect(CAVITY_UNIFORMS.uTsCavityS.value.y).toBe(0);
+  });
+});
+
+describe('glass membranes', () => {
+  it('a depth-only twin shares the glass program; the glass layer runs the prepass once per frame', () => {
+    const tm = new TissueMaterials(fakeAnatomy);
+    const g = tm.layers.glass as THREE.MeshPhysicalMaterial, d = tm.glassDepth;
+    expect(d.colorWrite).toBe(false);
+    expect(d.depthWrite).toBe(true);
+    expect(d.transparent).toBe(false);
+    expect(g.depthWrite).toBe(false);
+    // same program: same key, defines, side, single pass
+    expect(d.customProgramCacheKey()).toBe(g.customProgramCacheKey());
+    expect(d.defines).toEqual(g.defines);
+    expect(d.side).toBe(g.side);
+    expect(g.forceSinglePass && d.forceSinglePass).toBe(true);
+    expect(typeof g.onBeforeRender).toBe('function');
+
+    // prepass over the transparent list: only glass items, once per frame, matrices set first
+    const scene = new THREE.Scene();
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.set(0, 0, 1);
+    cam.updateMatrixWorld();
+    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    const geo = new THREE.BufferGeometry();
+    const a = new THREE.Mesh(geo, g), b = new THREE.Mesh(geo, g), o = new THREE.Mesh(geo, tm.layers.organs);
+    for (const m of [a, b, o]) m.updateMatrixWorld();
+    const drawn: [THREE.Object3D, THREE.Material][] = [];
+    let frame = 7;
+    const renderer = {
+      info: { render: { get frame() { return frame; } } },
+      renderLists: { get: () => ({ transparent: [a, o, b].map((m) => ({ object: m, geometry: geo, material: m.material, group: null })) }) },
+      renderBufferDirect: (_c: unknown, _s: unknown, _g: unknown, mat: THREE.Material, obj: THREE.Object3D) => {
+        drawn.push([obj, mat]);
+        expect((obj as THREE.Mesh).modelViewMatrix.elements[14]).toBeCloseTo(-1, 9);
+      },
+    } as unknown as THREE.WebGLRenderer;
+    const call = () => (g.onBeforeRender as unknown as (r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) => void)(renderer, scene, cam);
+    call();
+    call(); // second glass chunk of the same frame: no second prepass
+    expect(drawn.map(([obj]) => obj)).toEqual([a, b]);
+    expect(drawn.every(([, mat]) => mat === d)).toBe(true);
+    expect(tm.prepassCount).toBe(2);
+    frame++;
+    call();
+    expect(drawn.length).toBe(4);
+  });
+
+  it('glass shading: viewer-facing normals, faint relief, bounded opacity', () => {
+    const sh = physicalShader();
+    patchTissueShader(sh, {});
+    expect(TS.TISSUE_VERT_MAIN).toContain('if ( dot( vNormal, mvPosition.xyz ) > 0.0 ) vNormal = - vNormal;');
+    expect(TS.TISSUE_FRAG_NORMAL_FIX).toContain('if ( dot( normal, vViewPosition ) < 0.0 ) normal = - normal;');
+    expect(TS.TISSUE_FRAG_NORMAL).toContain('tsAmp *= 0.08;');
+    expect(TS.TISSUE_FRAG_ALPHA).toMatch(/clamp\( tsBase \+ 0\.5 \* tsGf \+ tsSpec, 0\.0, 0\.92 \)/);
+    // the vertex-normal flip happens after three computed vNormal
+    const v = resolveIncludes(sh.vertexShader);
+    expect(v.indexOf('vNormal = normalize( transformedNormal );')).toBeLessThan(v.indexOf('vNormal = - vNormal;'));
+  });
+});
+
+describe('endoscope auto-exposure', () => {
+  const L0 = { ...LIGHT };
+  function rig(s = 1e-3) {
+    Object.assign(LIGHT, L0);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(70, 1.5, 0.001, 50);
+    scene.add(camera);
+    const state = new AppState();
+    state.insideness = 1;
+    state.headlamp = true;
+    state.effectiveScale = s;
+    const L = new Lighting(scene);
+    return { camera, state, L, s };
+  }
+  /** Irradiance (lux-like) the lamp gives a wall at distance d. */
+  const irr = (L: Lighting, d: number) => L.lamp.intensity / (d * d + LIGHT_SOFT.value);
+
+  it('the nearest wall receives a constant irradiance; farther walls still fall off', () => {
+    const { camera, state, L, s } = rig();
+    const target = LIGHT.lampIrradiance * LIGHT.exposureTarget;
+    for (const k of [1, 1.25, 2, 3, 6, 12]) {
+      state.wallDist = k * s;
+      for (let i = 0; i < 120; i++) L.update(camera, state, 1 / 30);
+      expect(irr(L, k * s) / target).toBeCloseTo(1, 3);
+      // the far end of a tube (3× farther) stays clearly darker
+      expect(irr(L, 3 * k * s)).toBeLessThan(target * 0.2);
+    }
+    // closer than exposureMinWall (inside tissue: wallDist 0) counts as that close
+    state.wallDist = 0;
+    for (let i = 0; i < 120; i++) L.update(camera, state, 1 / 30);
+    expect(irr(L, LIGHT.exposureMinWall * s) / target).toBeCloseTo(1, 3);
+    L.dispose();
+  });
+
+  it('exposureFor is monotonic in the wall distance and clamped', () => {
+    const s = 1e-4;
+    let prev = 0;
+    for (let k = 0; k < 40; k += 0.25) {
+      const e = Lighting.exposureFor(k * s, s);
+      expect(e).toBeGreaterThanOrEqual(prev);
+      expect(e).toBeGreaterThanOrEqual(LIGHT.exposureMin);
+      expect(e).toBeLessThanOrEqual(LIGHT.exposureMax);
+      prev = e;
+    }
+    expect(Lighting.exposureFor(1e3 * s, s)).toBe(LIGHT.exposureMax);
+    // "nothing measured" → the calibrated reference lamp
+    expect(Lighting.exposureFor(10, s)).toBeCloseTo(LIGHT.exposureTarget, 12);
+  });
+
+  it('adapts smoothly (darkening faster than brightening) and snaps on teleports', () => {
+    const { camera, state, L, s } = rig();
+    state.wallDist = 3 * s;
+    for (let i = 0; i < 120; i++) L.update(camera, state, 1 / 30);
+    const e0 = L.exposure;
+    // walls come 2× closer: darken within ~0.3 s, no jump in one frame
+    state.wallDist = 1.5 * s;
+    const eT = Lighting.exposureFor(1.5 * s, s);
+    L.update(camera, state, 1 / 60);
+    expect(L.exposure).toBeLessThan(e0);
+    expect(L.exposure).toBeGreaterThan(eT * 1.5);
+    for (let i = 0; i < 18; i++) L.update(camera, state, 1 / 60); // 0.3 s
+    expect(Math.log(L.exposure / eT)).toBeLessThan(0.1 * Math.log(e0 / eT));
+    // and back: brightening is slower
+    state.wallDist = 3 * s;
+    for (let i = 0; i < 18; i++) L.update(camera, state, 1 / 60);
+    const up = Math.log(L.exposure / eT) / Math.log(e0 / eT);
+    expect(up).toBeGreaterThan(0.4);
+    expect(up).toBeLessThan(0.97);
+    // teleport (jump of many observer sizes): the new exposure at once
+    state.wallDist = 10 * s;
+    camera.position.x += 100 * s;
+    L.update(camera, state, 1 / 60);
+    expect(L.exposure).toBeCloseTo(Lighting.exposureFor(10 * s, s), 12);
+    // large scale step (auto-scale / scale keys): snaps as well
+    state.effectiveScale = s / 10;
+    state.wallDist = 2 * s / 10;
+    L.update(camera, state, 1 / 60);
+    expect(L.exposure).toBeCloseTo(Lighting.exposureFor(2 * s / 10, s / 10), 12);
+    L.dispose();
+  });
+
+  it('meter statistics and correction', () => {
+    const px = (vals: number[][]) => new Uint8Array(vals.flatMap((v) => [v[0], v[1], v[2], 255]));
+    const dark = meterStats(px(Array.from({ length: 100 }, () => [20, 10, 10])));
+    expect(dark.mean).toBeCloseTo(0.2126 * 20 + 0.7152 * 10 + 0.0722 * 10, 6);
+    expect(dark.high).toBe(20);
+    expect(dark.clipped).toBe(0);
+    const hot = meterStats(px(Array.from({ length: 100 }, (_, i) => (i < 10 ? [255, 200, 200] : [120, 60, 60]))));
+    expect(hot.clipped).toBeCloseTo(0.1, 9);
+    expect(hot.high).toBe(255);
+    // dark frame → brighten (bounded per step and overall); clipped highlights → darken
+    expect(meterTarget(dark, 1)).toBeGreaterThan(1);
+    expect(meterTarget(dark, 1)).toBeLessThanOrEqual(2);
+    expect(meterTarget(dark, METER.max)).toBe(METER.max);
+    expect(meterTarget(hot, 1)).toBeLessThan(1);
+    expect(meterTarget(hot, METER.min)).toBe(METER.min);
+    // on target → unchanged
+    const ok = meterStats(px(Array.from({ length: 100 }, () => [METER.target, METER.target, METER.target])));
+    expect(meterTarget(ok, 1.3)).toBeCloseTo(1.3, 2);
+    // without WebGL2 the meter is neutral
+    const m = new ExposureMeter(null);
+    expect(m.update(1 / 30, true, false)).toBe(1);
+    m.capture();
+    expect(m.update(1 / 30, true, true)).toBe(1);
+    m.dispose();
   });
 });

@@ -12,7 +12,8 @@
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { norm } from '../../../sdf/math';
-import { AIRWAY, CLEARANCE, DIGESTIVE, LUNGS, TORSO, VERTEBRAE, VESSELS, mx } from '../../landmarks';
+import { AIRWAY, CLEARANCE, LUNGS, TORSO, VERTEBRAE, VESSELS, mx } from '../../landmarks';
+import { ESOPHAGUS } from '../digestive/layout';
 import { dot } from './util';
 import { PULM_MEDIASTINAL, NECK_BASE, AURICLES, MEDIASTINAL_THIN, vesselCaps, heartReplica } from './neighbors';
 import { IVC_IN, SVC_IN } from '../cardio/heart';
@@ -46,27 +47,63 @@ function lowerChest(inset: number): SdfNode {
 // ───────────────────────── diaphragm ─────────────────────────
 
 /**
+ * Dome geometry (tops of the abdominal-side solid; the muscle sheet is ±1.5 mm around its surface).
+ * Each dome is high in front (the anterior costodiaphragmatic recess is shallow) and falls steeply
+ * backwards into the deep posterior recess; the periphery (`base`: the posterior and lateral
+ * recesses down to the 12th rib) is a lower, wider pair of domes blended into them.
+ */
+const DOMES = {
+  right: { x: -0.0600, z: 0.0180, r: [0.0720, 0.1250, 0.1120] as V3 },
+  left: { x: 0.0680, z: 0.0050, r: [0.0700, 0.1200, 0.1080] as V3 },
+  /** Central tendon: broad and flat, under the ventricles (its top is moulded to the heart). */
+  tendon: { x: 0.0200, z: 0.0450, r: [0.0850, 0.0600, 0.0750] as V3 },
+  /**
+   * Posterior part of the tendon under the posterior interventricular groove (left of the caval
+   * foramen): that part of the cardio heart's diaphragmatic surface lies 2–3 cm higher than the
+   * apex region, so the tendon rises to it (and the cradle carves it to the heart) instead of
+   * leaving a cleft that the lower lobes would fill.
+   */
+  rise: { x: 0.0150, z: 0.0340, y: 1.2290, r: [0.0360, 0.0400, 0.0240] as V3 },
+  base: [
+    { c: [-0.058, 1.178 - 0.178, 0.004] as V3, r: [0.088, 0.178, 0.118] as V3 },
+    { c: [0.062, 1.164 - 0.172, -0.002] as V3, r: [0.086, 0.172, 0.114] as V3 },
+    { c: [0.0, 1.156 - 0.110, 0.020] as V3, r: [0.060, 0.110, 0.088] as V3 },
+  ],
+  /** Heart + epicardial vessels and fat + pericardium + half the sheet: the tendon's surface stays this far below the heart replica. */
+  cradle: 0.0072,
+};
+
+/**
  * Abdominal side of the diaphragm (solid BELOW the upper surface of the muscle sheet).
- * Right dome top ≈ LUNGS.domeRightY, left ≈ domeLeftY, central tendon ≈ centralTendonY,
- * sloping down to the costodiaphragmatic recesses at the back and sides.
+ * Right dome top ≈ LUNGS.domeRightY (≈ 6th rib in front, just below the nipple line), left
+ * ≈ domeLeftY (1–2 cm lower), central tendon ≈ centralTendonY (≈ xiphisternal level): the heart's
+ * diaphragmatic surface rests on it — the tendon is moulded to a replica of the cardio module's heart
+ * (cradle: epicardial fat and vessels, pericardium between them). The IVC pierces the tendon at
+ * ≈ 1.215 (right of the midline, ≈ 1.5 cm below its entry into the right atrium), the oesophagus
+ * passes the muscular hiatus at ≈ 1.185 and the aorta goes behind the median arcuate ligament at
+ * ≈ 1.155 (see crura()).
+ * Also used by the digestive module to trim the liver, stomach neighbours and spleen.
  */
 export function domeBody(): SdfNode {
+  const D = DOMES;
   const yR = LUNGS.domeRightY, yL = LUNGS.domeLeftY, yC = LUNGS.centralTendonY;
-  return S.smooth(0.022,
-    S.ellipsoid([-0.058, yR - 0.178, 0.004], [0.088, 0.178, 0.118]),
-    S.ellipsoid([0.062, yL - 0.172, -0.002], [0.086, 0.172, 0.114]),
-    // central tendon (the heart rests on it), rising towards the xiphoid in front
-    S.ellipsoid([0.0, yC - 0.110, 0.020], [0.060, 0.110, 0.088]),
-  );
+  const top = (d: { x: number; z: number; r: V3 }, y: number) => S.ellipsoid([d.x, y - d.r[1], d.z], d.r);
+  const domes = S.smooth(0.020, top(D.right, yR), top(D.left, yL), top(D.tendon, yC), top(D.rise, D.rise.y));
+  const base = S.smooth(0.022, ...D.base.map((b) => S.ellipsoid(b.c, b.r)));
+  return S.subtract(S.smooth(0.015, domes, base), S.offset(heartReplica(), D.cradle), 0.006);
 }
 
-/** Corridors piercing the diaphragm (oesophageal hiatus, aortic hiatus, caval foramen). */
+/**
+ * Corridors piercing the diaphragm: oesophageal hiatus (refined digestive path; ≈ 3.5 mm wider for
+ * the vagal trunks), aortic hiatus, caval foramen.
+ */
 function diaphragmOpenings(extra: number): SdfNode {
   const caps = (pts: V3[], r: number) => S.union(...pts.slice(1).map((p, i) => S.capsule(pts[i], p, r)));
   return S.union(
-    caps(DIGESTIVE.esophagus.slice(4), 0.010 + extra),
+    caps(ESOPHAGUS.filter((p) => p[1] < 1.27), 0.0130 + extra),
     caps(VESSELS.aorta.slice(6), VESSELS.aortaRadius + 0.002 + extra),
-    caps(VESSELS.ivc, 0.0125 + extra),
+    // the caval foramen follows the vein up to its entry into the right atrium
+    caps([...VESSELS.ivc, IVC_IN], 0.0125 + extra),
   );
 }
 
@@ -74,6 +111,28 @@ function diaphragmOpenings(extra: number): SdfNode {
 function spineColumn(r: number, from: number, to: number, dz = -0.012): SdfNode {
   const pts = VERTEBRAE.slice(from, to + 1).map((v) => [0, v.c[1], v.c[2] + dz] as V3);
   return S.union(...pts.slice(1).map((p, i) => S.capsule(pts[i], p, r)));
+}
+
+/**
+ * Crura: the right crus (from the front of L1–L2, to the right of the aorta; its fibres encircle
+ * the oesophageal hiatus) and the shorter left crus (L1), joined in front of the aorta by the median
+ * arcuate ligament (the aortic hiatus, ≈ T12). Flattened bands on the front / sides of the vertebral
+ * bodies, clear of the sympathetic trunks (on the sides of the bodies), the renal and coeliac vessels.
+ */
+export const CRURA = {
+  right: { pts: [[-0.0030, 1.1820, -0.0300], [-0.0070, 1.1550, -0.0370], [-0.0085, 1.1250, -0.0405], [-0.0075, 1.1000, -0.0405], [-0.0055, 1.0880, -0.0385]] as V3[],
+    r: [0.0040, 0.0045, 0.0042, 0.0036, 0.0026] },
+  left: { pts: [[0.0425, 1.1720, -0.0340], [0.0415, 1.1480, -0.0440], [0.0380, 1.1250, -0.0490], [0.0345, 1.1080, -0.0490]] as V3[],
+    r: [0.0038, 0.0040, 0.0034, 0.0024] },
+  arcuate: [[-0.0060, 1.1560, -0.0360], [0.0030, 1.1545, -0.0255], [0.0200, 1.1530, -0.0195], [0.0350, 1.1540, -0.0280], [0.0410, 1.1540, -0.0390]] as V3[],
+};
+function crura(): SdfNode {
+  const C = CRURA;
+  return S.smooth(0.004,
+    S.tube(C.right.pts, C.right.r, { smooth: 3 }),
+    S.tube(C.left.pts, C.left.r, { smooth: 3 }),
+    S.tube(C.arcuate, 0.0024, { smooth: 3 }),
+  );
 }
 
 export function diaphragm(): SdfNode {
@@ -84,10 +143,9 @@ export function diaphragm(): SdfNode {
     // below the domes the ellipsoids' lower halves are discarded
     S.plane([0, -1, 0], -1.060),
   );
-  return S.tag(S.subtract(
-    sheet,
-    S.union(diaphragmOpenings(0.0045), spineColumn(0.026, 16, 21)),
-    0.002,
+  return S.tag(S.union(
+    S.subtract(sheet, S.union(diaphragmOpenings(0.0045), spineColumn(0.026, 16, 21)), 0.002),
+    S.subtract(crura(), S.union(diaphragmOpenings(CLEARANCE + 0.0005), spineColumn(0.0255, 16, 21)), 0.0015),
   ), 'diaphragm', 'resp_diaphragm');
 }
 
@@ -95,16 +153,11 @@ export function diaphragm(): SdfNode {
 
 /**
  * Heart + pericardium envelope: the cardio module's heart (replica) with ~1.5 mm for the epicardial
- * fat and coronary vessels, plus the lower part of the pericardial sac down to the central tendon
- * (the heart of the shared landmarks sits ~5 cm above the diaphragm; the lungs flank this space
- * instead of creeping under the heart).
+ * fat and coronary vessels. The heart rests on the central tendon (domeBody's cradle), so there is
+ * no space under it for the lungs.
  */
 function heartEnvelope(): SdfNode {
-  return S.smooth(0.014,
-    S.offset(heartReplica(), 0.0015),
-    // lower pericardial sac between the ventricles and the central tendon
-    S.ellipsoid([0.024, 1.180, 0.042], [0.036, 0.040, 0.026]),
-  );
+  return S.offset(heartReplica(), 0.0015);
 }
 
 function mediastinum(m: number): SdfNode {
@@ -117,7 +170,7 @@ function mediastinum(m: number): SdfNode {
     caps([VESSELS.svc[VESSELS.svc.length - 1], SVC_IN], 0.0105 + m),
     caps(VESSELS.pulmonaryTrunk, 0.014 + m),
     caps([AIRWAY.tracheaTop, AIRWAY.carina], AIRWAY.tracheaRadius + AIRWAY.tracheaWall + m),
-    caps(DIGESTIVE.esophagus, 0.010 + m),
+    caps(ESOPHAGUS.slice(1), 0.010 + m),
     // great arteries and brachiocephalic veins above the arch, superior mediastinum
     S.ellipsoid([0.0, 1.405, 0.022], [0.032, 0.050, 0.032]),
     S.ellipsoid([0.0, 1.445, -0.008], [0.026, 0.060, 0.040]),
@@ -134,6 +187,8 @@ function mediastinum(m: number): SdfNode {
     // roots of the lungs (bronchi + pulmonary vessels leave the mediastinum here)
     S.ellipsoid([-0.034, 1.294, 0.002], [0.021, 0.030, 0.024]),
     S.ellipsoid([0.037, 1.297, -0.006], [0.022, 0.030, 0.024]),
+    // left hilum between the arching left pulmonary artery and the main bronchus (lymph nodes, fat)
+    S.ellipsoid([0.044, 1.322, 0.012], [0.014, 0.016, 0.022]),
   );
 }
 

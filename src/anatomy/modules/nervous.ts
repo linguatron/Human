@@ -1,7 +1,8 @@
 /**
  * Anatomy module: Нервная система (nervous layer).
  * Parts are authored in ./nervous/*:
- *   brain.ts       hemispheres (lobes), cerebellum, brainstem, optic pathway, pituitary, olfactory bulbs
+ *   brain.ts       hemispheres with named gyri and sulci (lobe labels as fallback), corpus callosum and
+ *                  midline, cerebellum, brainstem, optic pathway, pituitary, olfactory bulbs
  *   ventricles.ts  ventricular system as a flyable lumen ('csf') + routes through it
  *   cord.ts        spinal cord, conus, cauda equina, filum terminale, spinal nerve roots, sympathetic trunks
  *   nerves.ts      brachial & lumbosacral plexuses, limb nerves, vagus and intercostal nerves

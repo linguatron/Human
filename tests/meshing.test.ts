@@ -4,7 +4,7 @@ import { compile } from '../src/sdf/compile';
 import { evalD, gradient } from '../src/sdf/evalScalar';
 import { CH } from '../src/sdf/evalBatch';
 import type { CNode, SdfNode, V3 } from '../src/sdf/types';
-import { ChunkMesher, FACE_CLASSES, newTiming, thickenTree, type ChunkMeshData } from '../src/meshing/chunkMesher';
+import { ChunkMesher, FACE_CLASSES, INDEX_CLASSES, newTiming, thickenTree, type ChunkMeshData } from '../src/meshing/chunkMesher';
 import { benchScene, rng } from '../src/meshing/testScenes';
 
 // tissue 0 = default, 1 = 'a', 2 = 'b'
@@ -251,12 +251,13 @@ describe('chunk mesher: seams', () => {
     });
   });
 
-  it('classStart partitions the index buffer', () => {
+  it('classStart partitions the index buffer (no exposure: every face is exposed)', () => {
     for (const { m } of chunks) {
-      expect(m.classStart.length).toBe(FACE_CLASSES + 1);
+      expect(m.classStart.length).toBe(INDEX_CLASSES + 1);
       expect(m.classStart[0]).toBe(0);
       expect(m.classStart[FACE_CLASSES]).toBe(m.index.length);
-      for (let k = 0; k < FACE_CLASSES; k++) expect(m.classStart[k + 1] % 3).toBe(0);
+      expect(m.classStart[INDEX_CLASSES]).toBe(m.index.length);
+      for (let k = 0; k < INDEX_CLASSES; k++) expect(m.classStart[k + 1] % 3).toBe(0);
     }
   });
 
@@ -415,7 +416,7 @@ describe('chunk mesher: benchmark', () => {
     expect(meshed).toBeGreaterThan(10);
     // target is < 30 ms on a desktop core; generous bound so parallel CI load does not flake
     expect(avg).toBeLessThan(90);
-  });
+  }, 60000);
 });
 
 // keep the vertex-normal check honest: gradient() helper is normalised

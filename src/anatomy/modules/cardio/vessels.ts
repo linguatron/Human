@@ -9,7 +9,7 @@ import type { V3 } from '../../../sdf/types';
 import { add, sub, mul, norm, lerp, catmullRom, catmullRomRadii } from '../../../sdf/math';
 import { LIMBS, VESSELS, mx } from '../../landmarks';
 import { type Vessel, type LumenSys, perp, closestOnPolyline, tangentAt } from './geom';
-import { PT_PTS, PV, PVn, SVC_IN, IVC_IN, PV_IN } from './heart';
+import { PT_PTS, PT_RADII, PV, PVn, SVC_IN, IVC_IN, PV_IN } from './heart';
 
 const LINING: Record<LumenSys, string> = {
   heart: 'endocardium', aorta: 'artery_lumen', arteries: 'artery_lumen', arteries_small: 'artery_lumen',
@@ -280,10 +280,11 @@ function veins(): Vessel[] {
   const iv = VESSELS.ivc;
   out.push(ves('ivc', 'cardio_ivc', 'veins', [IVC_ORIGIN, [-0.0250, 0.9850, -0.0225], [-0.0258, 1.0100, -0.0215], iv[1], iv[2], iv[3], iv[4], IVC_IN],
     [0.0095, 0.0100, 0.0102, 0.0105, 0.0108, 0.0110, 0.0110, 0.0110], ['RA', 'civ_r', 'civ_l', 'renal_v_r', 'renal_v_l', 'hv_r', 'hv_m', 'hv_l']));
-  // hepatic veins open into the IVC just below the diaphragm
-  out.push(ves('hv_r', 'cardio_hepatic_v', 'veins', [[-0.0240, 1.1380, -0.0080], [-0.0450, 1.1330, -0.0040], [-0.0660, 1.1250, 0.0000]], [0.0045, 0.0040, 0.0034], ['ivc']));
-  out.push(ves('hv_m', 'cardio_hepatic_v', 'veins', [[-0.0225, 1.1400, -0.0040], [-0.0300, 1.1360, 0.0150], [-0.0350, 1.1280, 0.0310]], [0.0040, 0.0036, 0.0030], ['ivc']));
-  out.push(ves('hv_l', 'cardio_hepatic_v', 'veins', [[-0.0200, 1.1420, -0.0030], [-0.0060, 1.1380, 0.0090], [0.0080, 1.1300, 0.0170]], [0.0036, 0.0032, 0.0028], ['ivc']));
+  // hepatic veins open into the IVC just below the diaphragm (≈ 1.5 cm below the caval foramen),
+  // fanning out into the right lobe, between the lobes and into the left lobe
+  out.push(ves('hv_r', 'cardio_hepatic_v', 'veins', [[-0.0240, 1.1880, 0.0110], [-0.0450, 1.1820, 0.0110], [-0.0680, 1.1700, 0.0120]], [0.0045, 0.0040, 0.0034], ['ivc']));
+  out.push(ves('hv_m', 'cardio_hepatic_v', 'veins', [[-0.0220, 1.1910, 0.0170], [-0.0300, 1.1820, 0.0330], [-0.0350, 1.1680, 0.0480]], [0.0040, 0.0036, 0.0030], ['ivc']));
+  out.push(ves('hv_l', 'cardio_hepatic_v', 'veins', [[-0.0180, 1.1925, 0.0150], [-0.0040, 1.1870, 0.0270], [0.0100, 1.1780, 0.0380]], [0.0036, 0.0032, 0.0028], ['ivc']));
   // renal veins: the left one passes between the aorta and the superior mesenteric artery
   out.push(ves('renal_v_r', 'cardio_renal_v_r', 'veins', [[-0.0470, 1.0160, -0.0450], [-0.0390, 1.0240, -0.0380], [-0.0310, 1.0310, -0.0300], [-0.0250, 1.0360, -0.0220]],
     [0.0042, 0.0044, 0.0045, 0.0046], ['ivc']));
@@ -311,22 +312,25 @@ function veins(): Vessel[] {
 function pulmonary(): Vessel[] {
   const out: Vessel[] = [];
   const bif = PT_PTS[PT_PTS.length - 1];
-  out.push(ves('pt', 'cardio_pt', 'pulm_art', [add(PV, mul(PVn, -0.002)), ...PT_PTS], [0.0105, 0.0105, 0.0110, 0.0112, 0.0110], ['RV', 'rpa', 'lpa']));
+  out.push(ves('pt', 'cardio_pt', 'pulm_art', [add(PV, mul(PVn, -0.002)), ...PT_PTS], PT_RADII, ['RV', 'rpa', 'lpa']));
   // right pulmonary artery: under the arch, behind the ascending aorta and SVC, in front of the carina
+  // (it descends slightly from the bifurcation to pass below the carina, above the left atrium)
   const rpaEnd: V3 = [-0.0560, 1.3070, 0.0180];
   out.push(ves('rpa', 'cardio_rpa', 'pulm_art',
-    [bif, [0.0220, 1.3060, 0.0300], [0.0050, 1.3030, 0.0240], [-0.0120, 1.3000, 0.0210], [-0.0300, 1.2990, 0.0195], [-0.0450, 1.3030, 0.0200], rpaEnd],
+    [bif, [0.0240, 1.3180, 0.0330], [0.0060, 1.3060, 0.0255], [-0.0120, 1.3000, 0.0210], [-0.0300, 1.2990, 0.0195], [-0.0450, 1.3030, 0.0200], rpaEnd],
     [0.0072, 0.0070, 0.0068, 0.0068, 0.0067, 0.0066, 0.0064], ['pt', 'rpa_up', 'rpa_low']));
   out.push(ves('rpa_up', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0660, 1.3270, 0.0230], [-0.0740, 1.3450, 0.0250]], [0.0042, 0.0037, 0.0032], ['rpa']));
   out.push(ves('rpa_low', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0700, 1.2980, 0.0170], [-0.0770, 1.2750, 0.0120], [-0.0820, 1.2520, 0.0060]], [0.0050, 0.0045, 0.0040, 0.0035], ['rpa']));
   // left pulmonary artery arches over the left main bronchus, medial to the upper-lobe bronchus,
   // and descends behind the lower-lobe bronchus
-  const lpaTop: V3 = [0.0540, 1.3230, 0.0080];
-  const lpaEnd: V3 = [0.0560, 1.3180, -0.0180];
-  out.push(ves('lpa', 'cardio_lpa', 'pulm_art', [bif, [0.0460, 1.3160, 0.0340], [0.0520, 1.3220, 0.0160], lpaTop, [0.0555, 1.3220, -0.0040], lpaEnd],
-    [0.0070, 0.0068, 0.0066, 0.0065, 0.0064, 0.0062], ['pt', 'lpa_up', 'lpa_low']));
-  out.push(ves('lpa_up', 'cardio_pa_lobar', 'pulm_art', [lpaTop, [0.0565, 1.3300, 0.0110], [0.0575, 1.3340, 0.0115]], [0.0040, 0.0037, 0.0035], ['lpa']));
-  out.push(ves('lpa_low', 'cardio_pa_lobar', 'pulm_art', [lpaEnd, [0.0600, 1.3020, -0.0270], [0.0630, 1.2880, -0.0320]], [0.0050, 0.0046, 0.0042], ['lpa']));
+  // (its proximal top is joined to the underside of the arch by the ≈ 1 cm ligamentum arteriosum,
+  // cardio.ts; the hook then drops over the bronchus and passes ≈ 4 mm behind its wall)
+  const lpaTop: V3 = [0.0545, 1.3365, 0.0010];
+  const lpaEnd: V3 = [0.0585, 1.3175, -0.0160];
+  out.push(ves('lpa', 'cardio_lpa', 'pulm_art', [bif, [0.0450, 1.3390, 0.0295], [0.0495, 1.3450, 0.0150], lpaTop, [0.0570, 1.3270, -0.0085], lpaEnd],
+    [0.0085, 0.0083, 0.0080, 0.0078, 0.0075, 0.0070], ['pt', 'lpa_up', 'lpa_low']));
+  out.push(ves('lpa_up', 'cardio_pa_lobar', 'pulm_art', [lpaTop, [0.0585, 1.3440, 0.0050], [0.0615, 1.3500, 0.0065]], [0.0045, 0.0040, 0.0036], ['lpa']));
+  out.push(ves('lpa_low', 'cardio_pa_lobar', 'pulm_art', [lpaEnd, [0.0610, 1.3060, -0.0270], [0.0640, 1.2880, -0.0330]], [0.0058, 0.0052, 0.0046], ['lpa']));
   // four pulmonary veins from the hila into the left atrium
   out.push(ves('pv_rs', 'cardio_pv_rs', 'pulm_veins', [[-0.0600, 1.2800, 0.0120], [-0.0450, 1.2810, 0.0110], [-0.0250, 1.2830, 0.0085], PV_IN.rs], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
   out.push(ves('pv_ri', 'cardio_pv_ri', 'pulm_veins', [[-0.0580, 1.2640, 0.0000], [-0.0400, 1.2660, 0.0020], [-0.0220, 1.2700, 0.0030], PV_IN.ri], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));

@@ -40,19 +40,22 @@ export const HEAD = {
   eyeL: [0.032, 1.645, 0.066] as V3,
   eyeR: [-0.032, 1.645, 0.066] as V3,
   eyeRadius: 0.012,
-  noseTip: [0, 1.604, 0.117] as V3,
-  subnasale: [0, 1.589, 0.099] as V3,
-  /** Nostril (naris) opening centres on the skin; openings face down/forward along nostrilDir. */
-  nostrilL: [0.0085, 1.5925, 0.1045] as V3,
-  nostrilR: [-0.0085, 1.5925, 0.1045] as V3,
+  noseTip: [0, 1.600, 0.117] as V3,
+  /** Subnasale ≈ level with the anterior nasal spine; upper lip (subnasale → stomion) ≈ 24 mm. */
+  subnasale: [0, 1.585, 0.099] as V3,
+  /** Nostril (naris) opening centres on the skin; openings face down/forward along nostrilDir.
+   *  The alar base lies about level with the nasal floor (AIRWAY.nasalCavity). */
+  nostrilL: [0.0085, 1.588, 0.1045] as V3,
+  nostrilR: [-0.0085, 1.588, 0.1045] as V3,
   nostrilDir: norm([0, -0.8, 0.6]) as V3,
-  /** Mouth: slightly open (gap ≈ 8 mm) so the observer can fly in. */
-  mouthCenter: [0, 1.552, 0.094] as V3,
-  mouthCornerL: [0.025, 1.553, 0.083] as V3,
-  mouthCornerR: [-0.025, 1.553, 0.083] as V3,
-  upperLipY: 1.556,
-  lowerLipY: 1.548,
-  chin: [0, 1.522, 0.086] as V3,
+  /** Mouth (stomion): slightly open (landmark gap 8 mm, lips ≈ 5.4 mm apart) so the observer can fly in. */
+  mouthCenter: [0, 1.561, 0.094] as V3,
+  mouthCornerL: [0.025, 1.562, 0.083] as V3,
+  mouthCornerR: [-0.025, 1.562, 0.083] as V3,
+  upperLipY: 1.565,
+  lowerLipY: 1.557,
+  /** Soft-tissue pogonion (≈ 5 mm behind the lower lip, in front of the mentolabial sulcus); menton ≈ 48 mm below the stomion. */
+  chin: [0, 1.528, 0.0905] as V3,
   /** Ear canal entrance (porus acusticus externus) on the skin. */
   earCanalEntryL: [0.071, 1.625, -0.008] as V3,
   earCanalEntryR: [-0.071, 1.625, -0.008] as V3,
@@ -103,7 +106,7 @@ export const FORAMEN_MAGNUM: V3 = [0, 1.597, -0.035];
 // ───────────────────────────── NECK / AIRWAY ─────────────────────────────
 export const AIRWAY = {
   /** Nasal cavity bounds (two halves separated by a midline septum ~2 mm thick). */
-  nasalCavity: { xHalf: 0.016, yMin: 1.579, yMax: 1.645, zFront: 0.098, zBack: 0.030 },
+  nasalCavity: { xHalf: 0.016, yMin: 1.587, yMax: 1.645, zFront: 0.098, zBack: 0.030 },
   choanae: [0, 1.601, 0.028] as V3,
   nasopharynx: [0, 1.598, 0.011] as V3,
   oropharynx: [0, 1.556, 0.008] as V3,
@@ -125,16 +128,21 @@ export const AIRWAY = {
 export const LUNGS = {
   right: { center: [-0.068, 1.290, -0.005] as V3, radii: [0.058, 0.125, 0.085] as V3 },
   left: { center: [0.072, 1.285, -0.010] as V3, radii: [0.055, 0.125, 0.080] as V3 },
-  /** Diaphragm dome tops. */
-  domeRightY: 1.172,
-  domeLeftY: 1.158,
-  centralTendonY: 1.150,
+  /**
+   * Diaphragm (upper surface of its abdominal-side body; the sheet is ±1.5 mm around it): right dome
+   * top (≈ 6th rib in front, just below the nipple line), left dome top (≈ 1.5 cm lower), central
+   * tendon under the heart (≈ xiphisternal level) — the heart's diaphragmatic surface rests on it.
+   */
+  domeRightY: 1.230,
+  domeLeftY: 1.215,
+  centralTendonY: 1.200,
 };
 
 // ───────────────────────────── DIGESTIVE ─────────────────────────────
 export const DIGESTIVE = {
-  oralCavity: { center: [0, 1.552, 0.060] as V3, half: [0.024, 0.012, 0.032] as V3 },
-  fauces: [0, 1.553, 0.027] as V3,
+  oralCavity: { center: [0, 1.561, 0.060] as V3, half: [0.024, 0.012, 0.032] as V3 },
+  /** Faucial isthmus: between the soft palate and the back of the tongue, opening into the oropharynx. */
+  fauces: [0, 1.557, 0.027] as V3,
   esophagusTop: [0, 1.478, -0.006] as V3,
   /** Canonical esophagus centreline (lumen r ≈ 7 mm, wall 3 mm). */
   esophagus: [
@@ -211,8 +219,11 @@ export const VESSELS = {
   ] as V3[],
   /** Superior vena cava down into the right atrium. lumen r ≈ 9 mm. */
   svc: [[-0.034, 1.375, 0.036], [-0.032, 1.330, 0.038], [-0.026, 1.282, 0.040]] as V3[],
-  /** Pulmonary trunk from right ventricle up to bifurcation (lumen r ≈ 12 mm). */
-  pulmonaryTrunk: [[0.030, 1.270, 0.080], [0.034, 1.292, 0.072], [0.036, 1.305, 0.055]] as V3[],
+  /**
+   * Pulmonary trunk from the pulmonary valve up, back and to the left to the bifurcation in the
+   * concavity of the aortic arch (wall ≈ 1.5 cm below its underside; lumen r ≈ 11 mm, ≥ 3 mm behind the sternum).
+   */
+  pulmonaryTrunk: [[0.0285, 1.2760, 0.0675], [0.0330, 1.2915, 0.0650], [0.0365, 1.3060, 0.0590], [0.0385, 1.3190, 0.0505], [0.0390, 1.3285, 0.0410]] as V3[],
   carotidL: [[0.022, 1.365, 0.014], [0.024, 1.45, 0.014], [0.024, 1.52, 0.010], [0.020, 1.585, -0.008]] as V3[],
   jugularL: [[0.036, 1.38, 0.008], [0.037, 1.46, 0.006], [0.036, 1.54, 0.000], [0.032, 1.595, -0.016]] as V3[],
 };

@@ -4,7 +4,7 @@ import { PROTOS, PROTO_INDEX, PATCH_CELLS, MICRO_MAX_SCALE, scaleVisibility, sur
 import { buildMicroGeometry } from '../src/micro/geometries';
 import { fitPatch, placeOnPatch, tangentFrame, SurfaceProbe, type ProbeHit, type InstanceSet } from '../src/micro/surface';
 import { hash4, Rng } from '../src/micro/random';
-import { MicroSystem, kth } from '../src/micro/MicroSystem';
+import { MicroSystem, kth, HULL_DEPTH_CAP } from '../src/micro/MicroSystem';
 import { TISSUES } from '../src/anatomy/tissues';
 import { AnatomyRuntime } from '../src/anatomy/runtime';
 import { AppState, QUALITY } from '../src/app/state';
@@ -393,6 +393,26 @@ describe('MicroSystem (synthetic anatomy)', () => {
     for (const p of instancePositions(scene, 'rbc')) {
       expect(evalD(A.lumens!, p[0], p[1], p[2])).toBeLessThan(0);
     }
+  });
+
+  it('instances carry the hull depth of their cell (cavity occlusion seen from outside)', () => {
+    const depthOf = (scene: THREE.Scene, key: string) => {
+      const m = scene.children.find((c) => c.name === `micro:${key}`) as THREE.InstancedMesh;
+      const a = m.geometry.getAttribute('aDepth') as THREE.InstancedBufferAttribute;
+      expect(a).toBeInstanceOf(THREE.InstancedBufferAttribute);
+      expect(a.itemSize).toBe(1);
+      return Array.from((a.array as Float32Array).subarray(0, m.count));
+    };
+    // the gut lies ≥ 8.5 cm below the skin of the test box: clamped to the cap
+    const v = run([0.01, GUT_Y - GUT_R + 0.0008, 0.002], 1e-4, 60);
+    const dv = depthOf(v.scene, 'villi');
+    expect(dv.length).toBeGreaterThan(100);
+    for (const d of dv) expect(d).toBeCloseTo(-HULL_DEPTH_CAP, 6);
+    // blood inside vessels: never darkened
+    const b = run([0, ART_Y + ART_R - 1.5e-4, 0.005], 1e-5, 90);
+    const db = depthOf(b.scene, 'rbc');
+    expect(db.length).toBeGreaterThan(50);
+    for (const d of db) expect(d).toBe(0);
   });
 
   it('red cells drift with the flow over time', () => {

@@ -209,6 +209,11 @@ export class App {
       const r = this.runtime.region(p.x, p.y, p.z);
       if (r.lid !== s.region.lid || r.where !== s.region.where) s.set('region', r);
     }
+    // nearest-wall distance for exposure etc. (the flight model already measured it this frame)
+    {
+      const f = this.controls.model.lastFree;
+      s.wallDist = Number.isFinite(f) ? Math.max(0, Math.min(f, 10)) : 10;
+    }
     // insideness every frame (one hull evaluation) so the outside/endoscope crossfade is crisp
     {
       const hd = this.runtime.hullD(p.x, p.y, p.z);

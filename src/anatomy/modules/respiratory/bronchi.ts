@@ -290,9 +290,10 @@ export function buildTree(): TreeResult {
 
   assignRadii(rmb);
   assignRadii(lmb);
-  // corridors: main bronchi lumen radii are bounded (corridor r − wall)
-  rmb.r = Math.min(rmb.r, 0.0085 - WALL - 0.0002);
-  lmb.r = Math.min(lmb.r, 0.0080 - WALL - 0.0002);
+  // corridors: main bronchi lumen radii are set by their corridors (corridor r − wall); Murray's law
+  // from the (finite) number of modelled terminal units would make them slightly too narrow
+  rmb.r = 0.0085 - WALL - 0.0002;
+  lmb.r = 0.0080 - WALL - 0.0002;
 
   const tipsPerLobe = { ru: 0, rm: 0, rl: 0, lu: 0, ll: 0 } as Record<LobeId, number>;
   let maxGen = 0, minTipGen = 99;

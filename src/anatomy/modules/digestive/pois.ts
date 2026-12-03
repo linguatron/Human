@@ -12,6 +12,7 @@ import {
   KIDNEY,
 } from './layout';
 import { SI_CENTRELINE } from './siPath';
+import { ORAL_LIFT } from './mouth';
 
 /** Point at fraction u ∈ [0,1] of the arc length of a polyline. */
 function along(pts: V3[], u: number): V3 {
@@ -51,12 +52,12 @@ export function digestivePois(): Poi[] {
   return [
     {
       id: 'dig_mouth', name: 'Рот снаружи', group: DIG,
-      pos: [0, 1.5560, 0.1650], look: [0, 1.5530, 0.0900], scale: 0.010,
+      pos: [0, 1.5560 + ORAL_LIFT, 0.1650], look: [0, 1.5530 + ORAL_LIFT, 0.0900], scale: 0.010,
       desc: 'Губы и приоткрытая ротовая щель — вход в пищеварительный тракт. Влетите между зубами.',
     },
     {
       id: 'dig_oral_cavity', name: 'Полость рта', group: DIG,
-      pos: [0, MOUTH.vault.c[1] + 0.0010, 0.0700], look: [0, 1.5510, 0.0250], scale: 0.003, // headlamp ∝ scale²: smaller is too dark here
+      pos: [0, MOUTH.vault.c[1] + ORAL_LIFT + 0.0010, 0.0700], look: [0, 1.5550, 0.0250], scale: 0.003, // headlamp ∝ scale²: smaller is too dark here
       desc: 'Внутри рта: сверху — сводчатое твёрдое нёбо, снизу — спинка языка, по бокам — коренные зубы. Прямо перед вами — мягкое нёбо с язычком и зев, ведущий в глотку.',
     },
     {
@@ -124,9 +125,11 @@ export function cavityPois(): Poi[] {
 
 /** Guided routes through the lumens (also regression checks for the validator). */
 export function digestivePaths(): PathDef[] {
+  // oral part lifted with the oral complex (mouth.ts ORAL_LIFT); fauces → oropharynx unchanged
+  const L = ORAL_LIFT;
   const mouth: V3[] = [
-    [0, 1.5528, 0.1000], [0, 1.5528, 0.0900], [0, 1.5528, 0.0840], [0, 1.5540, 0.0760],
-    [0, 1.5560, 0.0620], [0, 1.5560, 0.0480], [0, 1.5520, 0.0340], [0, 1.5505, 0.0240],
+    [0, 1.5528 + L, 0.1000], [0, 1.5528 + L, 0.0900], [0, 1.5528 + L, 0.0840], [0, 1.5540 + L, 0.0760],
+    [0, 1.5560 + L, 0.0620], [0, 1.5560 + L, 0.0480], [0, 1.5585, 0.0340], [0, 1.5530, 0.0240],
   ];
   const eso = catmullRom(ESOPHAGUS, 4);
   const stomachPath = catmullRom(STOMACH.path, 4);

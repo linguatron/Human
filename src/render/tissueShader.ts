@@ -2,8 +2,10 @@
  * GLSL injected into MeshPhysicalMaterial for tissue chunks (see materials.ts).
  *
  * Inputs (chunk geometry contract with meshing/):
- *   color (vec3, linear rgb) → vertex colours (three's color chunks)
- *   aMat  (vec4: roughness, wetness 0..1, bump 0..1, patternId 0..8 per PATTERNS)
+ *   color  (vec3, linear rgb) → vertex colours (three's color chunks)
+ *   aMat   (vec4: roughness, wetness 0..1, bump 0..1, patternId 0..8 per PATTERNS)
+ *   aDepth (float: signed distance to the body hull, m, ±0.05, negative inside) → cavity occlusion
+ *          seen from outside (cavity.ts); missing attribute reads 0 = no darkening
  *
  * Procedural relief: world-anchored 3D gradient noise (analytic derivatives, no texture lookups)
  * evaluated in 2–3 octave bands whose frequency follows the distance to the camera
@@ -13,6 +15,7 @@
  * split that keeps the lattice exact at micrometre scale.
  */
 import { ChunkPatcher, LIGHT_SOFT, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth } from './shaderUtil';
+import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 
 export interface TissueShaderOptions {
   /** Body layer: X-ray support (uTsXray). */
@@ -33,6 +36,12 @@ varying vec4 vTsPatB;
 
 export const TISSUE_VERT_MAIN = /* glsl */ `
 vTsMat = aMat;
+#if defined( TISSUE_GLASS ) && ! defined( FLAT_SHADED )
+// thin transparent film: shade both faces alike. Vertex normals of a membrane thinner than a mesh
+// cell may point to either face (vertices refined onto the nearer true surface); orient them all
+// towards the viewer so they interpolate smoothly instead of flipping between facets.
+if ( dot( vNormal, mvPosition.xyz ) > 0.0 ) vNormal = - vNormal;
+#endif
 // camera-relative world offset: inverse view rotation of the (precise) view-space position
 vTsRel = ( vec4( mvPosition.xyz, 0.0 ) * viewMatrix ).xyz;
 {
@@ -179,6 +188,46 @@ if ( ! gl_FrontFacing ) {
 #endif
 `;
 
+/**
+ * Shading-normal consistency. After normal_fragment_begin.
+ *  - Every layer: a structure thinner than a mesh cell (sclera, iris, cornea, eyelid margins at a
+ *    distance) is meshed as one sheet whose vertices are refined onto whichever true face is
+ *    nearer, so a vertex normal may belong to the OTHER face and point against its own triangle:
+ *    light/dark streaks ("crumpled chrome"). The true facet orientation is known from the
+ *    screen-space derivatives: a normal on the wrong side of its triangle is mirrored across the
+ *    triangle plane, and one far off the facet (> ~60°: it belongs to another nearby surface) gives
+ *    way to the facet normal. Consistent normals (within ~45° of their facet — any resolved surface,
+ *    silhouettes included) are untouched.
+ *  - Glass: the shading normal always faces the viewer (thin film, see TISSUE_VERT_MAIN).
+ */
+export const TISSUE_FRAG_NORMAL_FIX = /* glsl */ `
+{
+  // cosine between vertex normal and facet below which the facet takes over (lo) / above which
+  // the vertex normal is kept (hi)
+  const float TS_NFIX_LO = 0.3;
+  const float TS_NFIX_HI = 0.7;
+  // (derivatives rescaled to ~1 first: at cell scale they are ~1e-8 m and their cross product
+  // would underflow float32)
+  vec3 tsDx = dFdx( vViewPosition ), tsDy = dFdy( vViewPosition );
+  float tsK = 1.0 / max( max( length( tsDx ), length( tsDy ) ), 1e-30 );
+  vec3 tsFn = cross( tsDx * tsK, tsDy * tsK );
+  float tsFl = dot( tsFn, tsFn );
+  if ( tsFl > 0.0 ) {
+    tsFn *= inversesqrt( tsFl );
+    if ( dot( tsFn, vViewPosition ) < 0.0 ) tsFn = - tsFn;
+    float tsC = dot( normal, tsFn );
+    if ( tsC < 0.0 ) { normal = normalize( normal - 2.0 * tsC * tsFn ); tsC = - tsC; }
+    // a vertex normal far off its facet belongs to another nearby surface (vertices of an
+    // under-resolved structure land on whichever face is nearest): use the facet instead
+    normal = normalize( mix( tsFn, normal, smoothstep( TS_NFIX_LO, TS_NFIX_HI, tsC ) ) );
+  }
+#ifdef TISSUE_GLASS
+  if ( dot( normal, vViewPosition ) < 0.0 ) normal = - normal;
+#endif
+  nonPerturbedNormal = normal;
+}
+`;
+
 /** Roughness from aMat.x, a bit lower when wet. Replaces roughnessmap_fragment. */
 export const TISSUE_FRAG_ROUGHNESS = /* glsl */ `
 float tsWet = saturate( vTsMat.y ) * ( gl_FrontFacing ? 1.0 : 0.35 );
@@ -205,6 +254,11 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
   float wSmooth = saturate( 1.0 - wSkin - wMuc - wBone - wFib - wBrain - wGland - wPap - wEnam );
   float wIso = 1.0 - wFib;
   float tsAmp = saturate( vTsMat.z ) * uTsBump * ( gl_FrontFacing ? 1.0 : 0.6 );
+#ifdef TISSUE_GLASS
+  // membranes: a very faint relief only. The lamp's highlight on a smooth film is a sharp, bright
+  // band (the eardrum's light reflex); relief normals break it into radial streaks of crumpled foil
+  tsAmp *= 0.08;
+#endif
   // natural size of each pattern: log2 of the frequency (cycles/m) of its largest features.
   // Bands coarser than that only carry a faint generic unevenness (no pores 5 cm wide on the
   // skin seen from 3 m); finer bands show the pattern, self-similar down to cell scale.
@@ -302,8 +356,9 @@ export const TISSUE_FRAG_MATERIAL = /* glsl */ `
 #endif
 `;
 
-/** X-ray (body) and glass alpha. Before opaque_fragment. */
+/** Cavity occlusion, X-ray (body) and glass alpha. Before opaque_fragment. */
 export const TISSUE_FRAG_ALPHA = /* glsl */ `
+${CAVITY_FRAG_APPLY}
 #ifdef TISSUE_XRAY
 {
   float tsXf = 1.0 - saturate( abs( dot( nonPerturbedNormal, geometryViewDir ) ) );
@@ -314,11 +369,16 @@ export const TISSUE_FRAG_ALPHA = /* glsl */ `
 #endif
 #ifdef TISSUE_GLASS
 {
-  float tsGf = 1.0 - saturate( abs( dot( normal, geometryViewDir ) ) );
+  // grazing view: longer path through the film, more opaque; from the smooth (unbumped)
+  // normal: the relief must not turn the rim of a membrane into a streaky white ring
+  float tsGf = 1.0 - saturate( abs( dot( nonPerturbedNormal, geometryViewDir ) ) );
   tsGf = tsGf * tsGf * tsGf;
-  float tsBase = mix( 0.12, 0.5, smoothstep( 0.05, 0.4, vTsMat.x ) );
-  float tsSpec = saturate( dot( totalSpecular, vec3( 0.3333 ) ) );
-  diffuseColor.a = clamp( tsBase + 0.55 * tsGf + tsSpec, 0.0, 0.95 );
+  // one (the nearest) glass surface is drawn per pixel (depth prepass, see materials.ts), so the
+  // base opacity stands for the whole membrane
+  float tsBase = mix( 0.12, 0.6, smoothstep( 0.05, 0.4, vTsMat.x ) );
+  // highlights make the film locally opaque (reflection dominates), but never fully
+  float tsSpec = min( dot( totalSpecular * vTsOcc, vec3( 0.3333 ) ), 0.5 );
+  diffuseColor.a = clamp( tsBase + 0.5 * tsGf + tsSpec, 0.0, 0.92 );
 }
 #endif
 `;
@@ -331,21 +391,23 @@ export interface ShaderLike {
 
 /** Patch a MeshPhysicalMaterial shader in place. Returns the include points that were not found. */
 export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, { value: unknown }>): string[] {
-  Object.assign(shader.uniforms, uniforms);
+  Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS);
   shader.uniforms.uTsLightSoft = LIGHT_SOFT;
 
   const v = new ChunkPatcher(shader.vertexShader);
-  v.after('common', TISSUE_VERT_PARS);
-  v.after('project_vertex', TISSUE_VERT_MAIN);
+  v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS);
+  v.after('project_vertex', TISSUE_VERT_MAIN + CAVITY_VERT_MAIN);
 
   const f = new ChunkPatcher(shader.fragmentShader);
-  f.after('common', TISSUE_FRAG_PARS);
+  f.after('common', TISSUE_FRAG_PARS + CAVITY_FRAG_PARS);
   f.replace('lights_pars_begin', LIGHTS_PARS_SCALE_FREE);
   f.after('color_fragment', TISSUE_FRAG_COLOR);
   f.replace('roughnessmap_fragment', TISSUE_FRAG_ROUGHNESS);
+  f.after('normal_fragment_begin', TISSUE_FRAG_NORMAL_FIX);
   f.after('normal_fragment_maps', TISSUE_FRAG_NORMAL);
   f.after('clearcoat_normal_fragment_begin', TISSUE_FRAG_CLEARCOAT_NORMAL);
   f.after('lights_physical_fragment', TISSUE_FRAG_MATERIAL);
+  f.after('lights_fragment_end', CAVITY_FRAG_DIRECT);
   f.before('opaque_fragment', TISSUE_FRAG_ALPHA);
   patchVertexLogDepth(v, f);
 

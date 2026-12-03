@@ -148,8 +148,8 @@ for (const E of [HEAD.eyeL, HEAD.eyeR]) {
   }
   // lip edges
   let yU = (HEAD.upperLipY + HEAD.lowerLipY) / 2, yL = yU;
-  while (yU < 1.57 && D([0, yU, m[2] - 0.002]) > 0) yU += 0.0001;
-  while (yL > 1.53 && D([0, yL, m[2] - 0.002]) > 0) yL -= 0.0001;
+  while (yU < m[1] + 0.02 && D([0, yU, m[2] - 0.002]) > 0) yU += 0.0001;
+  while (yL > m[1] - 0.02 && D([0, yL, m[2] - 0.002]) > 0) yL -= 0.0001;
   console.log(`  mouth: upper lip edge y=${yU.toFixed(4)} (want ${UPPER_LIP_Y.toFixed(4)}), lower lip edge y=${yL.toFixed(4)} (want ${LOWER_LIP_Y.toFixed(4)}); gap ${mm(yU - yL)}; landmarks ${HEAD.upperLipY} / ${HEAD.lowerLipY}`);
   // the lips may sit up to 1.5 mm closer together than the landmarks (relaxed mouth, thin gap)
   if (Math.abs(yU - UPPER_LIP_Y) > 0.0008 || Math.abs(yL - LOWER_LIP_Y) > 0.0008) fail('lip edges off');

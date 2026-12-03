@@ -1,9 +1,12 @@
 /**
  * Shared materials of micro-structure instances: vertex colours × instance tint, moist cell look.
- * Uses the scale-free light attenuation (the endoscope lamp sits micrometres away at cell scale).
+ * Uses the scale-free light attenuation (the endoscope lamp sits micrometres away at cell scale) and
+ * the same cavity occlusion as the tissue chunks (render/cavity.ts; per-instance `aDepth` = hull
+ * depth of the instance, written by MicroSystem).
  */
 import * as THREE from 'three';
 import { ChunkPatcher, LIGHT_SOFT, LIGHTS_PARS_SCALE_FREE, LIGHT_PATCH_OK, patchVertexLogDepth, warnMissing } from '../render/shaderUtil';
+import { CAVITY_FRAG_APPLY, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from '../render/cavity';
 
 /** Subtle wet rim highlight so cells read as soft, moist bodies even in flat lamp light. */
 const RIM = /* glsl */ `
@@ -23,10 +26,14 @@ export function createMicroMaterial(open: boolean): THREE.MeshStandardMaterial {
   });
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uTsLightSoft = LIGHT_SOFT;
+    Object.assign(shader.uniforms, CAVITY_UNIFORMS);
     const v = new ChunkPatcher(shader.vertexShader);
     const f = new ChunkPatcher(shader.fragmentShader);
+    v.after('common', CAVITY_VERT_PARS);
+    v.after('project_vertex', CAVITY_VERT_MAIN);
+    f.after('common', CAVITY_FRAG_PARS);
     f.replace('lights_pars_begin', LIGHTS_PARS_SCALE_FREE);
-    f.before('opaque_fragment', RIM);
+    f.before('opaque_fragment', RIM + CAVITY_FRAG_APPLY);
     // same depth mapping as the tissue chunks (per-vertex logarithmic depth, early depth test)
     patchVertexLogDepth(v, f);
     shader.vertexShader = v.src;
@@ -35,6 +42,6 @@ export function createMicroMaterial(open: boolean): THREE.MeshStandardMaterial {
     if (!LIGHT_PATCH_OK) missing.push('lights_pars_begin:getDistanceAttenuation');
     warnMissing('micro', missing);
   };
-  m.customProgramCacheKey = () => `micro-v2|${open ? 'open' : 'closed'}`;
+  m.customProgramCacheKey = () => `micro-v3|${open ? 'open' : 'closed'}`;
   return m;
 }

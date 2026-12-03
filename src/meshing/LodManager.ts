@@ -7,15 +7,18 @@
  *        err = (size / res) · K / max(dist, eps),   K = viewportHeight / (2·tan(fov / 2)),
  *    dist = camera distance to the node box, eps = EPS_SCALE · effectiveScale (the observer never
  *    gets closer to a surface than its collision radius). Nodes well outside the view count
- *    OUT_VIEW_ERR of that; nodes where every visible layer is hidden (see "Occlusion") or empty
- *    count nothing. A leaf splits into 8 when its error exceeds the threshold θ, depth < maxDepth and
+ *    OUT_VIEW_ERR of that, nodes out of sight (see "Line of sight") LOS_ERR; nodes where every
+ *    visible layer is hidden (see "Occlusion") or empty count nothing; face nodes (FACE_BOX) count
+ *    up to FACE_ERR (faded in with distance). A leaf splits into 8 when its error exceeds θ, depth < maxDepth and
  *    some visible, not hidden layer has surface in it; a node merges back when its error drops below
  *    θ / MERGE_HYST (or its layers turn out empty).
  *  - Triangle budget: θ is quality.pixelError, raised just enough that the predicted triangle count
  *    of the octree adapted to θ (budgetThreshold: ×4 triangles per further split, ÷4 per merge) fits
  *    quality.triBudget. Split candidates are taken by decreasing error and never push the estimated
  *    count (results, or the parent's share while meshing) over the budget: near, visible nodes are
- *    refined first; far, out-of-view and hidden ones give way (they merge as θ rises).
+ *    refined first; far, out-of-view and hidden ones give way (they merge as θ rises). Leaves outside
+ *    the view or out of sight weigh HIDDEN_TRI_W in the budget (they are frustum-culled / depth-
+ *    rejected); the plain count stays within HARD_BUDGET × the budget.
  *  - Occlusion (x-ray off, every solid layer visible): the anatomy is opaque but for its lumens
  *    (occlusion.ts). Seen from outside, the skin hides everything except what shows through the
  *    lumens open to the outside; seen from inside a lumen, its walls hide everything except the
@@ -24,6 +27,17 @@
  *    vertices; a layer chunk whose vertices all lie OCC_CELLS cells below the hull (when the outside
  *    is visible) and away from every visible lumen is hidden: it is not drawn, and the layer is
  *    "held" in the subtree (not meshed, not refined). It reappears the frame the view changes.
+ *    The workers also sort the faces of every chunk into exposed / interior ones (chunkMesher.ts:
+ *    interior = deep below the hull and away from every lumen, seen only from the body cavity
+ *    between the organs); interior faces are drawn only while the occlusion model is off.
+ *    The searches of lumen openings / portals (≈0.3–1 s CPU) run in the occlusion worker
+ *    (occlusionService.ts) at startup; occlusion starts when they arrive.
+ *  - Line of sight (camera inside a lumen, or outside the body): the occlusion worker casts a
+ *    panorama of free distances from the camera through its cavity (sight.ts) after every move of
+ *    LOS_MOVE observer sizes. A node that no straight free line from the camera reaches (the rest of
+ *    the bronchial tree seen from the trachea, intestinal loops behind the next fold) is still drawn
+ *    but refined as if LOS_ERR × its error (no holes, no hiding: the panorama is approximate and
+ *    lags the camera; nodes within the distance moved since the panorama count as in sight).
  *  - Every node holds one result per layer (mesh / "no faces" / "empty"). A node stays displayed for a
  *    layer until ALL its children have a result for that layer (no holes), then the children replace
  *    it. Ancestor meshes are kept, so merging back is instant; removed subtrees go to an LRU cache.
@@ -32,8 +46,9 @@
  *    last. In-flight requests are capped (2 per worker); stale ones are cancelled; new meshes enter
  *    the scene under a per-frame time/byte budget.
  *  - Seams: each chunk draws its core faces; the +x/+y/+z skirt classes are added only where the
- *    neighbour across that side is shown at another LOD/resolution (overlap → no cracks), and never
- *    for transparent materials (no double blending).
+ *    neighbour across that side is shown at another LOD/resolution (overlap → no cracks), also for
+ *    the glass layer (its renderer keeps the nearest surface per pixel), but not for other
+ *    transparent materials (X-ray skin: no double blending; see noSkirts).
  */
 import * as THREE from 'three';
 import { SKIN_T, type Anatomy } from '../anatomy/registry';
@@ -49,6 +64,9 @@ import { MeshCache, type CachedResult } from './meshCache';
 import type { InitMsg, MeshRequest, MeshResponse } from './protocol';
 import { WorkerPool, defaultWorkerCount } from './workerPool';
 import { Cavities } from './occlusion';
+import { OcclusionService } from './occlusionService';
+import type { OccPanoResult } from './occlusionCore';
+import { SightMap } from './sight';
 
 export interface LodStats {
   nodes: number;
@@ -89,14 +107,60 @@ const OUT_VIEW_ERR = 0.2;
 const FACE_BOX = [-0.095, 1.49, -0.03, 0.095, 1.73, 0.135];
 const FACE_ERR = 2;
 /**
+ * …faded in with the node distance between FACE_NEAR and FACE_NEAR + FACE_FADE (m): close up (at the
+ * nostrils, in the ear canal) every face node is near anyway. err ∝ factor(d) / d stays decreasing in d
+ * (the fade slope (FACE_ERR − 1) / FACE_FADE is below factor / d), so approaching never coarsens.
+ */
+const FACE_NEAR = 0.05;
+const FACE_FADE = 0.15;
+/**
  * A layer chunk is hidden when all its vertices are this many cells below the hull and away from
  * every visible cavity: a triangle lies within ~1.2 cells of one of its vertices.
  */
 const OCC_CELLS = 1.5;
-/** Per-frame time slice for the search of lumen openings / portals until they are known (ms). */
+/** Per-frame time slice for the search of lumen openings / portals without the worker (ms). */
 const PREPARE_MS = 2.5;
+/**
+ * Line of sight (camera inside a lumen): error weight of a node no straight free line from the camera
+ * reaches through its cavity (held coarse: drawn, but refined as if this much farther away).
+ */
+const LOS_ERR = 0.25;
+/** Panorama resolution (rays per cube face edge) in the worker / in-thread. */
+const LOS_RES = 24;
+const LOS_RES_INLINE = 12;
+/** A new panorama is cast after the camera moved this many observer sizes from the last one. */
+const LOS_MOVE = 0.5;
+/** A panorama is used while the camera stays within this many observer sizes of its origin. */
+const LOS_VALID = 8;
+/** Nodes are reached when a ray gets within this many of their cells of the box (skirts, rounding). */
+const LOS_GROW = 1.5;
+/** Rays travel at most this far (m; they also stop where they leave CLAMP_BOX). */
+const LOS_MAX_T = 5;
 /** Layers that must all be visible for the occlusion heuristics (walls of any of them may hide). */
 const OCCLUDERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous'];
+/**
+ * Triangle budget weight of hidden leaves: outside the view (frustum-culled, they cost memory only)
+ * or out of sight (behind the walls of the camera's cavity: rejected by the depth test), so the
+ * triangles in sight get most of quality.triBudget. The plain count of all leaves (GPU memory) stays
+ * within HARD_BUDGET × quality.triBudget.
+ */
+const HIDDEN_TRI_W = 0.35;
+const HARD_BUDGET = 1.5;
+
+/**
+ * Run-time copy of the hidden-node tunables (diagnostics and A/B measurements in the browser console:
+ * `app.lod.tuning`); defaults are the constants above.
+ */
+export interface LodTuning {
+  /** Error weight of nodes outside the view (OUT_VIEW_ERR). */
+  outViewErr: number;
+  /** Line-of-sight test on (camera inside a lumen) and the error weight of nodes out of sight. */
+  los: boolean;
+  losErr: number;
+  /** Budget weight of hidden leaves and the plain-count cap (× triBudget). */
+  hiddenTriW: number;
+  hardBudget: number;
+}
 /** Thin solids are inflated to this many cells in the workers' sign grid (chunkMesher.ts). */
 const INFLATE_CELLS = 1;
 /** Per-frame budget for turning worker results into meshes. */
@@ -147,6 +211,11 @@ class LodNode {
   /** Layer bit masks this frame: held by an ancestor / held from this node down. */
   held = 0;
   childHeld = 0;
+  /** Line of sight: panorama version of the cached answer, and the answer (see "Line of sight"). */
+  losVer = -1;
+  losVal = true;
+  /** Reached by a line of sight from the camera this frame (true when not tested). */
+  los = true;
   readonly slots: Slot[] = [];
   readonly box: THREE.Box3;
 
@@ -210,43 +279,65 @@ export function screenError(cell: number, dist: number, v: LodView): number {
  * ½ error each, capped at maxDepth); one whose parent would merge (parent error ≈ 2·err < θ /
  * mergeHyst) loses a factor 4 per merged level. `err`, `tris`, `depth` describe the current leaves
  * (err 0 = hidden: kept as is). θ never exceeds target · MAX_RELAX.
+ * With `weight` (per leaf), the budget bounds the weighted count Σ weight·triangles and `hardBudget`
+ * the plain count (LodManager: hidden leaves — outside the view or out of sight — weigh less).
  */
 export function budgetThreshold(
   err: ArrayLike<number>, tris: ArrayLike<number>, depth: ArrayLike<number>, count: number,
   target: number, budget: number, maxDepth: number, mergeHyst = MERGE_HYST,
+  weight?: ArrayLike<number>, hardBudget = Infinity,
 ): number {
-  const total = (theta: number): number => {
-    let t = 0;
+  const fits = (theta: number): boolean => {
+    let t = 0, raw = 0;
     const m = theta / mergeHyst;
     for (let i = 0; i < count; i++) {
       const e = err[i];
+      let x: number;
       if (e > theta) {
         const k = Math.min(Math.ceil(Math.log2(e / theta) - 1e-9), Math.max(0, maxDepth - depth[i]));
-        t += tris[i] * 4 ** k;
+        x = tris[i] * 4 ** k;
       } else if (e > 0 && 2 * e < m) {
         const j = Math.min(Math.floor(Math.log2(m / e)), depth[i]);
-        t += tris[i] / 4 ** j;
+        x = tris[i] / 4 ** j;
       } else {
-        t += tris[i];
+        x = tris[i];
       }
+      t += weight ? x * weight[i] : x;
+      raw += x;
     }
-    return t;
+    return t <= budget && raw <= hardBudget;
   };
-  if (total(target) <= budget) return target;
+  if (fits(target)) return target;
   const lo0 = Math.log2(target), hiMax = lo0 + Math.log2(MAX_RELAX);
-  if (total(2 ** hiMax) > budget) return 2 ** hiMax;
+  if (!fits(2 ** hiMax)) return 2 ** hiMax;
   let lo = lo0, hi = hiMax;
   for (let it = 0; it < 16; it++) {
     const mid = (lo + hi) / 2;
-    if (total(2 ** mid) > budget) lo = mid;
+    if (!fits(2 ** mid)) lo = mid;
     else hi = mid;
   }
   return 2 ** hi;
 }
 
+/**
+ * Seams of transparent layers: skirts overlap the neighbouring chunk by up to a cell, which blends
+ * twice where both are drawn; without them, LOD seams crack open (light lines through a membrane).
+ * The glass layer's renderer resolves overlaps (a depth prepass keeps only the nearest glass surface
+ * per pixel, render/materials.ts), so it is drawn with skirts — watertight like the opaque layers;
+ * any other transparent material (the X-ray skin) only when it declares `userData.seamOverlap`.
+ */
+export function noSkirts(layer: LayerId, material: THREE.Material | undefined): boolean {
+  if (!material?.transparent || layer === 'glass') return false;
+  return material.userData.seamOverlap !== true;
+}
+
 export class LodManager {
   /** Resolves when the coarse top level of every visible layer is meshed (first image). */
   readonly ready: Promise<void>;
+  /** Hidden-node tunables (see LodTuning). */
+  readonly tuning: LodTuning = {
+    outViewErr: OUT_VIEW_ERR, los: true, losErr: LOS_ERR, hiddenTriW: HIDDEN_TRI_W, hardBudget: HARD_BUDGET,
+  };
 
   private readonly scene: THREE.Scene;
   private readonly materials: TissueMaterials;
@@ -277,19 +368,43 @@ export class LodManager {
   private readonly view: LodView = { pxPerRad: 1, eps: 1e-6 };
   /** Current split threshold (px). */
   private theta = 1;
-  /** Estimated triangles of the leaves (target state) after this frame's decisions. */
+  /** Estimated triangles of the leaves (target state) after this frame's decisions: weighted (see
+   *  HIDDEN_TRI_W) and plain. */
   private estTris = 0;
+  private estRaw = 0;
   private candidates: LodNode[] = [];
   private leafN = 0;
   private leafErr: Float64Array = new Float64Array(1024);
   private leafTris: Float64Array = new Float64Array(1024);
   private leafDepth: Float64Array = new Float64Array(1024);
+  private leafW: Float64Array = new Float64Array(1024);
 
   // occlusion
   private occ: OccSet | null = null;
   private occFrame = -100;
   private readonly occCam = new THREE.Vector3(Infinity, 0, 0);
   private cav: Cavities | null = null;
+  /** Lumen component of each lumen system. */
+  private cavComp: number[] = [];
+  private occSvc: OcclusionService | null = null;
+  // line of sight
+  private sight: SightMap | null = null;
+  private sightVer = 0;
+  /** The cavity the current panorama looks through (components, outside), for validity checks. */
+  private sightKey = '';
+  /** Last requested panorama: origin and cavity key. */
+  private readonly losReqCam = new THREE.Vector3(Infinity, 0, 0);
+  private losReqKey = '';
+  private losReqId = 0;
+  /** Nodes this close to the camera (m) are always in sight (the camera moved since the panorama). */
+  private losNear = 0;
+  /** Nodes with a smaller error are not tested (their split / merge does not depend on it). */
+  private losMin = 0;
+  /** Statistics of the last frame: nodes tested / not reached. */
+  private losTested = 0;
+  private losHeld = 0;
+  /** Worker time of the last panorama (ms). */
+  private losPanoMs = 0;
 
   private frame = 0;
   private shown: ChunkMesh[] = [];
@@ -298,7 +413,11 @@ export class LodManager {
   private selHash = 0;
   private lastSelHash = NaN;
   private skirtsDirty = true;
-  private readonly transparent: boolean[] = LAYERS.map(() => false);
+  /** Layers drawn without skirts (see noSkirts). */
+  private readonly noSkirts: boolean[] = LAYERS.map(() => false);
+  /** Interior faces are drawn (no occlusion model this frame: x-ray, a hidden layer, the camera in
+   *  the body cavity or inside a solid). */
+  private drawInterior = true;
 
   private readyDone = false;
   private resolveReady: () => void = () => {};
@@ -377,7 +496,16 @@ export class LodManager {
       return compIds.get(r)!;
     });
     const systemRoots = opts.anatomy.lumenSystems.map((s) => s.root);
-    if (opts.anatomy.hull && systemRoots.length) this.cav = new Cavities(opts.anatomy.hull, systemRoots, systemComp, CLAMP_BOX);
+    this.cavComp = systemComp;
+    if (opts.anatomy.hull && systemRoots.length) {
+      this.cav = new Cavities(opts.anatomy.hull, systemRoots, systemComp, CLAMP_BOX);
+      // the opening / portal searches and the line-of-sight panoramas run in the occlusion worker
+      this.occSvc = new OcclusionService(this.cav, {
+        hull: opts.anatomy.hull, systems: systemRoots, comp: systemComp, clamp: CLAMP_BOX,
+        // sight passes through the transparent membranes (eardrum, cornea, lens, valves)
+        clear: opts.anatomy.layers.glass?.root ?? null,
+      }, (r) => this.onPano(r));
+    }
 
     // thinnest wall built by the registry: the skin shell and the lumen walls
     let minThickness = SKIN_T;
@@ -392,6 +520,8 @@ export class LodManager {
       inflateCells: INFLATE_CELLS,
       // per-mesh occlusion statistics: the hull, then every lumen system
       occFields: this.cav ? [opts.anatomy.hull!, ...systemRoots] : [],
+      // faces hidden from every lumen and from outside are sorted out (drawn only without occlusion)
+      exposure: !!this.cav,
     };
     this.pool = new WorkerPool(opts.workers ?? defaultWorkerCount(), init, (r) => {
       this.results.push(r);
@@ -434,10 +564,17 @@ export class LodManager {
     this.view.eps = Math.max(1e-7, EPS_SCALE * (state.effectiveScale > 0 ? state.effectiveScale : 0.25));
 
     this.updateOcclusion(state);
+    if (this.drawInterior !== !this.occ) {
+      this.drawInterior = !this.occ;
+      this.skirtsDirty = true;
+    }
     this.estTris = 0;
+    this.estRaw = 0;
     this.leafN = 0;
     this.candidates.length = 0;
-    for (const t of this.tops) this.visit(t, 0);
+    this.losMin = this.quality.pixelError / MERGE_HYST;
+    this.losTested = this.losHeld = 0;
+    for (const t of this.tops) this.visit(t, 0, true);
     // θ for this frame's leaves first, so a jump into a dense region does not over-split
     this.updateTheta();
     this.refine();
@@ -462,6 +599,7 @@ export class LodManager {
     if (this.disposed) return;
     this.disposed = true;
     this.pool?.dispose();
+    this.occSvc?.dispose();
     for (const n of this.nodes.values())
       for (const s of n.slots) {
         s.chunk?.dispose();
@@ -492,7 +630,7 @@ export class LodManager {
     return n;
   }
 
-  private visit(n: LodNode, held: number): void {
+  private visit(n: LodNode, held: number, losParent: boolean): void {
     const c = this.cam, m = n.min, s = n.size;
     const dx = Math.max(m[0] - c.x, 0, c.x - m[0] - s);
     const dy = Math.max(m[1] - c.y, 0, c.y - m[1] - s);
@@ -500,9 +638,15 @@ export class LodManager {
     n.dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     n.inView = this.nearView(n);
     let err = screenError(s / this.res, n.dist, this.view);
-    if (!n.inView) err *= OUT_VIEW_ERR;
-    else if (m[0] < FACE_BOX[3] && m[0] + s > FACE_BOX[0] && m[1] < FACE_BOX[4] && m[1] + s > FACE_BOX[1]
-      && m[2] < FACE_BOX[5] && m[2] + s > FACE_BOX[2]) err *= FACE_ERR;
+    if (!n.inView) err *= this.tuning.outViewErr;
+    else if (n.dist > FACE_NEAR && m[0] < FACE_BOX[3] && m[0] + s > FACE_BOX[0] && m[1] < FACE_BOX[4] && m[1] + s > FACE_BOX[1]
+      && m[2] < FACE_BOX[5] && m[2] + s > FACE_BOX[2]) err *= 1 + (FACE_ERR - 1) * Math.min(1, (n.dist - FACE_NEAR) / FACE_FADE);
+    // line of sight: a node not reached by any straight free line from the camera is held coarse
+    // (children of such a node are not reached either); only tested where it can change a decision
+    let los = losParent;
+    if (los && this.sight && this.occ && this.tuning.los && err > this.losMin) los = this.lineOfSight(n);
+    n.los = los;
+    if (!los) err *= this.tuning.losErr;
     // per-layer occlusion: a layer whose surface here is provably hidden is shown by this node
     // (held in the whole subtree); layers held by an ancestor are not needed here at all
     const f = this.frame;
@@ -529,12 +673,27 @@ export class LodManager {
     }
     this.collectNeeds(n, held);
     if (n.children) {
-      for (const ch of n.children) this.visit(ch, childHeld);
+      for (const ch of n.children) this.visit(ch, childHeld, los);
     } else {
-      const t = this.tris(n, held);
-      this.estTris += t;
-      this.pushLeaf(err, t, n.depth);
+      const t = this.tris(n, held), w = this.triWeight(n);
+      this.estTris += t * w;
+      this.estRaw += t;
+      this.pushLeaf(err, t, n.depth, w);
     }
+  }
+
+  /** Some straight free line from the camera reaches the node box (cached per panorama). */
+  private lineOfSight(n: LodNode): boolean {
+    // around the camera (and everything it moved past since the panorama was cast) always in sight
+    if (n.dist <= this.losNear) return true;
+    if (n.losVer !== this.sightVer) {
+      const s = n.size;
+      n.losVal = this.sight!.reaches(n.min, [n.min[0] + s, n.min[1] + s, n.min[2] + s], (LOS_GROW * s) / this.res);
+      n.losVer = this.sightVer;
+      this.losTested++;
+    }
+    if (!n.losVal) this.losHeld++;
+    return n.losVal;
   }
 
   /** The surface of this layer chunk lies deep below the hull and far from every visible cavity. */
@@ -547,17 +706,24 @@ export class LodManager {
     return true;
   }
 
-  private pushLeaf(err: number, tris: number, depth: number): void {
+  /** Budget weight of a node's triangles: hidden ones (outside the view / out of sight) weigh less. */
+  private triWeight(n: LodNode): number {
+    return n.inView && n.los ? 1 : this.tuning.hiddenTriW;
+  }
+
+  private pushLeaf(err: number, tris: number, depth: number, w: number): void {
     if (this.leafN === this.leafErr.length) {
       const grow = (a: Float64Array): Float64Array => { const b = new Float64Array(a.length * 2); b.set(a); return b; };
       this.leafErr = grow(this.leafErr);
       this.leafTris = grow(this.leafTris);
       this.leafDepth = grow(this.leafDepth);
+      this.leafW = grow(this.leafW);
     }
     const i = this.leafN++;
     this.leafErr[i] = err;
     this.leafTris[i] = tris;
     this.leafDepth[i] = depth;
+    this.leafW[i] = w;
   }
 
   /** Split candidates by decreasing error while the estimated triangle count stays within budget. */
@@ -568,15 +734,17 @@ export class LodManager {
     const budget = this.quality.triBudget;
     for (const n of cand) {
       if (n.err <= this.theta) break;
-      const t = this.tris(n, n.held);
+      const t = this.tris(n, n.held), w = this.triWeight(n);
       // children ≈ 4× the parent's triangles; a node with no estimate yet is always allowed
-      if (this.estTris + 3 * t > budget && t > 0) continue;
-      this.estTris += 3 * t;
+      if ((this.estTris + 3 * t * w > budget || this.estRaw + 3 * t > this.tuning.hardBudget * budget) && t > 0) continue;
+      this.estTris += 3 * t * w;
+      this.estRaw += 3 * t;
       this.split(n);
       for (const ch of n.children!) {
         // provisional priority until the next visit
         ch.err = n.err / 2;
         ch.inView = n.inView;
+        ch.los = n.los;
         this.collectNeeds(ch, n.childHeld);
       }
     }
@@ -585,7 +753,8 @@ export class LodManager {
   /** Raise θ when the octree refined to the target error would not fit the triangle budget. */
   private updateTheta(): void {
     const q = this.quality;
-    const want = budgetThreshold(this.leafErr, this.leafTris, this.leafDepth, this.leafN, q.pixelError, q.triBudget, q.maxDepth);
+    const want = budgetThreshold(this.leafErr, this.leafTris, this.leafDepth, this.leafN, q.pixelError, q.triBudget, q.maxDepth,
+      MERGE_HYST, this.leafW, this.tuning.hardBudget * q.triBudget);
     // rise at once (respect the budget), fall gently (no oscillation after a merge wave)
     this.theta = want >= this.theta ? want : Math.max(want, this.theta * 0.93);
   }
@@ -605,7 +774,7 @@ export class LodManager {
   /** Core triangles of a chunk at the current resolution (scaled for a stale-resolution chunk). */
   private chunkTris(c: ChunkMesh): number {
     const r = this.res / c.res;
-    return c.coreTriangles * r * r;
+    return c.coreTriangles(this.drawInterior) * r * r;
   }
 
   /** The node box, grown by half its size, intersects the view frustum. */
@@ -726,13 +895,16 @@ export class LodManager {
     const visKey = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('');
     if (!cav || !A.hull || state.xray || visKey !== '11111') {
       this.occ = null;
+      this.sight = null;
       this.occFrame = -100;
       return;
     }
     if (!cav.ready) {
-      // openings / portals are searched in small slices; no culling until they are known
-      cav.prepare(performance.now() + PREPARE_MS);
+      // openings / portals are searched in the occlusion worker (in small slices here without one);
+      // no culling until they are known
+      if (!this.occSvc || this.occSvc.inline) cav.prepare(performance.now() + PREPARE_MS);
       this.occ = null;
+      this.sight = null;
       if (!cav.ready) return;
       this.occFrame = -100;
     }
@@ -744,8 +916,12 @@ export class LodManager {
     this.occFrame = this.frame;
     this.occCam.copy(this.cam);
     const c: V3 = [this.cam.x, this.cam.y, this.cam.z];
+    const step = Math.min(Math.max(0.25 * eff, 2e-5), 4e-4);
     if (evalD(A.hull, c[0], c[1], c[2]) > 0) {
-      this.occ = { systems: cav.openSystems(), hull: true };
+      const open = cav.openSystems();
+      this.occ = { systems: open, hull: true };
+      // outside: lines of sight through the air and into the lumens open to it
+      this.updateSight(c, open, true, eff, step);
       return;
     }
     const own: number[] = [];
@@ -753,11 +929,54 @@ export class LodManager {
     if (!own.length) {
       // in the body cavity between organs, or inside a solid: everything may be visible
       this.occ = null;
+      this.sight = null;
       return;
     }
-    const v = cav.fromLumen(c, own, Math.min(Math.max(0.25 * eff, 2e-5), 4e-4), Math.max(4 * eff, 0.01));
+    const v = cav.fromLumen(c, own, step, Math.max(4 * eff, 0.01));
     const systems = v.outside ? [...new Set([...v.systems, ...cav.openSystems()])] : v.systems;
     this.occ = { systems, hull: v.outside };
+    this.updateSight(c, own, v.outside, eff, step);
+  }
+
+  /**
+   * Line of sight inside a lumen: keep the panorama of the camera's cavity current (cast in the
+   * occlusion worker after a move of LOS_MOVE observer sizes; the newest answer is used while the
+   * camera stays within LOS_VALID sizes of its origin, and nodes within the distance moved since are
+   * always in sight).
+   */
+  private updateSight(c: V3, own: number[], outside: boolean, eff: number, step: number): void {
+    const comps = [...new Set(own.map((i) => this.cavComp[i]))].sort((a, b) => a - b);
+    const key = `${comps.join(',')}${outside ? '+out' : ''}`;
+    const svc = this.occSvc;
+    if (svc && (key !== this.losReqKey || this.cam.distanceTo(this.losReqCam) > LOS_MOVE * eff)) {
+      this.losReqKey = key;
+      this.losReqCam.copy(this.cam);
+      svc.requestPano({
+        id: ++this.losReqId, c, comps, outside, R: svc.inline ? LOS_RES_INLINE : LOS_RES, step, tol: 0.75 * step, maxT: LOS_MAX_T,
+      });
+    }
+    const sm = this.sight;
+    if (!sm) return;
+    const moved = Math.hypot(c[0] - sm.c[0], c[1] - sm.c[1], c[2] - sm.c[2]);
+    if (this.sightKey !== key || moved > LOS_VALID * eff) {
+      this.sight = null;
+      return;
+    }
+    this.losNear = 2 * moved + 2 * eff;
+  }
+
+  private onPano(r: OccPanoResult): void {
+    if (this.disposed) return;
+    const eff = this.view.eps / EPS_SCALE;
+    const step = Math.min(Math.max(0.25 * eff, 2e-5), 4e-4);
+    this.losPanoMs = r.ms;
+    this.sight = new SightMap(r.c, r.R, r.hits, 2 * step);
+    this.sightKey = `${r.comps.join(',')}${r.outside ? '+out' : ''}`;
+    this.sightVer++;
+    const moved = this.cam.distanceTo(new THREE.Vector3(r.c[0], r.c[1], r.c[2]));
+    this.losNear = 2 * moved + 2 * eff;
+    // the next update() re-evaluates validity against the current camera
+    this.occFrame = -100;
   }
 
   // ───────────────────────── display ─────────────────────────
@@ -848,9 +1067,9 @@ export class LodManager {
 
   private updateSkirts(): void {
     for (let L = 0; L < NL; L++) {
-      const t = !!this.materials.layers[LAYERS[L]]?.transparent;
-      if (t !== this.transparent[L]) {
-        this.transparent[L] = t;
+      const t = noSkirts(LAYERS[L], this.materials.layers[LAYERS[L]]);
+      if (t !== this.noSkirts[L]) {
+        this.noSkirts[L] = t;
         this.skirtsDirty = true;
       }
     }
@@ -859,12 +1078,12 @@ export class LodManager {
     for (let i = 0; i < this.shown.length; i++) {
       const n = this.shownNodes[i], L = this.shownLayers[i];
       let mask = 0;
-      if (!this.transparent[L]) {
+      if (!this.noSkirts[L]) {
         let diff = 0;
         for (let o = 1; o < 8; o++) if (!this.seamless(n, o & 1, (o >> 1) & 1, (o >> 2) & 1, L)) diff |= 1 << o;
         mask = CLASSES_FOR_DIFF[diff];
       }
-      this.shown[i].setClasses(mask);
+      this.shown[i].setClasses(mask, this.drawInterior);
     }
   }
 

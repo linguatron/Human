@@ -9,12 +9,24 @@ export function nervousPois(): Poi[] {
     {
       id: 'brain_outside', name: 'Головной мозг', group: 'nervous',
       pos: [0.135, 1.745, 0.115], look: [0, 1.668, -0.012], scale: 0.02, layers: { body: false, skeleton: false },
-      desc: 'Два полушария с извилинами и бороздами, мозжечок и ствол мозга. Кожа и череп скрыты.',
+      desc: 'Два полушария с извилинами и бороздами, мозжечок и ствол мозга. Кожа и череп скрыты. Подлетите к извилине поближе — на панели появится её название.',
+    },
+    {
+      id: 'nerv_motor_cortex', name: 'Двигательная и чувствительная кора', group: 'nervous',
+      pos: [0.150, 1.775, 0.020], look: [0.030, 1.712, -0.010], scale: 0.015, layers: { body: false, skeleton: false },
+      desc: 'Центральная борозда разделяет предцентральную извилину (двигательная кора) и постцентральную (чувствительная кора). Ниже, у латеральной борозды, лежат речевые центры Брока и Вернике.',
+    },
+    {
+      id: 'nerv_brain_top', name: 'Мозг сверху', group: 'nervous',
+      pos: [0.010, 1.880, -0.060], look: [0, 1.715, -0.006], scale: 0.015, layers: { body: false, skeleton: false },
+      desc: 'Продольная щель разделяет полушария; поперёк них идут центральная, предцентральная и постцентральная борозды, вдоль — верхние лобные борозды и внутритеменные борозды.',
     },
     {
       id: 'nerv_brain_base', name: 'Основание мозга', group: 'nervous',
-      pos: [0.095, 1.500, -0.150], look: [0, 1.632, 0.008], scale: 0.015, layers: { body: false, skeleton: false, vessels: false },
-      desc: 'Снизу видны обонятельные луковицы, зрительные нервы и их перекрёст, гипофиз, мост и продолговатый мозг.',
+      // 20 % closer along the same line of sight than the first placement: from there the nearest
+      // nervous surface (the HUD label) was an intercostal nerve, now it is the optic chiasm
+      pos: [0.040, 1.5276, 0.120], look: [0, 1.638, 0.000], scale: 0.015, layers: { body: false, skeleton: false, vessels: false, organs: false, glass: false },
+      desc: 'Вид снизу и спереди: обонятельные луковицы и тракты в обонятельных бороздах, прямые и глазничные извилины, височные полюса за началом латеральной борозды, зрительные нервы и их перекрёст, гипофиз и мост.',
     },
     {
       id: 'nerv_chiasm', name: 'Перекрёст зрительных нервов', group: 'nervous',

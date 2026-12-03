@@ -58,6 +58,11 @@ export interface StateFields {
   region: Region;
   /** 0 = outside the body, 1 = deep inside. */
   insideness: number;
+  /**
+   * Distance from the camera to the nearest visible solid surface (metres; per frame, from the
+   * flight model's collision query; large value when nothing is near). Used e.g. for exposure.
+   */
+  wallDist: number;
   /** Pointer locked & flying. */
   flying: boolean;
 }
@@ -76,6 +81,7 @@ export class AppState implements StateFields {
   speed = 0;
   region: Region = { lid: 0, label: null, where: 'outside' };
   insideness = 0;
+  wallDist = 10;
   flying = false;
 
   private listeners: Listener[] = [];

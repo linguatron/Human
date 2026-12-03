@@ -33,15 +33,29 @@ export const SELLA: V3 = [0, 1.6245, 0.019];
 const side = (p: V3, s: number): V3 => (s > 0 ? p : mx(p));
 
 /**
- * Upper alveolar process centre line (left half) = digestive/layout.ts UPPER_ARCH after
- * digestive/mouth.ts setBackArch(): incisors 5 mm further back and 1.6 mm higher than the layout
- * arch so the lips cover the teeth. The teeth (digestive module) sit on exactly this curve.
+ * Lift of the whole oral complex (dental arches, alveolar processes, palate, tongue, oral cavity,
+ * lips) above the layout of digestive/layout.ts: the nasal floor / hard palate sit level with the
+ * alar base and the upper lip is ≈ 24 mm tall. Same value as digestive/mouth.ts ORAL_LIFT.
  */
-const UPPER_ALVEOLAR: V3[] = [[0, 1.5711, 0.08], [0.01, 1.5711, 0.0778], [0.017, 1.5711, 0.0725], [0.0215, 1.57089, 0.06305],
-  [0.0245, 1.5703, 0.05247], [0.0263, 1.5702, 0.04213], [0.0268, 1.5705, 0.03244], [0.025, 1.5712, 0.02495]];
-/** Mandibular alveolar crest (left half) = layout LOWER_ARCH after setBackArch() (front 5 mm back, 5.2 mm lower). */
-const MANDIBLE_CREST: V3[] = [[0, 1.5328, 0.0738], [0.0095, 1.533, 0.0716], [0.0165, 1.53353, 0.06608], [0.0205, 1.53486, 0.05713],
-  [0.0228, 1.5371, 0.04755], [0.025, 1.53963, 0.03761], [0.029, 1.54194, 0.02876], [0.036, 1.54799, 0.02687]];
+const ORAL_LIFT = 0.009;
+const lift = (pts: V3[]): V3[] => pts.map((p) => [p[0], p[1] + ORAL_LIFT, p[2]]);
+/**
+ * Upper alveolar process centre line (left half) = digestive/layout.ts UPPER_ARCH after
+ * digestive/mouth.ts setBackArch() (incisors 5 mm further back and 1.6 mm higher than the layout
+ * arch so the lips cover the teeth) and the ORAL_LIFT. The teeth (digestive module) sit on exactly this curve.
+ */
+const UPPER_ALVEOLAR: V3[] = lift([[0, 1.5711, 0.08], [0.01, 1.5711, 0.0778], [0.017, 1.5711, 0.0725], [0.0215, 1.57089, 0.06305],
+  [0.0245, 1.5703, 0.05247], [0.0263, 1.5702, 0.04213], [0.0268, 1.5705, 0.03244], [0.025, 1.5712, 0.02495]]);
+/** Mandibular alveolar crest (left half) = layout LOWER_ARCH after setBackArch() (front 5 mm back, 5.2 mm lower) + ORAL_LIFT. */
+const MANDIBLE_CREST: V3[] = lift([[0, 1.5328, 0.0738], [0.0095, 1.533, 0.0716], [0.0165, 1.53353, 0.06608], [0.0205, 1.53486, 0.05713],
+  [0.0228, 1.5371, 0.04755], [0.025, 1.53963, 0.03761], [0.029, 1.54194, 0.02876], [0.036, 1.54799, 0.02687]]);
+/**
+ * Lift of the mandible's lower border: full (≈ the oral lift + 1.5 mm) at the chin, fading to ≈ 2 mm
+ * at the angle (gonion); follows the lifted lower border of the body hull (body/head.ts jawArch) so
+ * the soft tissue under the border keeps ≥ 4 mm (as before the lift).
+ */
+const sstep = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const baseLift = (z: number) => 0.0105 * sstep(-0.012, 0.060, z);
 
 /** Bony orbit cavity (left s=1 / right s=-1): apex cone + sphere around the eye + forward opening. */
 export function orbitCavity(s: number): SdfNode {
@@ -144,15 +158,15 @@ function faceHalf(): SdfNode {
     S.capsule([0.0035, 1.6405, 0.0860], [0.0124, 1.6390, 0.0747], 0.0022, T('skel_maxilla')),
     S.capsule([0.0040, 1.6330, 0.0895], [0.0136, 1.6285, 0.0757], 0.0022, T('skel_maxilla')),
     // paranasal part of the maxilla (lateral rim of the piriform aperture)
-    S.ellipsoid([0.0170, 1.6000, 0.0750], [0.0105, 0.0185, 0.0090], T('skel_maxilla')),
+    S.ellipsoid([0.0170, 1.6030, 0.0750], [0.0105, 0.0160, 0.0090], T('skel_maxilla')),
     // body of the maxilla (houses the maxillary sinus) and its orbital surface (orbit floor)
-    S.ellipsoid([0.0235, 1.6030, 0.0600], [0.0195, 0.0245, 0.0200], T('skel_maxilla')),
+    S.ellipsoid([0.0235, 1.6060, 0.0600], [0.0195, 0.0215, 0.0200], T('skel_maxilla')),
     S.ellipsoid([0.0310, 1.6265, 0.0520], [0.0165, 0.0045, 0.0200], T('skel_maxilla')),
     // zygomatic buttress (zygoma → alveolar process above the first molar)
-    S.capsule([0.0430, 1.6180, 0.0585], [0.0275, 1.5770, 0.0480], 0.0062, T('skel_maxilla')),
+    S.capsule([0.0430, 1.6180, 0.0585], [0.0275, 1.5850, 0.0480], 0.0062, T('skel_maxilla')),
     // anterior maxilla around the incisor/canine roots, below the piriform aperture
     // (set back with the dental arch so the upper lip keeps 11–13 mm of soft tissue)
-    S.ellipsoid([0.0105, 1.5800, 0.0725], [0.0150, 0.0125, 0.0085], T('skel_maxilla')),
+    S.ellipsoid([0.0105, 1.5890, 0.0725], [0.0150, 0.0125, 0.0085], T('skel_maxilla')),
     // upper alveolar process along the dental arch (teeth are built by the digestive module)
     S.tube(UPPER_ALVEOLAR, [0.0054, 0.0055, 0.0058, 0.0060, 0.0062, 0.0062, 0.0062, 0.0062], { smooth: 3, ...T('skel_maxilla') }),
   );
@@ -183,15 +197,15 @@ function faceMid(): SdfNode {
   const T = (l: string) => ({ t: BONE, l });
   return S.union(
     // hard palate (palatine processes of the maxillae + palatine bones), front inside the set-back arch
-    S.ellipsoid([0, 1.5735, 0.0555], [0.0205, 0.0036, 0.0250], T('skel_palate')),
+    S.ellipsoid([0, 1.5735 + ORAL_LIFT, 0.0555], [0.0205, 0.0036, 0.0250], T('skel_palate')),
     // ethmoid (between the orbits, under the anterior cranial fossa) — carved by the nasal cavity
     // (front ≈ 3 mm behind the frontal processes: keeps the medial canthus soft tissue ≥ 3 mm)
     S.box([0, 1.6220, 0.0510], [0.0182, 0.0280, 0.0225], { round: 0.004, ...T('skel_ethmoid') }),
     // body of the sphenoid (under the sella) and the clivus sloping down to the foramen magnum
     S.box([0, 1.6100, 0.0180], [0.0125, 0.0095, 0.0125], { round: 0.003, ...T('skel_sphenoid') }),
     S.capsule([0, 1.6140, 0.0080], [0, 1.5985, -0.0175], 0.0068, T('skel_occipital')),
-    // anterior nasal spine (≈ 10 mm behind the subnasale skin)
-    S.cone([0, 1.5850, 0.0810], [0, 1.5848, 0.0885], 0.0030, 0.0013, T('skel_maxilla')),
+    // anterior nasal spine at the front of the nasal floor (≈ 10 mm behind the subnasale skin)
+    S.cone([0, 1.5870, 0.0810], [0, 1.5866, 0.0885], 0.0030, 0.0013, T('skel_maxilla')),
     // external occipital protuberance (inion)
     S.ellipsoid([0, 1.6400, -0.0890], [0.0080, 0.0050, 0.0050], T('skel_occipital')),
   );
@@ -213,11 +227,11 @@ function carve(): SdfNode {
   // piriform (anterior nasal) aperture
   const aperture = S.tag(S.smooth(0.004,
     S.ellipsoid([0, 1.6085, 0.0965], [0.0098, 0.0200, 0.0240]),
-    S.ellipsoid([0, 1.5965, 0.0960], [0.0118, 0.0105, 0.0240]),
+    S.ellipsoid([0, 1.6005, 0.0960], [0.0118, 0.0105, 0.0240]),
   ), BONE, 'skel_nasal_aperture');
   // bony nasal cavity (inside AIRWAY.nasalCavity; the respiratory lumen and its wall sit inside it)
   const nasal = S.tag(S.union(
-    S.box([0, 1.6015, 0.0520], [0.0150, 0.0210, 0.0220], { round: 0.005 }),
+    S.box([0, 1.6050, 0.0520], [0.0150, 0.0175, 0.0220], { round: 0.005 }),
     S.box([0, 1.6310, 0.0600], [0.0085, 0.0135, 0.0200], { round: 0.003 }),
   ), BONE, 'skel_nasal_cavity');
   // foramen magnum + removal of the envelope's brainstem "collar" below the skull base
@@ -261,10 +275,14 @@ export function skull(): SdfNode {
 export function mandible(): SdfNode {
   const T = { t: BONE, l: 'skel_mandible' };
   // body: inferior border curve and alveolar crest curve (left half, from the midline back)
-  // the front of the body is set back (≈ 3 mm at the chin, 5 mm at the alveolar crest; soft tissue
-  // of the chin / lower lip ≈ 11 mm) and the crest lowered by up to 5 mm (jaw slightly open)
-  const baseC: V3[] = [[0, 1.5125, 0.0660], [0.0120, 1.5135, 0.0635], [0.0230, 1.5160, 0.0557], [0.0312, 1.5200, 0.0447],
-    [0.0368, 1.5240, 0.0328], [0.0410, 1.5310, 0.0212], [0.0436, 1.5390, 0.0125], [0.0452, 1.5470, 0.0075]];
+  // the alveolar crest is set back (≈ 5 mm at the incisors; soft tissue of the lower lip ≈ 11 mm) and
+  // lowered by up to 5 mm (jaw slightly open); the lower border rises towards the chin with the oral
+  // complex (mandibular plane ≈ 26°) and the symphysis is nearly upright: the mental protuberance
+  // (bony pogonion) lies ≈ 2 mm in front of the concavity below the incisors (point B), ≈ 12 mm
+  // behind the soft-tissue chin
+  const baseC: V3[] = ([[0, 1.5125, 0.0700], [0.0120, 1.5135, 0.0668], [0.0230, 1.5160, 0.0575], [0.0312, 1.5200, 0.0447],
+    [0.0368, 1.5240, 0.0328], [0.0410, 1.5310, 0.0212], [0.0436, 1.5390, 0.0125], [0.0452, 1.5470, 0.0075]] as V3[])
+    .map((p) => [p[0], p[1] + baseLift(p[2]), p[2]] as V3);
   const crestC: V3[] = MANDIBLE_CREST;
   const base = catmullRom(baseC, 3), crest = catmullRom(crestC, 3);
   // vertical "ribs" between the two curves fill the body into a continuous plate
@@ -276,7 +294,7 @@ export function mandible(): SdfNode {
     parts.push(S.cone(b, c, 0.0056, 0.0045, T));
   }
   // ramus plane through gonion G, condylar neck C, coronoid tip K and anterior-inferior point A
-  const G: V3 = [0.0452, 1.5470, 0.0075], C: V3 = [0.0568, 1.6075, 0.0060], K: V3 = [0.0458, 1.6010, 0.0305], A: V3 = [0.0380, 1.5520, 0.0280];
+  const G: V3 = [0.0452, 1.5470, 0.0075], C: V3 = [0.0568, 1.6075, 0.0060], K: V3 = [0.0458, 1.6010, 0.0305], A: V3 = [0.0380, 1.5520 + ORAL_LIFT, 0.0280];
   const ramusRibs: SdfNode[] = [];
   for (let i = 0; i <= 11; i++) {
     const t = i / 11;
@@ -288,11 +306,11 @@ export function mandible(): SdfNode {
     S.tube(base, 0.0050, T),
     S.tube(crest, 0.0045, T),
     // mental protuberance (chin)
-    S.ellipsoid([0.0040, 1.5180, 0.0675], [0.0085, 0.0072, 0.0050], T),
+    S.ellipsoid([0.0040, 1.5180 + baseLift(0.0730), 0.0730], [0.0085, 0.0072, 0.0050], T),
     // ramus: thin plate + thick posterior and anterior borders
     ...ramusRibs,
     S.tube([G, lerp(G, C, 0.35), lerp(G, C, 0.7), C], [0.0046, 0.0042, 0.0037, 0.0033], T),
-    S.tube([[0.0290, 1.5420, 0.0290], A, lerp(A, K, 0.4), lerp(A, K, 0.75), K], [0.0042, 0.0040, 0.0034, 0.0028, 0.0022], { smooth: 3, ...T }),
+    S.tube([[0.0290, 1.5480, 0.0290], A, lerp(A, K, 0.4), lerp(A, K, 0.75), K], [0.0042, 0.0040, 0.0034, 0.0028, 0.0022], { smooth: 3, ...T }),
     // condylar process (head sits in the mandibular fossa just in front of the ear canal)
     S.ellipsoid([0.0580, 1.6180, 0.0080], [0.0092, 0.0047, 0.0054], { ...T, m: frameX(norm([1, 0, -0.3])) }),
   );

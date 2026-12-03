@@ -9,7 +9,7 @@ import type { LayerId } from '../src/anatomy/types';
 import { LAYERS } from '../src/anatomy/types';
 import { AppState, QUALITY } from '../src/app/state';
 import type { TissueMaterials } from '../src/render/materials';
-import { LodManager, budgetThreshold, screenError } from '../src/meshing/LodManager';
+import { LodManager, budgetThreshold, noSkirts, screenError } from '../src/meshing/LodManager';
 
 // In Node there is no Worker: the pool falls back to the in-thread mesher (same protocol, async).
 
@@ -44,15 +44,18 @@ function materials(): TissueMaterials {
 
 type Internals = {
   nodes: Map<number, { depth: number; dist: number; children: unknown[] | null; slots: { res: number; empty: boolean; chunk: unknown }[] }>;
-  shown: { mesh: THREE.Mesh; layer: LayerId; inScene: boolean; triangles: number }[];
+  shown: { mesh: THREE.Mesh; layer: LayerId; inScene: boolean; triangles: number; coreTriangles(interior?: boolean): number }[];
+  shownNodes: { inView: boolean; los: boolean; depth: number; min: number[]; size: number }[];
+  sight: unknown;
+  losHeld: number;
   pool: { size: number } | null;
   theta: number;
   occ: { systems: number[]; hull: boolean } | null;
   cav: { ready: boolean } | null;
 };
 
-async function settle(lod: LodManager, cam: THREE.PerspectiveCamera, state: AppState, check?: () => void) {
-  for (let i = 0; i < 4000; i++) {
+async function settle(lod: LodManager, cam: THREE.PerspectiveCamera, state: AppState, check?: () => void, maxIter = 4000) {
+  for (let i = 0; i < maxIter; i++) {
     lod.update(cam, state);
     check?.();
     await new Promise((r) => setTimeout(r, 0));
@@ -219,10 +222,26 @@ describe('LodManager: screen-space error, triangle budget, occlusion', () => {
     const lod = new LodManager({ scene: new THREE.Scene(), anatomy: anatomy(), materials: materials(), quality: q, workers: 1 });
     const I = lod as unknown as Internals;
     const cam = camAt([0, 1, 0.16]);
-    let maxTris = 0;
-    await settle(lod, cam, state, () => { maxTris = Math.max(maxTris, lod.stats().triangles); });
+    // the budget bounds the weighted count (hidden nodes — outside the view — weigh less), the plain
+    // count stays within hardBudget × the budget
+    const T = lod.tuning;
+    let maxW = 0, maxRaw = 0, outView = 0;
+    const count = () => {
+      let w = 0, raw = 0;
+      I.shown.forEach((c, i) => {
+        const n = I.shownNodes[i];
+        w += c.triangles * (n.inView && n.los ? 1 : T.hiddenTriW);
+        raw += c.triangles;
+        if (!n.inView) outView += c.triangles;
+      });
+      maxW = Math.max(maxW, w);
+      maxRaw = Math.max(maxRaw, raw);
+    };
+    await settle(lod, cam, state, count);
     // estimates are refined as results arrive: allow the skirts and a little slack
-    expect(maxTris).toBeLessThan(q.triBudget * 1.35);
+    expect(maxW).toBeLessThan(q.triBudget * 1.35);
+    expect(maxRaw).toBeLessThan(q.triBudget * T.hardBudget * 1.35);
+    expect(outView).toBeGreaterThan(0);
     expect(I.theta).toBeGreaterThan(q.pixelError);
     // the deepest nodes are the ones closest to the camera
     const nodes = [...I.nodes.values()];
@@ -264,6 +283,110 @@ describe('LodManager: screen-space error, triangle budget, occlusion', () => {
     expect(I.occ!.hull).toBe(true);
     expect(I.shown.some((c) => c.layer === 'skeleton')).toBe(false);
     expect(I.shown.some((c) => c.layer === 'body')).toBe(true);
+    lod.dispose();
+  }, 120000);
+});
+
+describe('LodManager: line of sight, seams of transparent layers', () => {
+  const low = QUALITY.find((q) => q.id === 'low')!;
+  const camAt = (p: V3, look: V3, vh = 600) => {
+    const cam = new THREE.PerspectiveCamera(70, 4 / 3, 0.0005, 50);
+    cam.position.set(p[0], p[1], p[2]);
+    cam.lookAt(look[0], look[1], look[2]);
+    cam.userData.viewportHeight = vh;
+    cam.updateMatrixWorld();
+    return cam;
+  };
+
+  /** A closed body with an L-shaped airway: up the y axis, then a branch along +x. */
+  function bentAnatomy(): Anatomy {
+    const A = anatomy();
+    const hull = S.capsule([0, 0.7, 0], [0, 1.3, 0], 0.15);
+    const airway = S.union(S.capsule([0, 0.8, 0], [0, 1.1, 0], 0.02), S.capsule([0, 1.1, 0], [0.1, 1.1, 0], 0.02));
+    const body = C(S.subtract(S.union(S.subtract(hull, S.offset(hull, -0.004)), S.offset(airway, 0.003)), airway));
+    A.layers.body = { id: 'body', root: body, solid: true, leaves: countLeaves(body) };
+    A.layers.skeleton = { id: 'skeleton', root: null, solid: true, leaves: 0 };
+    A.hull = C(hull);
+    A.lumens = C(airway);
+    A.lumenSystems = [{ id: 'air', name: 'air', module: 'test', wall: 0.003, root: C(airway) }];
+    return A;
+  }
+
+  it('noSkirts: opaque layers and glass get skirts; other transparent materials only when they declare overlaps', () => {
+    const opaque = new THREE.MeshBasicMaterial();
+    const glass = new THREE.MeshBasicMaterial({ transparent: true });
+    const xray = new THREE.MeshBasicMaterial({ transparent: true });
+    expect(noSkirts('organs', opaque)).toBe(false);
+    expect(noSkirts('glass', glass)).toBe(false);
+    expect(noSkirts('body', xray)).toBe(true);
+    xray.userData.seamOverlap = true;
+    expect(noSkirts('body', xray)).toBe(false);
+    expect(noSkirts('body', undefined)).toBe(false);
+  });
+
+  it('nodes around the bend of the camera\'s lumen are held coarser, still drawn (no holes)', async () => {
+    const state = new AppState();
+    state.effectiveScale = 0.01;
+    const branch = [0.07, 1.075, -0.025, 0.125, 1.125, 0.025];
+    const inBranch = (n: { min: number[]; size: number }) => n.min[0] < branch[3] && n.min[0] + n.size > branch[0]
+      && n.min[1] < branch[4] && n.min[1] + n.size > branch[1] && n.min[2] < branch[5] && n.min[2] + n.size > branch[2];
+    const run = async (los: boolean) => {
+      const lod = new LodManager({ scene: new THREE.Scene(), anatomy: bentAnatomy(), materials: materials(), quality: low, workers: 1 });
+      lod.tuning.los = los;
+      const I = lod as unknown as Internals;
+      const cam = camAt([0, 0.98, 0.004], [0.0, 1.2, 0.004], 900);
+      for (let i = 0; i < 2000 && !I.cav?.ready; i++) lod.update(cam, state);
+      expect(I.cav?.ready).toBe(true);
+      await settle(lod, cam, state, undefined, 20000);
+      // the panorama is cast asynchronously (in-thread here): wait for it, then settle again
+      for (let i = 0; i < 200 && los && !I.sight; i++) {
+        lod.update(cam, state);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      await settle(lod, cam, state, undefined, 20000);
+      expect(I.occ?.systems).toEqual([0]);
+      const depth = Math.max(0, ...I.shownNodes.filter(inBranch).map((n) => n.depth));
+      const tris = I.shown.reduce((t, c, i) => t + (inBranch(I.shownNodes[i]) ? c.triangles : 0), 0);
+      const shownBody = I.shown.some((c) => c.layer === 'body');
+      const r = { depth, tris, held: I.losHeld, sight: !!I.sight, los: I.shownNodes.map((n) => n.los), shownBody, branchShown: I.shownNodes.some(inBranch) };
+      lod.dispose();
+      return r;
+    };
+    const on = await run(true), off = await run(false);
+    expect(on.sight).toBe(true);
+    expect(on.held).toBeGreaterThan(0);
+    expect(on.los).toContain(false);
+    expect(on.los).toContain(true);
+    expect(off.los.every((l) => l)).toBe(true);
+    // the branch beyond the bend is drawn either way, coarser out of sight
+    expect(on.branchShown && off.branchShown).toBe(true);
+    expect(on.depth).toBeLessThanOrEqual(off.depth);
+    expect(on.tris).toBeLessThan(0.7 * off.tris);
+  }, 180000);
+
+  it('a transparent glass membrane draws skirts where LOD levels meet (watertight seams)', async () => {
+    const A = anatomy();
+    // a 1.5 mm membrane across the body, seen obliquely so that its LOD varies along it
+    const memb = C(S.box([0, 1.0, 0.16], [0.08, 0.08, 0.00075]));
+    A.layers.glass = { id: 'glass', root: memb, solid: false, leaves: countLeaves(memb) };
+    const mats = materials();
+    const state = new AppState();
+    state.xray = true;
+    state.effectiveScale = 0.01;
+    const lod = new LodManager({ scene: new THREE.Scene(), anatomy: A, materials: mats, quality: low, workers: 1 });
+    const I = lod as unknown as Internals;
+    const cam = camAt([-0.06, 0.96, 0.18], [0.05, 1.03, 0.16]);
+    await settle(lod, cam, state);
+    const glass = I.shown.filter((c) => c.layer === 'glass');
+    const depths = new Set(I.shownNodes.filter((_, i) => I.shown[i].layer === 'glass').map((n) => n.depth));
+    expect(depths.size).toBeGreaterThan(1);
+    expect(glass.some((c) => c.triangles > c.coreTriangles(true))).toBe(true);
+    // a transparent skin (x-ray) does not overlap itself
+    (mats.layers.body as THREE.Material).transparent = true;
+    lod.update(cam, state);
+    const body = I.shown.filter((c) => c.layer === 'body');
+    expect(body.length).toBeGreaterThan(0);
+    expect(body.every((c) => c.triangles === c.coreTriangles(true))).toBe(true);
     lod.dispose();
   }, 120000);
 });

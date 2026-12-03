@@ -52,7 +52,12 @@ interface CellRec {
   born: number;
   shown: number;
   used: number;
+  /** Hull depth of the cell's surface (m, clamped ±HULL_DEPTH_CAP; NaN until needed): cavity occlusion. */
+  depth: number;
 }
+
+/** Clamp of the per-instance hull depth (same as the chunk attribute). */
+export const HULL_DEPTH_CAP = 0.05;
 
 interface Seed { proto: number; ix: number; iy: number; iz: number; t: number }
 
@@ -266,6 +271,7 @@ export class MicroSystem {
         const m = rt.mesh!;
         const mat = m.instanceMatrix.array as Float32Array;
         const col = m.instanceColor!.array as Float32Array;
+        const dep = m.geometry.getAttribute('aDepth').array as Float32Array;
         nRbc = this.blood.collect(cam, R, rt.def.spacing, rt.def.size, rbcBudget, this.time, dt, t0 + BLOOD_BUDGET_MS, rbcVis,
           (x, y, z, rot, sc, tint, f) => {
             const i = rt.count;
@@ -276,6 +282,7 @@ export class MicroSystem {
             mat[o + 8] = rot[6] * k; mat[o + 9] = rot[7] * k; mat[o + 10] = rot[8] * k; mat[o + 11] = 0;
             mat[o + 12] = x - cam[0]; mat[o + 13] = y - cam[1]; mat[o + 14] = z - cam[2]; mat[o + 15] = 1;
             col[i * 3] = tint; col[i * 3 + 1] = tint; col[i * 3 + 2] = tint;
+            dep[i] = 0; // blood inside vessels: never seen through an opening
             rt.count++;
             return true;
           });
@@ -409,7 +416,7 @@ export class MicroSystem {
     const def = this.protos[p].def;
     const C = def.spacing * PATCH_CELLS;
     const cx = (ix + 0.5) * C, cy = (iy + 0.5) * C, cz = (iz + 0.5) * C;
-    const rec: CellRec = { proto: p, ix, iy, iz, cx, cy, cz, state: 0, inst: null, foreign: -1, fp: null, born: -1, shown: -1, used: this.time };
+    const rec: CellRec = { proto: p, ix, iy, iz, cx, cy, cz, state: 0, inst: null, foreign: -1, fp: null, born: -1, shown: -1, used: this.time, depth: NaN };
     const near = this.probe.nearest(cx, cy, cz, this.nearTmp);
     if (near.layer < 0 || !(Math.abs(near.d) <= 0.9 * C)) return rec;
     // tissue of the nearest surface decides the prototype; foreign tissue → seed its prototype (cheap)
@@ -455,6 +462,10 @@ export class MicroSystem {
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
     m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    // per-instance hull depth (cavity occlusion seen from outside; 0 = none)
+    const dep = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1);
+    dep.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aDepth', dep);
     m.count = 0;
     m.visible = false;
     m.raycast = () => {};
@@ -508,6 +519,13 @@ export class MicroSystem {
       const mesh = rt.mesh!;
       const mat = mesh.instanceMatrix.array as Float32Array;
       const col = mesh.instanceColor!.array as Float32Array;
+      const dep = mesh.geometry.getAttribute('aDepth').array as Float32Array;
+      if (rec.depth !== rec.depth) {
+        // hull depth at the first instance (on the surface); the cell is small against the
+        // millimetre scale of the occlusion falloff
+        const h = this.runtime.hullD(I.pos[0], I.pos[1], I.pos[2]);
+        rec.depth = Number.isFinite(h) ? Math.max(-HULL_DEPTH_CAP, Math.min(HULL_DEPTH_CAP, h)) : 0;
+      }
       const wave = !!rt.def.wave;
       const d0 = di;
       di += I.n;
@@ -541,6 +559,7 @@ export class MicroSystem {
         mat[o + 12] = dx; mat[o + 13] = dy; mat[o + 14] = dz; mat[o + 15] = 1;
         const co = rt.count * 3;
         col[co] = I.col[i * 3]; col[co + 1] = I.col[i * 3 + 1]; col[co + 2] = I.col[i * 3 + 2];
+        dep[rt.count] = rec.depth;
         rt.count++;
         total++;
       }
@@ -564,6 +583,10 @@ export class MicroSystem {
       c.clearUpdateRanges();
       c.addUpdateRange(0, rt.count * 3);
       c.needsUpdate = true;
+      const d = m.geometry.getAttribute('aDepth') as THREE.InstancedBufferAttribute;
+      d.clearUpdateRanges();
+      d.addUpdateRange(0, rt.count);
+      d.needsUpdate = true;
     }
   }
 

@@ -165,12 +165,12 @@ function pois(w: Record<string, V3>, line: (id: string) => V3[], aorta: V3[]): P
     },
     {
       id: 'cardio_ivc', name: 'Нижняя полая вена у печени', group: 'cardio',
-      pos: at(ivc.filter((p) => p[1] > 1.10 && p[1] < 1.13), 0.5), look: at(ivc.filter((p) => p[1] > 1.15), 0.4), scale: 0.0025,
+      pos: at(ivc.filter((p) => p[1] > 1.13 && p[1] < 1.16), 0.5), look: at(ivc.filter((p) => p[1] > 1.18), 0.25), scale: 0.0025,
       desc: 'Нижняя полая вена поднимается к сердцу в борозде на задней поверхности печени. Чуть выше в неё открываются печёночные вены.',
     },
     {
       id: 'cardio_pulmonary_trunk', name: 'Лёгочный ствол', group: 'cardio',
-      pos: PT_PTS[1], look: PT_PTS[3], scale: 0.0025,
+      pos: PT_PTS[1], look: PT_PTS[PT_PTS.length - 1], scale: 0.0025,
       desc: 'Лёгочный ствол несёт венозную кровь к лёгким и делится на правую и левую лёгочные артерии.',
     },
     {
@@ -190,11 +190,11 @@ function pois(w: Record<string, V3>, line: (id: string) => V3[], aorta: V3[]): P
       desc: 'Ствол левой коронарной артерии делится на переднюю межжелудочковую и огибающую ветви, питающие миокард.',
     },
     {
-      // free pocket (≈ 9 mm) behind the right costal cartilages above the diaphragm, found with a
-      // visibility search: the longest unobstructed view of the sternocostal surface of the heart
+      // free pocket (≈ 9 mm) in the left anterior costodiaphragmatic recess, behind the 7th–8th ribs and
+      // the costal cartilages, beside the apex (the heart rests on the diaphragm: nothing is free below it)
       id: 'cardio_heart_outside', name: 'Сердце снаружи', group: 'cardio',
-      pos: [-0.025, 1.175, 0.095], look: [0.045, 1.250, 0.065], scale: 0.0016,
-      desc: 'Вид на грудино-рёберную поверхность сердца из грудной полости, снизу справа: правый желудочек, передняя межжелудочковая борозда с жиром и коронарными сосудами, рядом — лёгкое и рёберные хрящи.',
+      pos: [0.104, 1.204, 0.078], look: [0.022, 1.250, 0.070], scale: 0.0016,
+      desc: 'Вид на сердце из левой половины грудной полости, сбоку и снизу: левый желудочек с верхушкой сердца, по его переднему краю — передняя межжелудочковая борозда с одноимённой ветвью левой коронарной артерии и большой веной сердца. Спереди — ребро и рёберные хрящи, сзади — левое лёгкое.',
     },
     {
       id: 'cardio_heart_front', name: 'Сердце в грудной клетке (без кожи и костей)', group: 'cardio',

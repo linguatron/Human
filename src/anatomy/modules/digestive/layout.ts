@@ -62,30 +62,46 @@ export const PHARYNX_PROXY = {
 
 // ───────────────────────────── oesophagus & stomach ─────────────────────────────
 
-/** Oesophagus centreline: a short overlap into the laryngopharynx, then the canonical corridor. */
+/**
+ * Cardia (oesophagogastric junction): ≈ T11, 2.5–3 cm left of the midline, just below the left
+ * part of the diaphragm. Refined from DIGESTIVE.cardia, which sits ≈ 5 cm lower: the diaphragm
+ * now supports the heart (central tendon ≈ LUNGS.centralTendonY), so the hiatus and the cardia rise.
+ */
+export const CARDIA: V3 = [0.0285, 1.1660, -0.0070];
+
+/**
+ * Oesophagus centreline: a short overlap into the laryngopharynx, the canonical corridor down to
+ * the oesophageal hiatus (≈ 1.18–1.19, in the right crus in front of the aorta), then the short
+ * abdominal part (≈ 1.5–2 cm) curving forwards and to the left into the cardia.
+ */
 export const ESOPHAGUS: V3[] = [
   [0, 1.4900, -0.0035],
-  ...DIGESTIVE.esophagus,
-  DIGESTIVE.cardia,
+  ...DIGESTIVE.esophagus.slice(0, 6), // down to [0.010, 1.20, -0.018] above the hiatus
+  [0.0165, 1.1785, -0.0125],
+  CARDIA,
 ];
 export const ESOPHAGUS_R = 0.0068;
 
 /**
  * Stomach: centreline from the cardia along the greater/lesser curvature to the pylorus with
- * lumen radii; the fundus is a separate dome. The fundus centre is lowered (DIGESTIVE.fundus
- * would put the fundus wall above the left diaphragm dome).
+ * lumen radii; the fundus is a separate dome filling the space under the left dome of the
+ * diaphragm (gut.ts trims its top to the dome, FUNDUS_GAP: the wall stays ≈ 2 mm below the muscle
+ * sheet). The antrum and the pylorus keep the shared landmarks' positions; the cardia, fundus and
+ * upper body follow the raised diaphragm.
  */
 export const STOMACH = {
   path: [
-    [0.0360, 1.1190, -0.0080], [0.0540, 1.1120, 0.0000], [0.0675, 1.0985, 0.0130], [0.0700, 1.0830, 0.0300],
-    [0.0600, 1.0740, 0.0460], [0.0400, 1.0695, 0.0555], [0.0180, 1.0650, 0.0590], [0.0010, 1.0600, 0.0565],
+    CARDIA, [0.0480, 1.1570, 0.0015], [0.0690, 1.1420, 0.0140], [0.0750, 1.1170, 0.0270], [0.0720, 1.0940, 0.0380],
+    [0.0600, 1.0780, 0.0485], [0.0400, 1.0695, 0.0555], [0.0180, 1.0650, 0.0590], [0.0010, 1.0600, 0.0565],
     [-0.0095, 1.0545, 0.0530], [-0.0145, 1.0505, 0.0500],
   ] as V3[],
-  radii: [0.0090, 0.0200, 0.0270, 0.0280, 0.0240, 0.0195, 0.0155, 0.0115, 0.0075, 0.0046],
-  fundus: { c: [0.0610, 1.1230, -0.0090] as V3, r: [0.0235, 0.0200, 0.0215] as V3 },
+  radii: [0.0090, 0.0195, 0.0275, 0.0300, 0.0280, 0.0240, 0.0195, 0.0155, 0.0115, 0.0075, 0.0046],
+  fundus: { c: [0.0720, 1.1760, -0.0110] as V3, r: [0.0350, 0.0330, 0.0350] as V3 },
   pylorus: [-0.0145, 1.0505, 0.0500] as V3,
   wall: 0.003,
 };
+/** The fundus lumen stays this far inside the diaphragm's dome body (sheet half 1.5 + wall 3 + gap 2 mm). */
+export const FUNDUS_GAP = 0.0065;
 
 // ───────────────────────────── duodenum ─────────────────────────────
 
@@ -175,8 +191,9 @@ export const GALLBLADDER = {
 /** Porta hepatis (where the bile ducts leave the liver). */
 export const PORTA: V3 = [-0.0300, 1.0800, 0.0200];
 
+/** Spleen under the posterior part of the left dome (its diaphragmatic surface is trimmed to it). */
 export const SPLEEN = {
-  c: [0.1010, 1.1080, -0.0560] as V3,
+  c: [0.1000, 1.1480, -0.0520] as V3,
   /** long axis (along the 10th rib), thickness axis (diaphragmatic surface normal). */
   long: norm([0.30, -0.55, 0.78]) as V3,
   thick: norm([0.85, 0.15, -0.50]) as V3,
@@ -189,7 +206,7 @@ export const PANCREAS: { p: V3; r: number }[] = [
   { p: [-0.0100, 1.0510, 0.0200], r: 0.0092 },  // neck
   { p: [0.0200, 1.0610, 0.0120], r: 0.0092 },   // body (in front of the aorta)
   { p: [0.0500, 1.0710, -0.0100], r: 0.0086 },  // body
-  { p: [0.0800, 1.0840, -0.0320], r: 0.0070 },  // tail → splenic hilum
+  { p: [0.0800, 1.0920, -0.0330], r: 0.0070 },  // tail → splenic hilum
 ];
 
 // ───────────────────────────── urinary ─────────────────────────────
@@ -208,15 +225,10 @@ export const BLADDER = { c: [0, 0.8820, 0.0380] as V3, r: [0.0265, 0.0185, 0.021
 // ───────────────────────────── neighbours (keep-outs) ─────────────────────────────
 
 /**
- * Copy of the respiratory module's diaphragm "dome body" (respiratory/thorax.ts → domeBody()):
- * the solid region BELOW the upper surface of the muscle sheet (sheet = ±1.5 mm around it).
- * Abdominal organs are trimmed to offset(domeBody, −DIAPHRAGM_GAP) so they hug the domes.
+ * The diaphragm is NOT copied here any more: abdominal organs are trimmed to
+ * offset(domeBody, −DIAPHRAGM_GAP), where domeBody() is imported from the respiratory module
+ * (respiratory/thorax.ts — the solid region BELOW the upper surface of the muscle sheet, the sheet
+ * being ±1.5 mm around it), so the organs always hug the current domes and the central tendon.
  */
-export const DIAPHRAGM_DOMES = {
-  right: { c: [-0.058, 1.172 - 0.178, 0.004] as V3, r: [0.088, 0.178, 0.118] as V3 },
-  left: { c: [0.062, 1.158 - 0.172, -0.002] as V3, r: [0.086, 0.172, 0.114] as V3 },
-  tendon: { c: [0.0, 1.150 - 0.110, 0.020] as V3, r: [0.060, 0.110, 0.088] as V3 },
-  k: 0.022,
-};
 /** Sheet half-thickness (1.5 mm) + 2.5 mm gap. */
 export const DIAPHRAGM_GAP = 0.004;
