@@ -33,8 +33,9 @@ import type { AppState } from '../app/state';
 import { getActiveRenderer } from './renderer';
 import { StudioBackground } from './background';
 import { createStudioEnvironment, STUDIO_DIRS } from './environment';
-import { LIGHT_SOFT } from './shaderUtil';
+import { LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
 import { ExposureMeter } from './exposureMeter';
+import { eyeApexDepth, eyeStrength } from './cavity';
 
 /** Tunables (exported for tests). */
 export const LIGHT = {
@@ -72,6 +73,19 @@ export const LIGHT = {
   exposureDown: 0.12,
   /** A camera jump of more than this (× scale) in one frame snaps the exposure (teleport). */
   exposureSnapJump: 6,
+  /**
+   * Studio lights (× (1 − inside)) or headlamp (× inside × lampOn) at or below this share of their
+   * full intensity are compiled out of the tissue programs (LIGHT_SETS; < 1/1000: invisible).
+   */
+  setEps: 1e-3,
+  /** After a jump (teleport) the studio ↔ endoscope blend follows insideness unsmoothed for this long (s). */
+  jumpFollow: 0.6,
+  /**
+   * Inside an eyeball the headlamp takes over between these depths (m) behind the corneal apex: the
+   * anterior chamber, the pupil and the lens are lit through the transparent cornea (studio light),
+   * the vitreous chamber behind the lens (from ≈ 7.5 mm) only by the lamp.
+   */
+  eyeLampDepth: [0.006, 0.009] as [number, number],
 };
 
 /** state.wallDist at or above this (m) is the "nothing measured / nothing near" value. */
@@ -112,6 +126,8 @@ export class Lighting {
   private readonly lastCam = new THREE.Vector3(NaN, NaN, NaN);
   private lastScale = NaN;
   private initialised = false;
+  /** Seconds left in which `inside` follows its target without smoothing (after a jump). */
+  private followFast = 0;
   private readonly tmpV = new THREE.Vector3();
   private readonly tmpC = new THREE.Color();
   private readonly tmpC2 = new THREE.Color();
@@ -201,15 +217,22 @@ export class Lighting {
       camera.add(this.lamp, this.lamp.target, this.lampFill);
     }
 
-    const targetInside = THREE.MathUtils.clamp(state.insideness, 0, 1);
+    camera.getWorldPosition(this.tmpV);
+    // teleport / big jump / big scale step (also the first frame): snap instead of adapting
+    const jumped = this.detectJump(this.tmpV, s);
+    if (jumped) this.followFast = LIGHT.jumpFollow;
+    const targetInside = Lighting.insideFor(state.insideness, this.tmpV, s);
     const targetLamp = state.headlamp ? 1 : 0;
     if (!this.initialised) {
       this.inside = targetInside;
       this.lampOn = targetLamp;
     } else {
-      this.inside += (targetInside - this.inside) * damp(5, dt);
+      // right after a jump (screen black, fading in) follow insideness directly: it settles within
+      // ~0.25 s, and the image-based meter can only start once the lamp is on
+      this.inside += (targetInside - this.inside) * (this.followFast > 0 ? 1 : damp(5, dt));
       this.lampOn += (targetLamp - this.lampOn) * damp(10, dt);
     }
+    this.followFast = Math.max(0, this.followFast - dt);
     if (Math.abs(this.inside - targetInside) < 1e-4) this.inside = targetInside;
     const inside = this.inside, out = 1 - inside;
 
@@ -246,8 +269,8 @@ export class Lighting {
     // (d_ref² + r0²) keeps the irradiance at the reference distance unchanged by the softening
     const r0 = LIGHT.lampSoft * s;
     LIGHT_SOFT.value = r0 * r0;
-    const snapped = this.updateExposure(camera, state, s, lamp, dt);
-    const metered = this.meter ? this.meter.update(dt, lamp > 0.9, snapped) : 1;
+    this.updateExposure(state, s, lamp, dt, jumped);
+    const metered = this.meter ? this.meter.update(dt, lamp > 0.9, jumped) : 1;
     const lampI = LIGHT.lampIrradiance * (ref * ref + r0 * r0) * this.exposure * metered;
     this.lamp.intensity = lampI * lamp;
     this.lamp.distance = s * LIGHT.rangeK;
@@ -261,6 +284,8 @@ export class Lighting {
     this.lampFill.decay = 2;
     this.lampFill.position.set(fo[0] * s, fo[1] * s, fo[2] * s);
     this.ambient.intensity = inside * THREE.MathUtils.lerp(LIGHT.ambientLampOff, LIGHT.ambientLampOn, this.lampOn);
+    // lights below LIGHT.setEps of their full intensity are compiled out of the tissue programs
+    setLightSet(Lighting.lightSetFor(inside, this.lampOn));
 
     // ── fog + background ──
     this.fog.density = inside / (s * LIGHT.fogK);
@@ -269,6 +294,30 @@ export class Lighting {
     const hor = this.tmpC2.copy(OUT_HORIZON).lerp(IN_FOG, inside);
     const bot = this.tmpC3.copy(OUT_BOTTOM).lerp(IN_FOG, inside);
     this.background.update(camera, top, hor, bot, 0.35 * out);
+  }
+
+  /** Light set the tissue programs need for an inside blend and headlamp blend (see LIGHT_SETS). */
+  static lightSetFor(inside: number, lampOn: number): (typeof LIGHT_SETS)[keyof typeof LIGHT_SETS] {
+    const studio = 1 - inside > LIGHT.setEps, lamp = inside * lampOn > LIGHT.setEps;
+    return studio && lamp ? LIGHT_SETS.ALL : studio ? LIGHT_SETS.STUDIO : LIGHT_SETS.LAMP;
+  }
+
+  /**
+   * Studio ↔ endoscope blend target for a camera at p (observer size s): state.insideness, or 1
+   * inside an eyeball. The front half of each globe lies OUTSIDE the body hull (eyeball pocket), so
+   * insideness is only ≈ 0.3 in the vitreous and the studio key light kept lighting the fundus at
+   * ≈ 70 % (clipping); the vitreous chamber is a closed cavity like any other — the same eye gate as
+   * the cavity occlusion (eyeStrength: 0 within the corneal-apex sphere, 1 beyond one observer size
+   * outside it) switches it to the headlamp, behind the lens only (LIGHT.eyeLampDepth): the anterior
+   * chamber is lit through the transparent cornea.
+   */
+  static insideFor(insideness: number, p: THREE.Vector3, s: number): number {
+    let inEye = 0;
+    for (const i of [0, 1]) {
+      const d = THREE.MathUtils.smoothstep(eyeApexDepth(i, p), LIGHT.eyeLampDepth[0], LIGHT.eyeLampDepth[1]);
+      inEye = Math.max(inEye, (1 - eyeStrength(i, p, s)) * d);
+    }
+    return THREE.MathUtils.clamp(Math.max(insideness, inEye), 0, 1);
   }
 
   /**
@@ -283,25 +332,26 @@ export class Lighting {
     return THREE.MathUtils.clamp(x, LIGHT.exposureMin, LIGHT.exposureMax);
   }
 
-  /** Distance-based stage of the auto-exposure. Returns true when it snapped (teleport, big jump). */
-  private updateExposure(camera: THREE.Camera, state: AppState, s: number, lamp: number, dt: number): boolean {
+  /** True on the first frame, a teleport / big jump (> exposureSnapJump × scale) or a big scale step. */
+  private detectJump(p: THREE.Vector3, s: number): boolean {
+    const jump = p.distanceTo(this.lastCam);
+    const scaleJump = Math.abs(Math.log(s / this.lastScale));
+    this.lastCam.copy(p);
+    this.lastScale = s;
+    return !(jump <= LIGHT.exposureSnapJump * s) || !(scaleJump < 0.7);
+  }
+
+  /** Distance-based stage of the auto-exposure (snaps on jumps and while the lamp is nearly off). */
+  private updateExposure(state: AppState, s: number, lamp: number, dt: number, jumped: boolean): void {
     const target = Lighting.exposureFor(state.wallDist, s);
     this.exposureTarget = target;
-    camera.getWorldPosition(this.tmpV);
-    const jump = this.tmpV.distanceTo(this.lastCam);
-    const scaleJump = Math.abs(Math.log(s / this.lastScale));
-    this.lastCam.copy(this.tmpV);
-    this.lastScale = s;
-    // snap: first frame, teleport / big jump, big scale step, or while the lamp is (nearly) off
-    const jumped = !(jump <= LIGHT.exposureSnapJump * s) || !(scaleJump < 0.7);
     if (jumped || lamp < 0.02) {
       this.exposure = target;
-      return jumped;
+      return;
     }
     const tau = target < this.exposure ? LIGHT.exposureDown : LIGHT.exposureUp;
     const k = 1 - Math.exp(-dt / tau);
     this.exposure = Math.exp(Math.log(this.exposure) + (Math.log(target) - Math.log(this.exposure)) * k);
-    return false;
   }
 
   dispose(): void {

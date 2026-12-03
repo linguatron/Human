@@ -5,7 +5,7 @@ import { compile } from '../src/sdf/compile';
 import { evalD } from '../src/sdf/evalScalar';
 import { CH } from '../src/sdf/evalBatch';
 import type { CNode, SdfNode, V3 } from '../src/sdf/types';
-import { ChunkMesher, DEPTH_CAP, EXPOSE_CELLS, EXPOSE_MIN, FACE_CLASSES, INDEX_CLASSES, INTERIOR, OCC_CAP, newTiming, type ChunkMeshData } from '../src/meshing/chunkMesher';
+import { ChunkMesher, DEPTH_CAP, EXPOSE_CELLS, EXPOSE_MIN, FACE_CLASSES, INDEX_CLASSES, INTERIOR, OCC_CAP, OPEN_EPS, OPEN_NONE, newTiming, type ChunkMeshData } from '../src/meshing/chunkMesher';
 import { ChunkMesh } from '../src/meshing/chunkMesh';
 import { transferables, type MeshResponse } from '../src/meshing/protocol';
 
@@ -172,5 +172,92 @@ describe('exposure: interior faces (deep below the hull, away from every lumen)'
     const plain = new ChunkMesher(channels, patterns, 0, hull, 0, [hull, lumen]).meshLayer(wall, min, 0.04, 24).mesh!;
     expect(plain.classStart[INDEX_CLASSES]).toBe(plain.classStart[FACE_CLASSES]);
     expect(plain.index.length).toBe(data.index.length);
+  });
+});
+
+describe('opening attribute per vertex (aOpen = 2 + n · ĝ)', () => {
+  // a spherical "body" with a hollow: the outer skin faces out (3), the inner wall into the body (1)
+  const hull = C(S.sphere([0, 0, 0], 0.04));
+  const shell = C(S.subtract(S.sphere([0, 0, 0], 0.035), S.sphere([0, 0, 0], 0.025)));
+  // a nostril-like pit in the skin: its floor faces outwards again, its side walls sideways
+  const pitted = C(S.subtract(S.sphere([0, 0, 0], 0.04), S.capsule([0, 0, 0.05], [0, 0, 0.034], 0.004)));
+
+  it('equals 2 + clamp(n · ĝ, −1, 1) with the analytic hull gradient of a sphere', () => {
+    const min: V3 = [-0.045, -0.045, -0.045];
+    const m = new ChunkMesher(channels, patterns, 0, hull).meshLayer(shell, min, 0.09, 40).mesh!;
+    expect(m.open).toBeInstanceOf(Float32Array);
+    expect(m.open.length).toBe(m.vertexCount);
+    let outer = 0, inner = 0, worst = 0;
+    for (let v = 0; v < m.vertexCount; v++) {
+      const p = wpos(m, min, v), r = Math.hypot(p[0], p[1], p[2]);
+      const c = (m.normal[v * 3] * p[0] + m.normal[v * 3 + 1] * p[1] + m.normal[v * 3 + 2] * p[2]) / r;
+      const want = 2 + Math.max(-1, Math.min(1, c));
+      worst = Math.max(worst, Math.abs(m.open[v] - want));
+      if (r > 0.03) { outer++; expect(m.open[v]).toBeGreaterThan(2.99); } else { inner++; expect(m.open[v]).toBeLessThan(1.01); }
+    }
+    expect(worst).toBeLessThan(2e-3);
+    expect(outer).toBeGreaterThan(100);
+    expect(inner).toBeGreaterThan(100);
+  });
+
+  it('tells the inside of an opening from the skin around it', () => {
+    const min: V3 = [-0.01, -0.01, 0.03];
+    const t = newTiming();
+    const m = new ChunkMesher(channels, patterns, 0, hull).meshLayer(pitted, min, 0.02, 32, t).mesh!;
+    expect(t.evalsOpen).toBeGreaterThan(0);
+    let walls = 0, skin = 0, floor = 0;
+    for (let v = 0; v < m.vertexCount; v++) {
+      const p = wpos(m, min, v), rr = Math.hypot(p[0], p[1]);
+      if (rr > 0.0045 && Math.hypot(p[0], p[1], p[2]) > 0.0399) { skin++; expect(m.open[v]).toBeGreaterThan(2.95); }
+      else if (rr > 0.0038 && rr < 0.0042 && p[2] > 0.035 && p[2] < 0.038) { walls++; expect(Math.abs(m.open[v] - 2)).toBeLessThan(0.25); }
+      else if (rr < 0.001 && p[2] < 0.0305) { floor++; expect(m.open[v]).toBeGreaterThan(2.9); }
+      // everywhere: the analytic gradient of the spherical hull (one-sided taps OPEN_EPS away: the
+      // direction errs by up to ≈ OPEN_EPS / radius, which shows on surfaces seen edge-on)
+      const r = Math.hypot(p[0], p[1], p[2]);
+      const c = (m.normal[v * 3] * p[0] + m.normal[v * 3 + 1] * p[1] + m.normal[v * 3 + 2] * p[2]) / r;
+      expect(Math.abs(m.open[v] - (2 + c))).toBeLessThan(OPEN_EPS / r);
+    }
+    expect(skin).toBeGreaterThan(50);
+    expect(walls).toBeGreaterThan(10);
+    expect(floor).toBeGreaterThan(3);
+  });
+
+  it('is exactly 2 where the depth is at the cap (FULL / EMPTY chunks and vertices), without a hull', () => {
+    const big = C(S.smooth(0.02, S.sphere([0, 0, 0], 0.1), S.sphere([0.09, 0.03, 0], 0.05), S.sphere([-0.05, -0.08, 0.02], 0.04)));
+    const m = new ChunkMesher(channels, patterns, 0, big);
+    const t = newTiming();
+    const far = m.meshLayer(C(S.sphere([0.4, 0, 0], 0.01)), [0.38, -0.02, -0.02], 0.04, 16, t).mesh!;
+    const deep = m.meshLayer(C(S.sphere([-0.02, 0.01, 0], 0.006)), [-0.03, 0, -0.01], 0.02, 16, t).mesh!;
+    expect(t.evalsDepth).toBe(0);
+    expect(t.evalsOpen).toBe(0);
+    expect(Array.from(new Set(far.open))).toEqual([OPEN_NONE]);
+    expect(Array.from(new Set(deep.open))).toEqual([OPEN_NONE]);
+    // a chunk spanning deep inside to far outside: capped vertices get 2, the others a direction
+    const rod = C(S.capsule([-0.02, 0.0, 0.0], [0.22, 0.01, 0.0], 0.012));
+    const r = m.meshLayer(rod, [-0.04, -0.06, -0.06], 0.3, 32).mesh!;
+    let capped = 0, free = 0;
+    for (let v = 0; v < r.vertexCount; v++) {
+      if (Math.abs(r.depth[v]) >= Math.fround(DEPTH_CAP)) { capped++; expect(r.open[v]).toBe(OPEN_NONE); }
+      else { free++; expect(r.open[v]).toBeGreaterThanOrEqual(1); expect(r.open[v]).toBeLessThanOrEqual(3); }
+    }
+    expect(capped).toBeGreaterThan(0);
+    expect(free).toBeGreaterThan(0);
+    const none = new ChunkMesher(channels, patterns).meshLayer(rod, [0.08, -0.02, -0.02], 0.04, 16).mesh!;
+    expect(Array.from(new Set(none.open))).toEqual([OPEN_NONE]);
+  });
+
+  it('becomes the aOpen attribute (itemSize 1), is transferred and counted in the bytes', () => {
+    const min: V3 = [-0.045, -0.045, -0.045];
+    const data = new ChunkMesher(channels, patterns, 0, hull).meshLayer(shell, min, 0.09, 24).mesh!;
+    const msg: MeshResponse = { type: 'result', id: 1, res: 24, results: [{ layer: 'organs', empty: false, mesh: data }], ms: 0 };
+    expect(transferables(msg)).toContain(data.open.buffer);
+    const c = new ChunkMesh(data, min, 24, 'organs', new THREE.MeshBasicMaterial());
+    const a = c.geometry.getAttribute('aOpen') as THREE.BufferAttribute;
+    expect(a.itemSize).toBe(1);
+    expect(a.count).toBe(data.vertexCount);
+    expect(a.array).toBe(data.open);
+    const sum = data.position.byteLength + data.normal.byteLength + data.color.byteLength + data.mat.byteLength +
+      data.depth.byteLength + data.open.byteLength + data.index.byteLength;
+    expect(c.bytes).toBeGreaterThanOrEqual(sum);
   });
 });

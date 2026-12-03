@@ -8,7 +8,8 @@
  * Landmark deviations (see report): the brain envelope (temporal lobe) comes down to
  * y ≈ 1.633 above the labyrinth, so the vestibule is lowered by ~1.8 mm and the semicircular
  * canal cluster is moved postero-laterally/down from EAR.semicircular to keep every inner-ear
- * lumen ≥ 3 mm below brainEnvelope().
+ * lumen ≥ 3 mm below brainEnvelope(). (Written when the ear sat 10 mm higher; since the face
+ * proportion pass lowered the EAR landmarks with the eyes, the margin is ≈ 10 mm larger.)
  */
 import type { V3, M3 } from '../../../sdf/types';
 import { add, sub, mul, norm, cross, dot, frame, len } from '../../../sdf/math';

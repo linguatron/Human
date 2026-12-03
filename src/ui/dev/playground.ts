@@ -4,7 +4,7 @@
  * Open http://localhost:5173/src/ui/dev/playground.html with `npx vite`.
  * Not part of the production build (vite builds index.html only).
  *
- * Query params: ?region=lumen|cavity|solid|outside  ?flying=1  ?open=teleport|settings|help|info
+ * Query params: ?region=lumen|cavity|solid|outside  ?aim=1  ?flying=1  ?open=teleport|settings|help|info
  *               ?loading=1 (keep the loading screen)  ?fresh=1 (forget localStorage flags)
  */
 import '../styles.css';
@@ -111,6 +111,8 @@ if (r && regions[r]) {
 } else {
   state.set('region', regions.outside);
 }
+// «в прицеле»: the HUD names the structure under the crosshair (outside / cavity only)
+if (q.get('aim')) state.set('aim', { lid: 4, label: LABELS[3], layer: 'organs', dist: 0.05 });
 if (q.get('flying')) state.set('flying', true);
 document.addEventListener('keydown', (e) => {
   // minimal stand-ins for App hotkeys

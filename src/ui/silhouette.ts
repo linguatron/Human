@@ -142,9 +142,9 @@ function sideBody(): MapShape[] {
   // head + neck profile (nose, lips and chin follow HEAD landmarks)
   out.push(poly([
     [HEAD.vertex[2], HEAD.vertex[1]], [0.03, 1.744], [0.062, 1.724], [0.083, 1.695],
-    [HEAD.glabella[2], HEAD.glabella[1]], [HEAD.nasion[2], HEAD.nasion[1]], [0.097, 1.64], [0.11, 1.618],
-    [HEAD.noseTip[2], HEAD.noseTip[1]], [0.112, 1.595], [HEAD.subnasale[2], HEAD.subnasale[1]],
-    [0.098, 1.576], [0.100, 1.568], [0.094, HEAD.mouthCenter[1]], [0.097, 1.554], [0.089, 1.541],
+    [HEAD.glabella[2], HEAD.glabella[1]], [HEAD.nasion[2], HEAD.nasion[1]], [0.088, 1.64], [0.104, 1.618],
+    [HEAD.noseTip[2], HEAD.noseTip[1]], [0.110, 1.589], [HEAD.subnasale[2], HEAD.subnasale[1]],
+    [0.098, 1.576], [0.100, 1.568], [0.094, HEAD.mouthCenter[1]], [0.095, 1.554], [0.089, 1.541],
     [HEAD.chin[2], HEAD.chin[1]], [0.080, 1.512], [0.05, 1.5], [0.044, 1.48], [0.046, 1.44],
     [-0.062, 1.44], [-0.06, 1.48], [-0.062, 1.53], [-0.082, 1.57], [-0.098, 1.6], [-0.107, 1.64],
     [-0.105, 1.68], [-0.092, 1.715], [-0.062, 1.74],

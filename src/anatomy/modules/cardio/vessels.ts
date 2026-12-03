@@ -157,18 +157,21 @@ function abdominalBranches(): Vessel[] {
     [0.0034, 0.0033, 0.0032], ['ao_abd', 'cha', 'splenic_a', 'lga']));
   out.push(ves('cha', 'cardio_cha', 'arteries_small', [tri, [0.0040, 1.1070, -0.0060], [-0.0090, 1.1030, -0.0020], [-0.0200, 1.0980, 0.0030]],
     [0.0024, 0.0023, 0.0022, 0.0021], ['celiac']));
-  out.push(ves('splenic_a', 'cardio_splenic_a', 'arteries_small', [tri, [0.0290, 1.1060, -0.0190], [0.0410, 1.1030, -0.0280], [0.0510, 1.1000, -0.0330]],
-    [0.0024, 0.0023, 0.0022, 0.0021], ['celiac']));
+  // splenic artery: along the upper border of the pancreas, in front of the left renal vessels and the
+  // upper pole of the left kidney, into the hilum of the spleen
+  out.push(ves('splenic_a', 'cardio_splenic_a', 'arteries_small', [tri, [0.0290, 1.1080, -0.0190], [0.0410, 1.1120, -0.0250], [0.0510, 1.1160, -0.0290], [0.0640, 1.1240, -0.0330], [0.0780, 1.1320, -0.0370], [0.0900, 1.1390, -0.0410], [0.0970, 1.1440, -0.0440]],
+    [0.0024, 0.0023, 0.0022, 0.0021, 0.0021, 0.0020, 0.0019, 0.0018], ['celiac']));
   out.push(ves('lga', 'cardio_lga', 'arteries_small', [tri, [0.0180, 1.1140, -0.0060], [0.0210, 1.1180, -0.0030]],
     [0.0016, 0.0015, 0.0013], ['celiac']));
   // superior mesenteric artery: leaves at a steep angle, the left renal vein passes beneath it
   out.push(ves('sma', 'cardio_sma', 'arteries', [origin([0.0155, 1.099, -0.030], FWD, 0.5), [0.0150, 1.0920, -0.0100], [0.0135, 1.0780, 0.0060], [0.0120, 1.0550, 0.0130]],
     [0.0034, 0.0033, 0.0031, 0.0029], ['ao_abd']));
-  // renal arteries (L1/L2): the right one passes behind the IVC
-  out.push(ves('renal_a_r', 'cardio_renal_a_r', 'arteries', [origin([0.010, 1.075, -0.027], [-1, 0, -0.3], 0.5), [-0.0060, 1.0700, -0.0340], [-0.0200, 1.0600, -0.0400], [-0.0340, 1.0450, -0.0460], [-0.0440, 1.0330, -0.0510], [-0.0490, 1.0280, -0.0545]],
-    [0.0028, 0.0028, 0.0027, 0.0026, 0.0025, 0.0024], ['ao_abd']));
-  out.push(ves('renal_a_l', 'cardio_renal_a_l', 'arteries', [origin([0.016, 1.078, -0.027], [1, 0, -0.3], 0.5), [0.0300, 1.0720, -0.0340], [0.0400, 1.0580, -0.0420], [0.0470, 1.0460, -0.0500], [0.0525, 1.0400, -0.0545]],
-    [0.0028, 0.0028, 0.0027, 0.0026, 0.0024], ['ao_abd']));
+  // renal arteries (L1/L2, just below the SMA, to the hila at L1 / L1–L2): both pass in front of the
+  // diaphragmatic crura, the right one behind the IVC and the right renal vein
+  out.push(ves('renal_a_r', 'cardio_renal_a_r', 'arteries', [origin([0.012, 1.094, -0.028], [-1, 0, -0.25], 0.5), [-0.0040, 1.0950, -0.0305], [-0.0160, 1.0975, -0.0345], [-0.0280, 1.1000, -0.0400], [-0.0370, 1.1020, -0.0460], [-0.0440, 1.1040, -0.0525], [-0.0510, 1.1065, -0.0570], [-0.0580, 1.1090, -0.0590]],
+    [0.0028, 0.0028, 0.0027, 0.0026, 0.0025, 0.0024, 0.0023, 0.0022], ['ao_abd']));
+  out.push(ves('renal_a_l', 'cardio_renal_a_l', 'arteries', [origin([0.016, 1.096, -0.028], [1, 0, -0.3], 0.5), [0.0300, 1.0985, -0.0370], [0.0375, 1.1050, -0.0460], [0.0440, 1.1140, -0.0535], [0.0510, 1.1200, -0.0575], [0.0580, 1.1240, -0.0590]],
+    [0.0028, 0.0028, 0.0027, 0.0026, 0.0024, 0.0023], ['ao_abd']));
   return out;
 }
 
@@ -285,11 +288,12 @@ function veins(): Vessel[] {
   out.push(ves('hv_r', 'cardio_hepatic_v', 'veins', [[-0.0240, 1.1880, 0.0110], [-0.0450, 1.1820, 0.0110], [-0.0680, 1.1700, 0.0120]], [0.0045, 0.0040, 0.0034], ['ivc']));
   out.push(ves('hv_m', 'cardio_hepatic_v', 'veins', [[-0.0220, 1.1910, 0.0170], [-0.0300, 1.1820, 0.0330], [-0.0350, 1.1680, 0.0480]], [0.0040, 0.0036, 0.0030], ['ivc']));
   out.push(ves('hv_l', 'cardio_hepatic_v', 'veins', [[-0.0180, 1.1925, 0.0150], [-0.0040, 1.1870, 0.0270], [0.0100, 1.1780, 0.0380]], [0.0036, 0.0032, 0.0028], ['ivc']));
-  // renal veins: the left one passes between the aorta and the superior mesenteric artery
-  out.push(ves('renal_v_r', 'cardio_renal_v_r', 'veins', [[-0.0470, 1.0160, -0.0450], [-0.0390, 1.0240, -0.0380], [-0.0310, 1.0310, -0.0300], [-0.0250, 1.0360, -0.0220]],
-    [0.0042, 0.0044, 0.0045, 0.0046], ['ivc']));
-  out.push(ves('renal_v_l', 'cardio_renal_v_l', 'veins', [[0.0510, 1.0290, -0.0460], [0.0420, 1.0420, -0.0390], [0.0320, 1.0620, -0.0150], [0.0160, 1.0680, -0.0050], [0.0000, 1.0670, -0.0045], [-0.0140, 1.0620, -0.0110], [-0.0250, 1.0580, -0.0180]],
-    [0.0040, 0.0041, 0.0042, 0.0042, 0.0043, 0.0044, 0.0046], ['ivc']));
+  // renal veins (in front of the arteries at the hila): the right one short, the left one long, down
+  // and across in front of the aorta, between it and the superior mesenteric artery (≈ L2)
+  out.push(ves('renal_v_r', 'cardio_renal_v_r', 'veins', [[-0.0590, 1.1080, -0.0500], [-0.0470, 1.0970, -0.0410], [-0.0390, 1.0920, -0.0330], [-0.0310, 1.0895, -0.0260], [-0.0255, 1.0885, -0.0200]],
+    [0.0042, 0.0043, 0.0044, 0.0045, 0.0046], ['ivc']));
+  out.push(ves('renal_v_l', 'cardio_renal_v_l', 'veins', [[0.0590, 1.1230, -0.0500], [0.0470, 1.1120, -0.0405], [0.0390, 1.1000, -0.0305], [0.0310, 1.0870, -0.0185], [0.0200, 1.0760, -0.0080], [0.0060, 1.0700, -0.0045], [-0.0110, 1.0680, -0.0090], [-0.0250, 1.0665, -0.0180]],
+    [0.0040, 0.0041, 0.0041, 0.0042, 0.0042, 0.0043, 0.0044, 0.0046], ['ivc']));
   // common iliac veins (the left one crosses behind the right common iliac artery)
   out.push(ves('civ_r', 'cardio_civ_r', 'veins', CIV_R, ramp(CIV_R.length, 0.0060, 0.0056), ['ivc', 'eiv_r']));
   out.push(ves('civ_l', 'cardio_civ_l', 'veins', CIV_L, ramp(CIV_L.length, 0.0058, 0.0054), ['ivc', 'eiv_l']));

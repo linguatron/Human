@@ -8,9 +8,8 @@
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { frame, norm, cross, dot, sub, add, mul } from '../../../sdf/math';
 import { mx } from '../../landmarks';
-import { L as HL, SD, TD, LVc, RVc, RAc, LAc, RA_AX, APEX, PV, AV, AVn, MV, TV, nMV, nTV } from '../cardio/heart';
+import { heartShape } from '../cardio/heart';
 
 export interface VesselPath { pts: V3[]; r: number }
 
@@ -89,39 +88,12 @@ export const MEDIASTINAL_THIN: VesselPath[] = [
   { pts: [[0.0463, 1.3503, 0.0073], [0.0406, 1.3586, 0.0022]], r: 0.0018 },
 ];
 
-/** Orthonormal basis with the first axis along u and the second axis close to `hint`. */
-function basis(u: V3, hint: V3): [V3, V3, V3] {
-  const U = norm(u);
-  const e1 = norm(sub(hint, mul(U, dot(hint, U))));
-  return [U, e1, cross(U, e1)];
-}
-const ell = (c: V3, ax: [V3, V3, V3], r: V3): SdfNode => S.ellipsoid(c, r, { m: frame(ax[0], ax[1], ax[2]) });
-
 /**
- * Simplified outer surface of the heart (myocardium without the epicardial fat and coronaries),
- * replicating cardio/heart.ts: chamber centres and the cardiac frame are imported from the cardio
- * module, the cavity radii and wall thicknesses are copied from it. Used to shape the cardiac
- * impressions of the lungs (with a margin for the pericardium, fat and coronary vessels).
+ * Outer surface of the heart (myocardium without the epicardial fat and coronaries) — the cardio
+ * module's own shape (cardio/heart.ts heartShape()), so the cardiac impressions of the lungs and the
+ * cradle of the central tendon always follow the heart. Consumers add the margin for the pericardium,
+ * fat and coronary vessels.
  */
 export function heartReplica(): SdfNode {
-  const F: [V3, V3, V3] = [HL, SD, TD];
-  const lv = S.offset(S.smooth(0.008,
-    ell(add(LVc, mul(HL, -0.006)), F, [0.030, 0.0165, 0.0175]),
-    S.cone(LVc, add(APEX, mul(HL, -0.0125)), 0.0150, 0.0035),
-  ), 0.0095);
-  // left ventricular outflow tract and the mitral inflow
-  const lvot = S.offset(S.union(
-    S.tube([add(LVc, add(mul(HL, -0.0165), mul(SD, -0.004))), [0.0215, 1.2540, 0.0418], add(AV, mul(AVn, -0.003)), add(AV, mul(AVn, 0.0015))],
-      [0.0115, 0.0108, 0.0104, 0.0104]),
-    S.tube([MV, add(MV, mul(nMV, 0.012))], [0.0122, 0.0130]),
-  ), 0.0055);
-  const rv = S.offset(S.union(
-    ell(RVc, F, [0.031, 0.0178, 0.0300]),
-    S.tube([TV, add(TV, mul(nTV, 0.012))], [0.0125, 0.0130]),
-  ), 0.0042);
-  // right ventricular outflow tract up to the pulmonary valve
-  const rvot = S.tube([add(add(RVc, mul(HL, -0.010)), mul(TD, -0.012)), [0.0215, 1.2575, 0.0700], PV], [0.0160, 0.0154, 0.0147]);
-  const ra = S.offset(S.smooth(0.006, ell(RAc, RA_AX, [0.0225, 0.0165, 0.0160]), S.sphere([-0.0135, 1.2620, 0.0215], 0.0120)), 0.0026);
-  const la = S.offset(ell(LAc, basis([1, 0.12, -0.08], [0, 1, 0]), [0.0255, 0.0125, 0.0135]), 0.0028);
-  return S.smooth(0.0075, lv, lvot, rv, rvot, ra, la);
+  return heartShape();
 }

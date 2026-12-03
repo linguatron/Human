@@ -124,12 +124,16 @@ function cavityShape(): SdfNode {
 /** Bony part of the auditory tube + cartilaginous part (separate lumen systems, overlapping at the isthmus). */
 export const TUBE = (() => {
   const a = EAR.eustachianTympanic, b = EAR.eustachianPharyngeal;
-  const bony: V3[] = [rel(a, 0.8, 0.4, -1.2), a, rel(a, -2.6, -2.4, 4.2), rel(a, -8.2, -7.2, 6.6), rel(a, -14.6, -12.6, 7.4)];
-  const cart: V3[] = [rel(a, -13.0, -11.4, 7.3), rel(a, -19.0, -16.4, 7.8), rel(a, -24.6, -20.6, 8.0), b, rel(b, -2.6, -1.4, 0.2)];
+  // offsets authored for a 24 mm drop from the tympanic to the pharyngeal opening; the vertical
+  // components scale with the actual drop (the tube runs forward, medially and down, ≈ 25°)
+  const k = (a[1] - b[1]) / 0.024;
+  const r = (x: number, y: number, z: number) => rel(a, x, y * k, z);
+  const bony: V3[] = [r(0.8, 0.4, -1.2), a, r(-2.6, -2.4, 4.2), r(-8.2, -7.2, 6.6), r(-14.6, -12.6, 7.4)];
+  const cart: V3[] = [r(-13.0, -11.4, 7.3), r(-19.0, -16.4, 7.8), r(-24.6, -20.6, 8.0), b, rel(b, -2.6, -1.4, 0.2)];
   return {
     bony, bonyR: [mm(2.0), mm(1.9), mm(1.6), mm(1.35), mm(1.2)],
     cart, cartR: [mm(1.2), mm(1.4), mm(1.7), mm(2.1), mm(2.6)],
-    isthmus: rel(a, -14.0, -12.1, 7.4),
+    isthmus: r(-14.0, -12.1, 7.4),
     opening: b,
   };
 })();

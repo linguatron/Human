@@ -83,8 +83,24 @@ export interface DispNode {
 /**
  * Override tissue and/or label for EVERYTHING below this node (outermost tag wins).
  * Used e.g. to give a wall's outer surface a different tissue than the lumen lining.
+ * `lo` marks the subtree as label-only (see LabelOnly, build.ts labelOnly()).
  */
-export interface TagNode { op: 'tag'; ch: SdfNode; t?: string; l?: string }
+export interface TagNode { op: 'tag'; ch: SdfNode; t?: string; l?: string; lo?: LabelOnly }
+
+/**
+ * Label-only subtree (a region-naming copy, e.g. a gyrus: the cortex inflated by 50 µm and clipped
+ * to the gyrus' cones, so that it wins the label there). Contract: removing it changes the surface by
+ * at most a tiny epsilon (its inflation), so it is skipped wherever only the SURFACE matters — the
+ * geometry-only tree (sdf/geometry.ts geometryOnly(): meshing distance passes, collisions, culling and
+ * bounds of those passes) — while label queries (evalInfo: HUD region, cards, tools) keep it.
+ *  - 'label':  names a region only; the tissue under it is the same as without it, so the mesher's
+ *              material pass skips it too (materialTree()).
+ *  - 'tissue': may also change the tissue (e.g. the scalp over the cranium): kept by the material pass
+ *              (BatchEvaluator.mat), skipped by the distance passes.
+ * The plain evaluators ignore the marker (full semantics); the compiled node at the top of such a
+ * subtree carries it (CNode.lo, enumerable: survives structured clone, prune() and cull()).
+ */
+export type LabelOnly = 'label' | 'tissue';
 
 export type OpNode = UnionNode | InterNode | SubNode | ShellNode | OffsetNode | NegNode | DispNode | TagNode;
 
@@ -108,7 +124,10 @@ export function isPrim(n: SdfNode): n is Prim {
  */
 export interface CullBound { cb?: Float64Array; cs?: number }
 
-export interface CPrimBase extends CullBound { tid: number; lid: number; bb: Box }
+/** Label-only marker of a compiled subtree (see LabelOnly); absent on ordinary nodes. */
+export interface LabelMark { lo?: LabelOnly }
+
+export interface CPrimBase extends CullBound, LabelMark { tid: number; lid: number; bb: Box }
 export type CPrim =
   | (Omit<Sphere, 't' | 'l'> & CPrimBase)
   | (Omit<Ellipsoid, 't' | 'l'> & CPrimBase)
@@ -121,7 +140,7 @@ export type CPrim =
   | (Omit<Tube, 't' | 'l'> & CPrimBase & { len: number[] })
   | (Omit<Plane, 't' | 'l'> & CPrimBase);
 
-export type COp = CullBound & (
+export type COp = CullBound & LabelMark & (
   | { op: 'union'; ch: CNode[]; k: number; bb: Box }
   | { op: 'inter'; ch: CNode[]; k: number; bb: Box }
   | { op: 'sub'; a: CNode; b: CNode; k: number; bb: Box }

@@ -10,6 +10,7 @@ import type { SdfNode, CNode, COp, Box } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { compile, countLeaves } from '../sdf/compile';
 import { prune } from '../sdf/prune';
+import { geometryOnly } from '../sdf/geometry';
 import { boxExpand, boxInter, boxEmpty } from '../sdf/math';
 import * as S from '../sdf/build';
 import { CH } from '../sdf/evalBatch';
@@ -24,9 +25,19 @@ export const HULL_K = 0.003;
 
 export interface CompiledLayer {
   id: LayerId;
+  /** Full tree: surface, tissues and labels (label-only subtrees included, see sdf/geometry.ts). */
   root: CNode | null;
+  /**
+   * Geometry-only tree: `root` without its label-only subtrees (=== root when it has none). Use it
+   * wherever only the surface matters (collisions, distances, ray marching); its surface differs from
+   * root's by at most the label copies' inflation (50 µm in the brain). Always set by buildAnatomy();
+   * hand-made anatomies (tests) may omit it — read it as `geo ?? root`.
+   */
+  geo?: CNode | null;
   solid: boolean;
   leaves: number;
+  /** Leaves of `geo` (set by buildAnatomy()). */
+  geoLeaves?: number;
 }
 
 export interface ModuleFootprint {
@@ -39,8 +50,13 @@ export interface ModuleFootprint {
 
 export interface Anatomy {
   layers: Record<LayerId, CompiledLayer>;
-  /** Outer body shape (negative inside the body). */
+  /** Outer body shape (negative inside the body), with its region labels. */
   hull: CNode | null;
+  /**
+   * Geometry-only hull: label-only skin caps removed (=== hull when it has none). Set by
+   * buildAnatomy(); hand-made anatomies may omit it — read it as `hullGeo ?? hull`.
+   */
+  hullGeo?: CNode | null;
   /** All lumens together (negative inside any cavity). */
   lumens: CNode | null;
   lumenSystems: { id: string; name: string; module: string; wall: number; root: CNode }[];
@@ -187,8 +203,13 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   for (const id of LAYERS) {
     let root = comp(layerNode(id));
     if (root && opts.optimize !== false) root = simplifyIntersections(root);
-    layers[id] = { id, root, solid: id !== 'glass', leaves: root ? countLeaves(root) : 0 };
+    const geo = root ? geometryOnly(root) : null;
+    layers[id] = {
+      id, root, geo, solid: id !== 'glass',
+      leaves: root ? countLeaves(root) : 0, geoLeaves: geo === root ? (root ? countLeaves(root) : 0) : geo ? countLeaves(geo) : 0,
+    };
   }
+  const hullC = comp(hull);
 
   const footprints: ModuleFootprint[] = outputs.map(({ mod, out }) => {
     const parts: SdfNode[] = [];
@@ -217,7 +238,8 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
 
   return {
     layers,
-    hull: comp(hull),
+    hull: hullC,
+    hullGeo: hullC ? geometryOnly(hullC) : null,
     lumens: comp(lumenAll),
     lumenSystems: systems.map((s) => ({ id: s.id, name: s.name, module: s.module, wall: s.wall, root: comp(s.node)! })),
     tissues,

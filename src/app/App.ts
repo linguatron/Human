@@ -8,7 +8,9 @@ import { buildAnatomy, type Anatomy } from '../anatomy/registry';
 import { AnatomyRuntime } from '../anatomy/runtime';
 import type { LayerId, Poi } from '../anatomy/types';
 import { LAYERS } from '../anatomy/types';
-import { AppState, QUALITY, type QualityId } from './state';
+import { AppState, QUALITY, type QualityId, type Region } from './state';
+import { Probe, type ProbeAnswer, type ProbeQuery } from './probe';
+import { AimSelector, sameAim } from '../ui/aim';
 import { createRenderer, pixelRatioFor } from '../render/renderer';
 import { TissueMaterials } from '../render/materials';
 import { Lighting } from '../render/lighting';
@@ -19,6 +21,10 @@ import { UI, type UIActions } from '../ui/UI';
 import { assignHotkeys, BUILTIN_POIS } from '../data/pois';
 import { LAYER_NAMES } from '../ui/format';
 import { isTyping } from '../ui/dom';
+
+/** «Где я» / «в прицеле» probe period (s) and main-thread slice while the probe worker starts (ms). */
+const PROBE_PERIOD = 0.15;
+const PROBE_SLICE_MS = 0.35;
 
 export class App {
   readonly state = new AppState();
@@ -41,6 +47,8 @@ export class App {
   private fps = 60;
   private hudTimer = 0;
   private regionTimer = 0;
+  probe!: Probe;
+  private readonly aimSel = new AimSelector();
   private time = 0;
   private readonly fwd = new THREE.Vector3();
 
@@ -63,6 +71,7 @@ export class App {
     this.pois = assignHotkeys([...BUILTIN_POIS, ...this.anatomy.pois]);
 
     this.runtime = new AnatomyRuntime(this.anatomy, this.state);
+    this.probe = new Probe(this.runtime, (a, q) => this.onProbe(a, q));
     this.renderer = createRenderer(canvas, this.state);
     this.materials = new TissueMaterials(this.anatomy);
     this.lighting = new Lighting(this.scene);
@@ -90,6 +99,10 @@ export class App {
     window.addEventListener('keydown', (e) => this.onKey(e));
 
     this.ui.setLoading(0.1, 'Построение поверхностей…');
+    // «где я» / «в прицеле» are answered by their own worker (one structured clone of the trees, ≈ 15 ms
+    // of main-thread time behind the loading screen; ready ≈ 30 ms later). Until then, and without
+    // workers, the probe runs on the main thread in time slices.
+    this.probe.startWorker();
     this.timer.connect(document);
     this.renderer.setAnimationLoop((t) => this.frame(t));
     this.lod.ready.then(() => this.ui.setLoading(1));
@@ -118,6 +131,24 @@ export class App {
     };
     void this.controls.teleport({ pos: poi.pos, look: poi.look, scale: poi.scale }, (a) => this.ui.setFade(a), onJump)
       .then(() => this.ui.toast(poi.name));
+  }
+
+  /** A probe answer: region («где я») and the structure under the crosshair («в прицеле»). */
+  private onProbe(a: ProbeAnswer, q: ProbeQuery): void {
+    const s = this.state;
+    const labels = this.anatomy.labels;
+    const lab = (lid: number) => (lid > 0 ? labels[lid] ?? null : null);
+    const r: Region = { ...a.region, label: lab(a.region.lid) };
+    const regionChanged = r.lid !== s.region.lid || r.where !== s.region.where || r.layer !== s.region.layer;
+    if (regionChanged) s.region = r;
+    else s.region.dist = r.dist;
+    const hit = a.aim ? { ...a.aim, label: lab(a.aim.lid) } : null;
+    const aim = this.aimSel.update(r, hit, q.scale);
+    const aimChanged = !sameAim(aim, s.aim);
+    // one coherent update: the region event re-renders with the new aim already in place
+    if (aimChanged) s.aim = aim;
+    if (regionChanged) s.set('region', s.region);
+    else if (aimChanged) s.set('aim', aim);
   }
 
   setQuality(id: QualityId): void {
@@ -202,13 +233,17 @@ export class App {
     this.controls.update(dt);
     const p = this.camera.position;
 
-    // region + insideness (throttled; SDF queries are not free)
+    // «где я» + «в прицеле» (throttled; answered by the probe worker, or in main-thread time slices
+    // of ≤ PROBE_SLICE_MS until it is ready)
     this.regionTimer -= dt;
-    if (this.regionTimer <= 0) {
-      this.regionTimer = 0.15;
-      const r = this.runtime.region(p.x, p.y, p.z);
-      if (r.lid !== s.region.lid || r.where !== s.region.where) s.set('region', r);
+    if (this.regionTimer <= 0 && !this.probe.busy) {
+      this.regionTimer = PROBE_PERIOD;
+      const f = this.camera.getWorldDirection(this.fwd);
+      this.probe.request({
+        p: [p.x, p.y, p.z], dir: [f.x, f.y, f.z], scale: s.effectiveScale, layers: s.layers, xray: s.xray,
+      });
     }
+    this.probe.pump(PROBE_SLICE_MS);
     // nearest-wall distance for exposure etc. (the flight model already measured it this frame)
     {
       const f = this.controls.model.lastFree;

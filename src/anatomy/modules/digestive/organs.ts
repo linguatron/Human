@@ -17,7 +17,8 @@ import {
 } from './layout';
 import { colonProxy, duodenumProxy, stomachProxy } from './gut';
 import { kidneyProxy } from './urinary';
-import { domeBody } from '../respiratory/thorax';
+import { domeBody, crura } from '../respiratory/thorax';
+import { buildVessels } from '../cardio/vessels';
 
 /**
  * Region below the diaphragm: the respiratory module's dome body (domes, central tendon moulded to
@@ -31,6 +32,15 @@ export function underDiaphragm(gap = DIAPHRAGM_GAP): SdfNode {
 function abdominalEsophagusProxy(extra: number): SdfNode {
   const pts = ESOPHAGUS.slice(-3);
   return S.union(S.capsule(pts[0], pts[1], 0.0072 + extra), S.capsule(pts[1], pts[2], 0.0085 + extra));
+}
+
+/**
+ * Right renal pedicle (renal vein and artery of the cardio module, lumen + wall) inflated by `extra`:
+ * the posterior-inferior border of the liver stays above the right renal hilum.
+ */
+function rightRenalPedicle(extra: number): SdfNode {
+  const vs = buildVessels().vessels.filter((v) => v.id === 'renal_v_r' || v.id === 'renal_a_r');
+  return S.union(...vs.map((v) => S.tube(v.pts, v.r.map((r) => r + 0.0014 + extra), { smooth: v.smooth })));
 }
 
 /** Capsule chain of a named corridor inflated by `extra`. */
@@ -105,6 +115,9 @@ export function liver(gbProxy: SdfNode): SdfNode {
     duodenumProxy(0.0030 + 0.0030),
     colonProxy(0.0025 + 0.0040),
     kidneyProxy(0.0035),
+    rightRenalPedicle(0.0030),
+    // the caudate lobe lies in front of the right crus
+    S.offset(crura(), 0.0025),
     corridorProxy('ivc', CLEARANCE + 0.0010),
     // the abdominal oesophagus (refined path; the corridor's old lower end is not used any more)
     abdominalEsophagusProxy(0.0030 + 0.0025),

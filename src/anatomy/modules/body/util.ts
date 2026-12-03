@@ -37,7 +37,9 @@ export function ortho(v: V3, u: V3): V3 {
  * smooth intersection (radius k) fades the cap out at its border so no step is visible.
  */
 export function cap(n: SdfNode, eps: number, k: number, t: string, l: string, ...halves: SdfNode[]): SdfNode {
-  return S.tag(S.smoothInter(k, S.offset(n, eps), ...halves), t, l);
+  // label-only (sdf/build.ts labelOnly): the drawn surface and collisions skip the copy; tissue: true
+  // keeps it in the mesher's material pass (it may cover parts of `n` that have other tissues)
+  return S.labelOnly(S.tag(S.smoothInter(k, S.offset(n, eps), ...halves), t, l), { tissue: true });
 }
 
 /**

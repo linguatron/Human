@@ -12,6 +12,13 @@
  *    the view factor of an opening above it (see CAVITY), down to `residual`. The skin itself
  *    (d < start) and everything outside the hull (the cornea, the eyeball's front) are untouched.
  *    Without the attribute (older meshes) WebGL reads 0 → no darkening.
+ *  - Orientation (`aOpen` = 2 + n·ĝ): a shallow surface inside an opening that faces away from it
+ *    (the floor of a nostril vestibule, the lower edge of the ear-canal entrance) gets no outside
+ *    light although it lies only 1–2 mm deep (see CAVITY.open*).
+ *  - Back light (fragment shader, directional lights only): a light from behind the view reaches
+ *    the head only where its macro shape (an ellipsoid fitted to the HEAD landmarks) faces the light,
+ *    so the rim light no longer draws white streaks along inner contours of the face (see
+ *    CAVITY.back*; tissueShader.ts TISSUE_DIR_AFTER).
  *  - Eyes: the front half of the eyeball sits OUTSIDE the hull (eyeball pocket), so the fundus is
  *    only ~6 mm "below the skin" by hull depth while it lies ~22 mm behind the pupil. Inside each
  *    globe (within the sclera) the depth behind the corneal apex along the optical axis (+Z) is used
@@ -61,6 +68,43 @@ export const CAVITY = {
   /** Fade of the hull term with state.insideness: full effect below [0], none above [1]. */
   insideFade: [0.05, 0.5] as [number, number],
   /**
+   * Orientation term (per-vertex `aOpen` = 2 + n·ĝ, n = surface normal, ĝ = outward unit gradient of
+   * the hull; meshing/chunkMesh.ts). Depth alone cannot tell which way a surface in an opening faces:
+   * the floor of a nostril vestibule or the lower edge of the ear-canal entrance lies only 1–3 mm
+   * deep but faces up into the body (n·ĝ < 0), towards the key light and the sky — a pale "pill"
+   * where a dark opening should be. Light from outside reaches a surface through the opening, i.e.
+   * roughly along ĝ, so a surface turned away from ĝ keeps only interreflected light: the hull term
+   * is multiplied by smoothstep(openLo, openHi, n·ĝ), faded in with the depth between openDepth[0]
+   * and openDepth[1] (skin, rims of the openings, lips and alae stay untouched) at openStrength.
+   * A missing attribute (WebGL default 0 → aOpen < 0.5) or an unknown direction (exactly 2) has no
+   * effect.
+   */
+  openLo: -0.1,
+  openHi: 0.9,
+  openDepth: [0, 0.0008] as [number, number],
+  openStrength: 0.95,
+  /**
+   * Back-light occlusion by the head (outside; gated like the hull term). A light from behind the
+   * view — the studio rim light — reaches a point of the head only near the silhouette: an inner
+   * contour of the face (the side wall of an ala seen edge-on, lip and lid margins, the folds of the
+   * auricle) lies in the head's own shadow, yet without shadows it got the rim light's grazing
+   * specular, sharpened by the relief into white streaks (the alar groove at close range). Local
+   * cues fail there (skin: depth 0, aOpen 3; the streak runs along the inflection between the convex
+   * ala and the concave groove, curvature ≈ 0), the macro shape decides: the head is approximated by
+   * an ellipsoid fitted to the HEAD landmarks; its outward normal n_m must face the light. Direct
+   * light of a directional light is scaled by
+   *   1 − backStrength · smoothstep(backView[0], backView[1], −L·V) · (1 − smoothstep(backMacro[0], backMacro[1], n_m·L))
+   * inside the ellipsoid (fading out between headFade[0] and headFade[1] times its radii — the nose,
+   * lips and auricles stand out of it — and below the chin between headBottom[1] and headBottom[0]
+   * (y offset / y radius), so the neck, shoulders and the rest of the body are untouched). Lights
+   * from the front (the key light: L·V > 0) are never affected. Diffuse and specular alike.
+   */
+  backStrength: 0.95,
+  backView: [0.1, 0.4] as [number, number],
+  backMacro: [-0.3, 0] as [number, number],
+  headFade: [1.35, 1.6] as [number, number],
+  headBottom: [-1.3, -1.0] as [number, number],
+  /**
    * Eye term (depth behind the corneal apex along the optical axis): start (behind the iris and the
    * lens front), aperture = pupil radius, fade.
    */
@@ -97,7 +141,34 @@ export interface CavityUniforms {
   /** Corneal apex of each eye (world) + eye-term strength. */
   uTsEyeA: U<THREE.Vector4>;
   uTsEyeB: U<THREE.Vector4>;
+  /** Orientation term: openLo, openHi, openDepth[0], openDepth[1] (see CAVITY). */
+  uTsOpen: U<THREE.Vector4>;
+  /** Orientation term strength (CAVITY.openStrength). */
+  uTsOpenK: U<number>;
+  /** Back-light occlusion: head ellipsoid centre (world) + strength (backStrength × hull gate). */
+  uTsHeadC: U<THREE.Vector4>;
+  /** Head ellipsoid: 1 / radii (x, y, z). */
+  uTsHeadR: U<THREE.Vector4>;
+  /** Back-light occlusion: backView[0], backView[1], backMacro[0], backMacro[1]. */
+  uTsBack: U<THREE.Vector4>;
+  /** Back-light occlusion: headFade[0], headFade[1], headBottom[0], headBottom[1]. */
+  uTsBackF: U<THREE.Vector4>;
 }
+
+/**
+ * Head proxy for the back-light occlusion: an ellipsoid through the vertex and ≈ the menton (1.2 cm
+ * below the soft-tissue pogonion), the face plane at the glabella (the nose, lips and chin stand on
+ * it) and the ear-canal entrances (+4 mm). Centre (world), radii (m).
+ */
+export function headEllipsoid(): { c: [number, number, number]; r: [number, number, number] } {
+  const top = HEAD.vertex[1], bottom = HEAD.chin[1] - 0.012;
+  const cz = HEAD.center[2];
+  return {
+    c: [0, (top + bottom) / 2, cz],
+    r: [Math.abs(HEAD.earCanalEntryL[0]) + 0.004, (top - bottom) / 2, HEAD.glabella[2] - cz],
+  };
+}
+const HEAD_E = headEllipsoid();
 
 const EYE_APEX = HEAD.eyeRadius + CAVITY.eyeApex;
 
@@ -108,6 +179,12 @@ export const CAVITY_UNIFORMS: CavityUniforms = {
   uTsCavityS: { value: new THREE.Vector4() },
   uTsEyeA: { value: new THREE.Vector4(HEAD.eyeL[0], HEAD.eyeL[1], HEAD.eyeL[2] + EYE_APEX, 0) },
   uTsEyeB: { value: new THREE.Vector4(HEAD.eyeR[0], HEAD.eyeR[1], HEAD.eyeR[2] + EYE_APEX, 0) },
+  uTsOpen: { value: new THREE.Vector4() },
+  uTsOpenK: { value: 0 },
+  uTsHeadC: { value: new THREE.Vector4(HEAD_E.c[0], HEAD_E.c[1], HEAD_E.c[2], 0) },
+  uTsHeadR: { value: new THREE.Vector4(1 / HEAD_E.r[0], 1 / HEAD_E.r[1], 1 / HEAD_E.r[2], 0) },
+  uTsBack: { value: new THREE.Vector4() },
+  uTsBackF: { value: new THREE.Vector4() },
 };
 
 const EYES = [HEAD.eyeL, HEAD.eyeR];
@@ -133,6 +210,11 @@ export function eyeStrength(i: number, p: THREE.Vector3, scale: number): number 
   return smoothstep(0, w, r);
 }
 
+/** Depth (m) of point p behind the corneal apex of eye i along the optical axis (+Z); < 0 in front of it. */
+export function eyeApexDepth(i: number, p: THREE.Vector3): number {
+  return EYES[i][2] + EYE_APEX - p.z;
+}
+
 const tmp = new THREE.Vector3();
 
 /** Copy CAVITY into the uniforms (live-tunable) and set the hull-term strength. */
@@ -141,6 +223,11 @@ export function setCavityConstants(hull: number): void {
   U.uTsCavity.value.set(C.start, C.aperture, C.fadeStart, Math.max(C.fadeEnd, C.fadeStart + 1e-4));
   U.uTsCavityE.value.set(C.eyeStart, C.eyeAperture, C.eyeFadeStart, Math.max(C.eyeFadeEnd, C.eyeFadeStart + 1e-4));
   U.uTsCavityS.value.set(C.residual, hull, HEAD.eyeRadius - C.eyeInset + C.eyeBand, Math.max(C.directPow, 0));
+  U.uTsOpen.value.set(C.openLo, Math.max(C.openHi, C.openLo + 1e-3), C.openDepth[0], Math.max(C.openDepth[1], C.openDepth[0] + 1e-5));
+  U.uTsOpenK.value = Math.min(Math.max(C.openStrength, 0), 1);
+  U.uTsHeadC.value.w = Math.min(Math.max(C.backStrength, 0), 1) * hull;
+  U.uTsBack.value.set(C.backView[0], Math.max(C.backView[1], C.backView[0] + 1e-3), C.backMacro[0], Math.max(C.backMacro[1], C.backMacro[0] + 1e-3));
+  U.uTsBackF.value.set(C.headFade[0], Math.max(C.headFade[1], C.headFade[0] + 1e-3), C.headBottom[0], Math.max(C.headBottom[1], C.headBottom[0] + 1e-3));
 }
 setCavityConstants(0);
 
@@ -164,12 +251,45 @@ export function cavityTerm(d: number, p: THREE.Vector4, residual: number): numbe
 }
 
 /**
- * JS reference of the shader factor (tests): light kept by a surface at world point p with hull
- * depth attribute aDepth, for the current uniform values.
+ * Orientation factor of a surface with attribute aOpen (2 + n·ĝ; < 0.5 = absent, exactly 2 =
+ * unknown → 1) at depth d (m, ≥ 0) below the hull, for the uniform values.
  */
-export function cavityFactor(aDepth: number, p: [number, number, number], U: CavityUniforms = CAVITY_UNIFORMS): number {
+export function openTerm(aOpen: number, d: number, U: CavityUniforms = CAVITY_UNIFORMS): number {
+  if (!(aOpen > 0.5) || aOpen === 2) return 1;
+  const o = U.uTsOpen.value;
+  const face = smoothstep(o.x, o.y, aOpen - 2);
+  return 1 + (face - 1) * U.uTsOpenK.value * smoothstep(o.z, o.w, d);
+}
+
+type V3 = readonly [number, number, number];
+
+/**
+ * JS reference of the back-light occlusion (tests, tissueShader.ts TISSUE_FRAG_BACK_*): share of the
+ * direct light of a directional light towards L (unit) kept at world point p seen along V (unit,
+ * surface → camera), for the uniform values. 1 = untouched.
+ */
+export function backLightFactor(p: V3, L: V3, V: V3, U: CavityUniforms = CAVITY_UNIFORMS): number {
+  const c = U.uTsHeadC.value, r = U.uTsHeadR.value, b = U.uTsBack.value, f = U.uTsBackF.value;
+  if (!(c.w > 0)) return 1;
+  const e = [(p[0] - c.x) * r.x, (p[1] - c.y) * r.y, (p[2] - c.z) * r.z];
+  const k = c.w * (1 - smoothstep(f.x, f.y, Math.hypot(e[0], e[1], e[2]))) * smoothstep(f.z, f.w, e[1]);
+  if (!(k > 0)) return 1;
+  // outward normal of the ellipsoid: gradient of |e|², ∝ (p − c) / r²
+  const g = [e[0] * r.x, e[1] * r.y, e[2] * r.z];
+  const gl = Math.hypot(g[0], g[1], g[2]) || 1;
+  const nl = (g[0] * L[0] + g[1] * L[1] + g[2] * L[2]) / gl;
+  const back = smoothstep(b.x, b.y, -(L[0] * V[0] + L[1] * V[1] + L[2] * V[2]));
+  return 1 - k * back * (1 - smoothstep(b.z, b.w, nl));
+}
+
+/**
+ * JS reference of the shader factor (tests): light kept by a surface at world point p with hull
+ * depth attribute aDepth (and orientation attribute aOpen, 0 = absent), for the current uniform values.
+ */
+export function cavityFactor(aDepth: number, p: [number, number, number], U: CavityUniforms = CAVITY_UNIFORMS, aOpen = 0): number {
   const S = U.uTsCavityS.value;
-  const hull = cavityTerm(Math.max(-aDepth, 0), U.uTsCavity.value, S.x);
+  const d = Math.max(-aDepth, 0);
+  const hull = cavityTerm(d, U.uTsCavity.value, S.x) * openTerm(Math.fround(aOpen), d, U);
   let f = 1 + (hull - 1) * S.y;
   for (const e of [U.uTsEyeA.value, U.uTsEyeB.value]) {
     if (!(e.w > 0)) continue;
@@ -187,12 +307,24 @@ export function cavityFactor(aDepth: number, p: [number, number, number], U: Cav
  */
 export const CAVITY_VERT_PARS = /* glsl */ `
 attribute float aDepth;
+attribute float aOpen;
 uniform vec4 uTsCavity;
 uniform vec4 uTsCavityE;
 uniform vec4 uTsCavityS;
 uniform vec4 uTsEyeA;
 uniform vec4 uTsEyeB;
+uniform vec4 uTsOpen;
+uniform float uTsOpenK;
 varying float vTsOcc;
+
+// orientation: aOpen = 2 + n.g (n: normal, g: outward hull gradient); < 0.5 = attribute absent,
+// exactly 2 = direction unknown (no effect). A surface turned away from the outside (n.g < 0) inside
+// an opening receives no outside light.
+float tsOpenTerm( float o, float d ) {
+  if ( o < 0.5 || o == 2.0 ) return 1.0;
+  float face = smoothstep( uTsOpen.x, uTsOpen.y, o - 2.0 );
+  return mix( 1.0, face, uTsOpenK * smoothstep( uTsOpen.z, uTsOpen.w, d ) );
+}
 
 // light kept at depth d below an opening (p: start, aperture, fadeStart, fadeEnd)
 float tsCavityTerm( float d, vec4 p ) {
@@ -222,7 +354,10 @@ export const CAVITY_VERT_MAIN = /* glsl */ `
 #endif
   tsWp = modelMatrix * tsWp;
   vTsOcc = 1.0;
-  if ( uTsCavityS.y > 0.0 ) vTsOcc = mix( 1.0, tsCavityTerm( max( - aDepth, 0.0 ), uTsCavity ), uTsCavityS.y );
+  if ( uTsCavityS.y > 0.0 ) {
+    float tsD = max( - aDepth, 0.0 );
+    vTsOcc = mix( 1.0, tsCavityTerm( tsD, uTsCavity ) * tsOpenTerm( aOpen, tsD ), uTsCavityS.y );
+  }
   vTsOcc *= tsEyeTerm( uTsEyeA, tsWp.xyz ) * tsEyeTerm( uTsEyeB, tsWp.xyz );
 }
 `;

@@ -1,10 +1,12 @@
 /**
- * Jejunum + ileum (≈ 1.5 m): a coiled tube filling the infracolic space (centreline generated
- * offline by dev/growSI.ts — constrained differential growth inside the free space left by the
- * colon frame, duodenum, bladder, vessels, bones and nerves — and stored in siPath.ts). The lumen
- * narrows gradually from the jejunum (r 9.5 mm) to the ileum (8.5 mm); circular folds via ring
- * modulation (tall and dense in the jejunum, low and sparse in the ileum; the lumen stays ≥ 8 mm
- * wide in radius even at the fold crests); the terminal ileum narrows into the ileocecal valve.
+ * Jejunum + ileum (≈ 3 m, as in vivo): a coiled tube filling the infracolic space and the pelvis
+ * (centreline generated offline by dev/growSI.ts — constrained differential growth inside the free
+ * space left by the colon frame, duodenum, bladder, vessels, bones and nerves — and stored in
+ * siPath.ts): the jejunum (first 2/5) in the upper left, the ileum in the lower right and in the
+ * pelvis above the bladder, the terminal ileum rising to the cecum. The lumen narrows gradually from
+ * the jejunum (r 9.5 mm, outer diameter 25 mm) to the ileum (r 7 mm, outer diameter 20 mm); circular
+ * folds via ring modulation (tall and dense in the jejunum, low and sparse in the ileum); the
+ * terminal ileum narrows into the ileocecal valve.
  *
  * Packing rule (`siSeparation()`): the walls of neighbouring loops may touch and fuse, the lumens
  * never do. Any two centreline points that are not neighbours along the tube (arc distance beyond a
@@ -17,9 +19,13 @@ import { ILEOCECAL_VALVE } from './layout';
 import { SI_CENTRELINE } from './siPath';
 
 export const SI = {
-  /** Lumen radius of the proximal jejunum and of the ileum (blended along the tube). */
+  /**
+   * Lumen radius of the proximal jejunum and of the distal ileum (blended along the tube): outer
+   * diameters (lumen + wall) 25 mm → 20 mm, the slender end of the normal range (jejunum 2.5–3 cm,
+   * ileum 2–2.5 cm) — so that the ≈ 3 m of the living gut fit the modelled infracolic space.
+   */
   rJejunum: 0.0095,
-  rIleum: 0.0085,
+  rIleum: 0.0070,
   /**
    * Wall thickness of the small-intestine lumen system (duodenum included) — must equal the `wall`
    * of the 'dig_small_intestine' lumen system in ../digestive.ts (outer clearance to neighbours).
@@ -29,6 +35,8 @@ export const SI = {
   gap: 0.0020,
   /** Fraction of the length that is jejunum (≈ 2/5; the rest is ileum). */
   jejunumFrac: 0.4,
+  /** The lumen narrows from rJejunum to rIleum between these normalised arc positions (smoothstep). */
+  taper: [0.05, 0.85] as [number, number],
 };
 
 const smoothstep = (a: number, b: number, x: number) => {
@@ -38,7 +46,7 @@ const smoothstep = (a: number, b: number, x: number) => {
 
 /** Nominal lumen radius at normalised arc position u ∈ [0,1] (before the terminal narrowing). */
 export function siRadius(u: number): number {
-  return SI.rJejunum + (SI.rIleum - SI.rJejunum) * smoothstep(0.15, 0.75, u);
+  return SI.rJejunum + (SI.rIleum - SI.rJejunum) * smoothstep(SI.taper[0], SI.taper[1], u);
 }
 
 export interface SepResult {

@@ -14,7 +14,7 @@
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { HEAD, brainEnvelope } from '../../landmarks';
-import { half, ellRot, ellAlong, add, cap } from './util';
+import { half, ellRot, ellAlong, add } from './util';
 
 /** Eyeball pocket radius (eyeball r = 12 mm + 0.8 mm conjunctival gap). */
 export const EYE_POCKET_R = HEAD.eyeRadius + 0.0008;
@@ -22,10 +22,22 @@ export const EYE_POCKET_R = HEAD.eyeRadius + 0.0008;
  *  does not wrap the back of the eyeball (which would reach into the orbit / brain envelope). */
 export const POCKET_BACK = 0.003;
 
-/** Hairline plane: scalp lies where y − 0.818·z > 1.654 (front ≈ 1.715, temples ≈ 1.68, nape ≈ 1.58). */
-const HAIR = (): SdfNode => half([0, -1, 0.818], [0, 1.654, 0]);
+/** Hairline plane: scalp lies where y − 0.818·z > 1.658 (trichion ≈ 1.719 — ≈ 64 mm above the
+ *  glabella, the upper facial third —, temples ≈ 1.685, nape ≈ 1.585). */
+const HAIR = (): SdfNode => half([0, -1, 0.818], [0, 1.658, 0]);
 /** Occipital part of the scalp: y + 0.9·z < 1.62. */
 const OCC = (): SdfNode => half([0, 1, 0.9], [0, 1.62, 0]);
+
+/**
+ * Region cap: `n` inflated by `eps` (tens of µm) and hard-clipped by the half-spaces. It wins the
+ * nearest-surface test (tissue/label) inside the region; the drawn surface does not move at all (the
+ * copy is label-only), so there is no crease of a smooth fade and no step at the region border.
+ */
+function regionCap(n: SdfNode, eps: number, t: string, l: string, ...halves: SdfNode[]): SdfNode {
+  // label-only (sdf/build.ts labelOnly): meshing, collisions and the hull depth skip the copy; it may
+  // change the tissue (scalp over skin), so the mesher's material pass keeps it
+  return S.labelOnly(S.tag(S.inter(S.offset(n, eps), ...halves), t, l), { tissue: true });
+}
 
 function cranium(): SdfNode {
   // the envelope's cerebrum and cerebellum leave a waist at the back; a soft-tissue filler over the
@@ -34,13 +46,15 @@ function cranium(): SdfNode {
     S.offset(brainEnvelope(), 0.0145),
     S.ellipsoid([0, 1.650, -0.050], [0.056, 0.040, 0.057]),
   );
-  // region tagging with slightly inflated caps (see util.cap), faded at the hairline
+  // region tagging with caps: copies inflated by a few tens of µm, hard-clipped to their region. The
+  // copy is parallel to the surface, so the region border is only a tissue/label border (a smoothly
+  // faded copy crossed the surface at a small angle there: a visible crease along the hairline).
   // below the hairline the cranium is temple at the sides and forehead only at the front (z > 4.5 cm)
   return S.union(
     S.tag(C, 'skin', 'body_temple'),
-    cap(C, 0.0001, 0.012, 'skin', 'body_forehead', half([0, 0, -1], [0, 0, 0.045])),
-    cap(C, 0.0002, 0.012, 'scalp', 'body_scalp', HAIR()),
-    cap(C, 0.0004, 0.012, 'scalp', 'body_occiput', HAIR(), OCC()),
+    regionCap(C, 0.00002, 'skin', 'body_forehead', half([0, 0, -1], [0, 0, 0.045])),
+    regionCap(C, 0.00004, 'scalp', 'body_scalp', HAIR()),
+    regionCap(C, 0.00006, 'scalp', 'body_occiput', HAIR(), OCC()),
   );
 }
 
@@ -48,11 +62,11 @@ function cranium(): SdfNode {
 function faceMassL(): SdfNode[] {
   return [
     // temporal region + skin around the ear canal opening (passes through HEAD.earCanalEntryL)
-    S.ellipsoid([0.0377, 1.629, -0.012], [0.0315, 0.040, 0.048], { l: 'body_temple' }),
+    S.ellipsoid([0.0377, 1.619, -0.012], [0.0315, 0.040, 0.048], { l: 'body_temple' }),
     // mastoid region behind the ear
-    S.ellipsoid([0.040, 1.600, -0.036], [0.022, 0.030, 0.028], { l: 'body_mastoid' }),
+    S.ellipsoid([0.040, 1.590, -0.036], [0.022, 0.030, 0.028], { l: 'body_mastoid' }),
     // lateral orbital rim / zygomatic body (fills the side of the face between the eye and the ear)
-    ellRot([0.049, 1.633, 0.040], [0.019, 0.022, 0.030], 0, 0.45, 0, { l: 'body_cheek' }),
+    ellRot([0.049, 1.6225, 0.040], [0.019, 0.021, 0.030], 0, 0.45, 0, { l: 'body_cheek' }),
   ];
 }
 
@@ -63,19 +77,19 @@ function faceMassL(): SdfNode[] {
 function jawSideL(): SdfNode[] {
   return [
     // zygomatic arch (stops ~2 cm in front of the ear canal)
-    S.capsule([0.0565, 1.6265, 0.040], [0.0625, 1.6255, 0.016], 0.0090, { l: 'body_cheek' }),
+    S.capsule([0.0565, 1.6152, 0.040], [0.0625, 1.6150, 0.016], 0.0090, { l: 'body_cheek' }),
     // skin in front of the ear over the jaw joint (tragus region)
-    S.ellipsoid([0.0565, 1.6110, 0.0110], [0.0115, 0.0150, 0.0110], { l: 'body_jaw' }),
+    S.ellipsoid([0.0565, 1.6010, 0.0110], [0.0115, 0.0150, 0.0110], { l: 'body_jaw' }),
   ];
 }
 
-/** Mandible arch: gonion → chin → gonion (the lower border rises towards the chin: menton ≈ 50 mm below the stomion). */
+/** Mandible arch: gonion → chin → gonion (the lower border rises towards the chin: menton ≈ 46 mm below the stomion). */
 function jawArch(): SdfNode {
   const half1: [V3, number][] = [
-    [[0.0468, 1.5520, 0.000], 0.0110],
-    [[0.0398, 1.5350, 0.040], 0.0115],
-    [[0.0225, 1.5295, 0.059], 0.0125],
-    [[0.0, 1.5285, 0.0675], 0.0130],
+    [[0.0468, 1.5530, 0.000], 0.0110],
+    [[0.0398, 1.5402, 0.040], 0.0115],
+    [[0.0225, 1.5365, 0.059], 0.0124],
+    [[0.0, 1.5375, 0.0675], 0.0126],
   ];
   const pts: V3[] = [], rs: number[] = [];
   for (const [p, r] of half1) { pts.push(p); rs.push(r); }
@@ -86,16 +100,16 @@ function jawArch(): SdfNode {
 function midFace(): SdfNode[] {
   return [
     // lower head: cheeks, masseters and the space behind the face (egg-shaped, narrowing to the jaw)
-    S.ellipsoid([0, 1.592, 0.010], [0.0565, 0.066, 0.070], { l: 'body_cheek' }),
+    S.ellipsoid([0, 1.589, 0.010], [0.0565, 0.062, 0.070], { l: 'body_cheek' }),
     // interior fillers (deep field inside the head and the top of the neck, no voids)
     S.ellipsoid([0, 1.600, -0.004], [0.046, 0.052, 0.056], { l: 'body_neck' }),
     S.ellipsoid([0, 1.568, -0.012], [0.046, 0.038, 0.048], { l: 'body_neck' }),
     // interior of the external nose (keeps the field deep behind the nasal surfaces)
-    S.ellipsoid([0, 1.609, 0.074], [0.015, 0.034, 0.021], { l: 'body_nose' }),
+    S.ellipsoid([0, 1.6045, 0.0765], [0.015, 0.029, 0.020], { l: 'body_nose' }),
     // maxillary region / skin of the upper lip (broad front of the dental arch)
-    S.ellipsoid([0, 1.5815, 0.0505], [0.042, 0.0445, 0.0475], { l: 'body_face' }),
+    S.ellipsoid([0, 1.5835, 0.0505], [0.042, 0.0400, 0.0475], { l: 'body_face' }),
     // floor of the mouth / under the chin
-    S.ellipsoid([0, 1.529, 0.029], [0.038, 0.0155, 0.040], { l: 'body_jaw' }),
+    S.ellipsoid([0, 1.533, 0.029], [0.038, 0.0155, 0.040], { l: 'body_jaw' }),
   ];
 }
 
@@ -103,31 +117,31 @@ function cheekDetailL(): SdfNode[] {
   return [
     // malar fat pad ("apple" of the cheek) over the zygoma and the infraorbital rim; it reaches up to
     // the lower lid so there is no tear-trough hollow under the eye
-    S.ellipsoid([0.0330, 1.6150, 0.0595], [0.0250, 0.0230, 0.0250], { l: 'body_cheek' }),
+    S.ellipsoid([0.0330, 1.6065, 0.0595], [0.0250, 0.0200, 0.0250], { l: 'body_cheek' }),
     // mid-cheek between the cheekbone and the mouth corner (full, slightly convex: not gaunt)
-    S.ellipsoid([0.0370, 1.5860, 0.0500], [0.0250, 0.0290, 0.0290], { l: 'body_cheek' }),
+    S.ellipsoid([0.0370, 1.5855, 0.0500], [0.0250, 0.0255, 0.0290], { l: 'body_cheek' }),
     // masseter: from the zygomatic arch down and back to the angle of the jaw
-    ellAlong([0.0520, 1.5800, 0.0195], [0.0088, 0.0400, 0.0200], [-0.117, -0.947, -0.311], { l: 'body_jaw' }),
+    ellAlong([0.0520, 1.5765, 0.0195], [0.0088, 0.0370, 0.0200], [-0.117, -0.947, -0.311], { l: 'body_jaw' }),
     // posterior border of the mandibular ramus
-    S.cone([0.0505, 1.606, 0.004], [0.0468, 1.552, 0.000], 0.0105, 0.0108, { l: 'body_jaw' }),
+    S.cone([0.0505, 1.596, 0.004], [0.0468, 1.553, 0.000], 0.0105, 0.0108, { l: 'body_jaw' }),
     // perioral cheek lateral to the mouth corner (modiolus region)
-    S.ellipsoid([0.0320, 1.5590, 0.0590], [0.0160, 0.0200, 0.0180], { l: 'body_cheek' }),
+    S.ellipsoid([0.0320, 1.5620, 0.0590], [0.0160, 0.0200, 0.0180], { l: 'body_cheek' }),
     // paranasal soft tissue (alar base → cheek) over the maxilla
-    S.ellipsoid([0.0215, 1.5980, 0.0765], [0.0115, 0.0160, 0.0105], { l: 'body_cheek' }),
+    S.ellipsoid([0.0215, 1.5975, 0.0765], [0.0115, 0.0130, 0.0105], { l: 'body_cheek' }),
   ];
 }
 
 function lowerFaceDetail(): SdfNode[] {
   return [
     // base of the lower lip
-    S.ellipsoid([0, 1.5515, 0.0700], [0.025, 0.0110, 0.0215], { l: 'body_chin' }),
+    S.ellipsoid([0, 1.5554, 0.0700], [0.025, 0.0100, 0.0215], { l: 'body_chin' }),
     // mandible front below the lower lip (mentolabial region)
-    S.ellipsoid([0, 1.5430, 0.0605], [0.035, 0.020, 0.0245], { l: 'body_chin' }),
+    S.ellipsoid([0, 1.5477, 0.0605], [0.035, 0.0182, 0.0245], { l: 'body_chin' }),
     // chin (pogonion ≈ HEAD.chin, ≈ 12 mm in front of the mental protuberance): it projects in front
     // of the mentolabial sulcus
     S.ellipsoid([0, HEAD.chin[1] - 0.0005, HEAD.chin[2] - 0.0142], [0.0175, 0.0140, 0.0140], { l: 'body_chin' }),
     // underside of the chin (menton ≈ 7 mm below the mandible's lower border)
-    S.ellipsoid([0, 1.5235, 0.0690], [0.0215, 0.0100, 0.0160], { l: 'body_chin' }),
+    S.ellipsoid([0, 1.5317, 0.0690], [0.0215, 0.0095, 0.0160], { l: 'body_chin' }),
   ];
 }
 
@@ -140,12 +154,12 @@ function socketL(): SdfNode {
 function browsAndLidsL(): SdfNode[] {
   const E = HEAD.eyeL;
   return [
-    // medial brow / root of the nose above the inner canthus
-    S.ellipsoid([0.0115, 1.6665, 0.0790], [0.0125, 0.0100, 0.0085], { l: 'body_brow' }),
+    // medial brow / glabella above the root of the nose
+    S.ellipsoid([0.0115, E[1] + 0.0215, 0.0798], [0.0125, 0.0100, 0.0085], { l: 'body_brow' }),
     // medial canthus (skin over the frontal process of the maxilla beside the nose root)
-    S.ellipsoid([0.0135, 1.6460, 0.0770], [0.0050, 0.0110, 0.0060], { l: 'body_eyelids' }),
+    S.ellipsoid([0.0135, E[1] + 0.0010, 0.0770], [0.0050, 0.0110, 0.0060], { l: 'body_eyelids' }),
     // brow ridge (superciliary arch), receding laterally
-    ellRot([0.0280, 1.6672, 0.0742], [0.0205, 0.0070, 0.0088], 0, 0.42, -0.10, { l: 'body_brow' }),
+    ellRot([0.0280, E[1] + 0.0232, 0.0748], [0.0205, 0.0070, 0.0088], 0, 0.42, -0.10, { l: 'body_brow' }),
     // eyelids: a ball slightly larger than the eyeball; the fissure is carved later
     S.ellipsoid(add(E, [0.0005, 0.0004, 0.0008]), [0.0158, 0.0152, 0.0137], { l: 'body_eyelids' }),
   ];
@@ -154,28 +168,37 @@ function browsAndLidsL(): SdfNode[] {
 function nose(): SdfNode {
   const l = 'body_nose';
   const parts = S.smooth(0.0035,
-    // bony / cartilaginous dorsum from the nasion to the tip
-    S.cone([0, 1.6500, 0.0770], [0, 1.6070, 0.1040], 0.0069, 0.0080, { l }),
+    // bony / cartilaginous dorsum from the nasion (soft-tissue nasion ≈ HEAD.nasion) to the supratip
+    S.cone([0, 1.6350, 0.0802], [0, 1.6045, 0.1040], 0.0069, 0.0080, { l }),
     // bony upper third (over the nasal bones and the frontal processes of the maxillae, 2.5–4 mm)
-    ellAlong([0, 1.6390, 0.0818], [0.0150, 0.0175, 0.0112], [0, 0.82, -0.57], { l }),
+    ellAlong([0, 1.6265, 0.0840], [0.0150, 0.0145, 0.0112], [0, 0.82, -0.57], { l }),
     // side walls (upper lateral cartilages) sloping down to the cheeks
-    ellAlong([0, 1.6165, 0.0880], [0.0150, 0.0310, 0.0118], [0, 0.866, -0.5], { l }),
+    ellAlong([0, 1.6116, 0.0885], [0.0150, 0.0250, 0.0118], [0, 0.866, -0.5], { l }),
     // lateral crura over the internal nasal valve (keeps ≥ 2.5 mm of tissue over the airway)
-    S.ellipsoid([0.0082, 1.6010, 0.0972], [0.0058, 0.0080, 0.0060], { l }),
-    S.ellipsoid([-0.0082, 1.6010, 0.0972], [0.0058, 0.0080, 0.0060], { l }),
+    S.ellipsoid([0.0082, 1.6005, 0.0972], [0.0058, 0.0078, 0.0060], { l }),
+    S.ellipsoid([-0.0082, 1.6005, 0.0972], [0.0058, 0.0078, 0.0060], { l }),
     // lobule / nose base (holds the nostrils)
-    S.ellipsoid([0, 1.5945, 0.1028], [0.0142, 0.0085, 0.0112], { l }),
+    S.ellipsoid([0, 1.5930, 0.1030], [0.0142, 0.0082, 0.0112], { l }),
     // tip: the paired domes of the alar cartilages (pronasale ≈ HEAD.noseTip)
     S.sphere([0.0040, HEAD.noseTip[1], 0.1106], 0.0062, { l }),
     S.sphere([-0.0040, HEAD.noseTip[1], 0.1106], 0.0062, { l }),
     // alae (nostril wings)
-    ellRot([0.0121, 1.5922, 0.0950], [0.0060, 0.0072, 0.0090], 0, -0.38, 0, { l }),
-    ellRot([-0.0121, 1.5922, 0.0950], [0.0060, 0.0072, 0.0090], 0, 0.38, 0, { l }),
-    // columella
-    S.capsule([0, HEAD.subnasale[1] + 0.0015, 0.0995], [0, HEAD.subnasale[1] + 0.0095, 0.1090], 0.0032, { l }),
+    ellRot([0.0121, 1.5922, 0.0950], [0.0060, 0.0070, 0.0090], 0, -0.38, 0, { l }),
+    ellRot([-0.0121, 1.5922, 0.0950], [0.0060, 0.0070, 0.0090], 0, 0.38, 0, { l }),
   );
-  // flat underside through the nostril centres: the respiratory module carves the nares there
-  return S.smoothInter(0.0010, parts, half(HEAD.nostrilDir, HEAD.nostrilL, { l }));
+  // flat underside through the nostril centres (tilted ≈ 20°: columella–lip angle ≈ 105°); the
+  // respiratory module carves the nares there. A 1.5 mm rounding keeps the alar rim soft.
+  const base = half(HEAD.nostrilDir, HEAD.nostrilL, { l });
+  return S.smoothInter(0.0015, parts, base);
+}
+
+/** Columella: from the subnasale along the nose base (≈ 20° up) to the tip lobule. */
+function columella(): SdfNode {
+  const l = 'body_nose';
+  const sn = HEAD.subnasale;
+  return S.smoothInter(0.0012,
+    S.capsule([0, sn[1] + 0.0020, sn[2] + 0.0002], [0, sn[1] + 0.0055, 0.1090], 0.0031, { l }),
+    half(HEAD.nostrilDir, HEAD.nostrilL, { l }));
 }
 
 /**
@@ -193,7 +216,11 @@ const lipHalfGap = (x: number) => 0.5 * (UPPER_LIP_Y - LOWER_LIP_Y) * Math.pow(M
 /** Height of the line between the lips at x (rises slightly to the corners). */
 const lipLineY = (x: number) => LIP_MID + (HEAD.mouthCornerL[1] - LIP_MID) * Math.min(1, (x / 0.0255) ** 2);
 
-/** Upper or lower lip vermilion as a tapered tube following the dental arch. */
+/**
+ * Upper or lower lip vermilion as a tapered tube following the dental arch. The upper lip projects
+ * ≈ 1 mm in front of the subnasale (the lip leans slightly forward: columella–lip angle ≈ 105°),
+ * the lower lip ≈ 4 mm behind it; both stay behind the E-line (pronasale → pogonion).
+ */
 function lip(upper: boolean): SdfNode {
   const xs = [-0.0246, -0.0215, -0.019, -0.016, -0.012, -0.008, -0.004, 0, 0.004, 0.008, 0.012, 0.016, 0.019, 0.0215, 0.0246];
   const pts: V3[] = [], rs: number[] = [];
@@ -202,14 +229,14 @@ function lip(upper: boolean): SdfNode {
     const body = Math.pow(Math.max(0, 1 - u * u), 0.6);
     if (upper) {
       const r = 0.0013 + 0.0033 * body;
-      const zf = 0.0712 + Math.sqrt(0.028 * 0.028 - x * x);           // front of the lip
+      const zf = 0.0727 + Math.sqrt(0.028 * 0.028 - x * x);           // front of the lip
       const yEdge = lipLineY(x) + lipHalfGap(x);                        // lower edge of the upper lip
       // Cupid's bow: slight dip of the upper border at the midline
       pts.push([x, yEdge + r - 0.0004 * Math.exp(-(x * x) / 0.00002), zf - r]);
       rs.push(r);
     } else {
       const r = 0.0011 + 0.0029 * body;
-      const zf = 0.0690 + Math.sqrt(0.027 * 0.027 - x * x);
+      const zf = 0.0700 + Math.sqrt(0.027 * 0.027 - x * x);
       const yEdge = lipLineY(x) - lipHalfGap(x);                        // upper edge of the lower lip
       pts.push([x, yEdge - r, zf - r]);
       rs.push(r);
@@ -278,8 +305,20 @@ export function buildHead(): SdfNode {
   const lower = S.smooth(0.009, cheeks, ...lowerFaceDetail());
   // a wide blend keeps the orbital hollow soft (a tight crease meshed as a dark ring at coarse LOD)
   const socketed = S.subtract(lower, S.bilateral(socketL()), 0.008);
-  const eyes = S.smooth(0.009, socketed, ...browsAndLidsL().map((n) => S.bilateral(n)));
-  const withNose = S.smooth(0.0045, eyes, nose());
+  // the medial brows of both sides overlap at the glabella: a smooth mirror union (a hard one left a
+  // V-groove along the midline that read as a light line from the forehead to the nose root)
+  const eyes = S.smooth(0.009, socketed, ...browsAndLidsL().map((n) => S.bilateral(n, undefined, 0.004)));
+  // the midline of the upper lip under the nose is flattened (philtral groove): the lip below the
+  // subnasale stands upright instead of bulging towards the nose base
+  const sn = HEAD.subnasale;
+  const grooved = S.subtract(eyes, S.box([0, sn[1] + 0.0010, sn[2] + 0.0064], [0.0035, 0.0085, 0.0060], { round: 0.002 }), 0.0015);
+  // the nose body blends softly into the cheeks (alar–facial groove, nasofacial angle) but meets the
+  // upper lip in a tight curve: the soft blend leaves out a 6 mm ball around the subnasale, where the
+  // whole nose is blended with a small radius (a defined subnasale, columella–lip angle ≈ 105°)
+  const N = nose();
+  const softN = S.subtract(N, S.sphere([0, sn[1] + 0.0020, sn[2] + 0.0010], 0.0060), 0.002);
+  const nosed = S.smooth(0.0012, S.smooth(0.0045, grooved, softN), N);
+  const withNose = S.smooth(0.0020, nosed, columella());
   // philtral columns: two low ridges from the Cupid's bow peaks up to the columella base
   const philtrum = S.bilateral(S.capsule([0.0041, HEAD.upperLipY + 0.0095, 0.0955], [0.0031, HEAD.subnasale[1] - 0.0030, 0.0970], 0.0016, { l: 'body_face' }));
   const withPhiltrum = S.smooth(0.0028, withNose, philtrum);

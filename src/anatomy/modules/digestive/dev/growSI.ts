@@ -2,42 +2,54 @@
  * DEV TOOL: lay out the jejunum/ileum centreline by constrained differential growth.
  *
  *   npx tsx src/anatomy/modules/digestive/dev/fieldGrid.ts          # once: fill the clearance cache
- *   npx tsx src/anatomy/modules/digestive/dev/growSI.ts --write     # defaults reproduce siPath.ts
- *        [--seed 4] [--target 1.9] [--iters 40000] [--grow/--soft/--bend/--jam/--noise …]
- *        [--in f.json] [--out f.json] [--dump]
+ *   npx tsx src/anatomy/modules/digestive/dev/growSI.ts --out si.json   # grow (≈ 15–30 min)
+ *   npx tsx src/anatomy/modules/digestive/dev/growSI.ts --in si.json --iters 0 --write   # check + write
+ *        [--seed 4] [--target 3.0] [--iters 60000] [--grow/--soft/--bend/--jam/--noise/--bias …]
+ *        [--rj/--ri/--gap/--taper trial overrides of SI] [--dump] [--cache f.bin]
+ *
+ * With the defaults the run passes through siPath.ts (2.980 m, ≈ 8 800 iterations) for the
+ * neighbouring modules of iteration 3 (the initial route alone keeps the mesenteric order). The
+ * radius profile (SI in intestine.ts) and the clearance field (field.ts: the loops' walls may fuse
+ * with the colon's and the duodenum's, lumens ≥ SI_FUSE apart) set how much fits.
  *
  * The centreline joins the duodenojejunal flexure to the ileocecal valve. Its first and last few
  * millimetres are PINNED (hand-placed exits out of the duodenum and into the cecum, exempt from the
- * clearance field because there the tube joins those lumens). The rest starts as a short route
- * (upper left → left iliac fossa → pelvis → right iliac fossa) and grows as a nearly inextensible
- * chain whose segment rest lengths increase by GROW per iteration (segments longer than 1.5·H are
- * split; rest lengths may run ahead of the actual ones by JAM at most), so the chain buckles into
- * meanders that spread through the free space. Every iteration:
+ * clearance field because there the tube joins those lumens). The rest starts as a short route along
+ * the mesenteric order (below) and grows as a nearly inextensible chain whose segment rest lengths
+ * increase by GROW per iteration (segments longer than 1.5·H are split; rest lengths may run ahead
+ * of the actual ones by JAM at most), so the chain buckles into meanders that spread through the free
+ * space. Every iteration:
  *   soft forces — bi-Laplacian fairing, push from obstacles, loop repulsion out to SOFT beyond the
- *                 hard spacing, smooth noise (varied, irregular loops), optional mesenteric order;
+ *                 hard spacing, smooth noise (varied, irregular loops), optionally (--bias) a pull
+ *                 of every part of the tube towards where the mesenteric order puts it;
  *   hard projection — chain lengths; field.ts clearance: centreline ≥ r(u) + wall from every
  *                 obstacle; lumens of non-adjacent parts ≥ SI.gap apart (intestine.ts →
- *                 siSeparation); the peritoneal cavity bounds (below the transverse mesocolon, in
- *                 front of the posterior abdominal wall); bend radius ≥ BEND.
+ *                 siSeparation); the peritoneal cavity bounds (cavity.ts: posterior parietal
+ *                 peritoneum, transverse mesocolon, true pelvis); bend radius ≥ BEND.
  * Growth runs in cycles followed by a settling phase (no growth, no noise, compression released);
  * the longest settled state that passes the strict checks (exact clearance, separation, cavity,
  * bend radius ≥ BENDCHK) is kept. Deterministic for a given seed and neighbouring modules.
- * The growth saturates at ≈ 1.5 m with these bounds (current siPath.ts: 1.507 m).
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import type { V3 } from '../../../../sdf/types';
 import { catmullRom } from '../../../../sdf/math';
 import { buildField } from './field';
+import { margin as cavMargin, clamp as cavClamp, push as cavPush } from './cavity';
 import { siSeparation, siRadius, SI } from '../intestine';
-import { resample, arcLengths, prng } from '../util';
-import { DJ_FLEXURE } from '../layout';
+import { resample, arcLengths, pointAt, prng } from '../util';
+import { SI_START, SI_END } from './siEnds';
 
 const args = process.argv.slice(2);
 const arg = (k: string, d: string) => { const i = args.indexOf('--' + k); return i >= 0 ? args[i + 1] : d; };
 const num = (k: string, d: number) => Number(arg(k, String(d)));
-const ITERS = num('iters', 40000);
+// trial overrides of intestine.ts (write the values used back into SI before committing a layout)
+SI.rJejunum = num('rj', SI.rJejunum);
+SI.rIleum = num('ri', SI.rIleum);
+SI.gap = num('gap', SI.gap);
+if (args.includes('--taper')) SI.taper = arg('taper', '').split(',').map(Number) as [number, number];
+const ITERS = num('iters', 60000);
 const rnd = prng(num('seed', 4));
-const TARGET = num('target', 1.9);
+const TARGET = num('target', 3.0);
 const GROW = num('grow', 0.002);
 const FAIR = num('fair', 0.12);
 /** Noise knots every NOISE_PTS points; rest lengths may exceed the actual length by JAM. */
@@ -49,74 +61,69 @@ const CYCLE = num('cycle', 100);
 const SETTLE = num('settle', 60);
 const NOISE = num('noise', 0.0002);
 /** Extra spacing (beyond the hard lumen gap) over which loops still push each other apart. */
-const SOFT = num('soft', 0.002);
+const SOFT = num('soft', 0.0008);
 /** Minimum bend radius of the centreline. */
-const BEND = num('bend', 0.0105);
+const BEND = num('bend', 0.009);
 /** Strict check: smallest allowed bend radius (6 mm chords). */
-const BENDCHK = num('bendchk', 0.009);
+const BENDCHK = num('bendchk', 0.008);
+/**
+ * Soft push bands: obstacles and cavity bounds start pushing this close (the hard limits keep
+ * 0.3 mm). Narrow, so the loops lie against the walls and the colon instead of keeping a layer of
+ * unused space along every surface (3 mm bands cost ≈ 20 % of the room).
+ */
+const OBS_BAND = num('obsband', 0.0008);
+const CAV_BAND = num('cavband', 0.0008);
+/** Stop after this many cycles without a longer valid state. */
+const STALL = num('stall', 25);
 const H = 0.003; // point spacing
-/** Peritoneal cavity bounds for the centreline (beyond the pinned exit from the flexure). */
-const CAV = { zBack: num('zback', -0.004), yTop: num('ytop', 1.008), xMax: 0.088, freeArc: 0.05 };
+/** The cavity top bound applies beyond this arc length (the pinned exit starts above it). */
+const FREE_ARC = 0.05;
 
 mkdirSync('out/digestive', { recursive: true });
 const F = await buildField({ colon: true, cache: arg('cache', 'out/digestive/field-si.bin') });
 
-/** Exit from the duodenojejunal flexure: down and forward, under the transverse colon. */
-const SI_START: V3[] = [
-  [0.033, 1.027, 0.017], [0.0332, 1.02361, 0.01911], [0.03351, 1.0201, 0.021], [0.03368, 1.01669, 0.0231],
-  [0.0337, 1.01331, 0.02523], [0.03368, 1.00986, 0.02726], [0.03362, 1.00639, 0.02924], [0.03347, 1.00293, 0.03125],
-  [0.03337, 0.99949, 0.0333],
-];
-/** Terminal ileum: enters the cecum from medially, through the gap between cecum and iliac vessels. */
-const SI_END: V3[] = [
-  [-0.04785, 0.97844, 0.02679], [-0.04979, 0.97721, 0.02351], [-0.05192, 0.97616, 0.0203],
-  [-0.05427, 0.97544, 0.01714], [-0.05681, 0.97504, 0.01407], [-0.05948, 0.97478, 0.01111], [-0.0625, 0.9745, 0.0085],
-];
 const NS = SI_START.length, NE = SI_END.length;
-/** Initial route: jejunum to the upper left, then down the left side, across the pelvic brim, up the right. */
-const MID: V3[] = [
-  [0.040, 0.985, 0.046], [0.062, 0.962, 0.048], [0.050, 0.940, 0.050], [0.020, 0.925, 0.045],
-  [-0.012, 0.922, 0.045], [-0.040, 0.940, 0.052], [-0.046, 0.962, 0.044],
-];
 
 /**
- * Mesenteric order of the coils (jejunum upper left → ileum lower right and pelvis → terminal ileum
- * rising to the cecum): a pull of each part of the tube (by normalised arc position) towards
- * this guide curve (only beyond a leash) keeps the classic arrangement; the loops stay free.
+ * Mesenteric order of the coils, by normalised arc position: the jejunum (first ≈ 2/5) in the upper
+ * left of the infracolic space — first loops in the left infracolic recess behind the transverse
+ * colon, then down the left side and over to the umbilical region — the ileum in the right
+ * infracolic space, the lower abdomen and the pelvis (above the bladder, in front of the sigmoid and
+ * rectum), the terminal ileum rising out of the pelvis over the right iliac vessels to the cecum.
+ * Each part of the tube is pulled towards its guide point only beyond a leash, so the loops stay
+ * free; the same route (shortened) is the initial chain.
  */
 const ORDER: V3[] = [
-  [0.050, 0.985, 0.045], [0.055, 0.955, 0.045], [0.030, 0.930, 0.045], [-0.005, 0.920, 0.045],
-  [-0.040, 0.930, 0.050], [-0.050, 0.955, 0.045], [-0.048, 0.975, 0.030],
+  [0.0334, 0.9995, 0.0333], // end of the pinned exit
+  [0.058, 1.020, 0.000],    // left infracolic recess (behind the transverse colon)
+  [0.050, 0.995, -0.012],   // left infracolic space, posterior
+  [0.065, 0.985, 0.045],    // left side, anterior
+  [0.050, 0.955, 0.050],    // left lower quadrant (above the sigmoid)
+  [0.020, 0.975, 0.050],    // umbilical region (end of the jejunum ≈ 0.4)
+  [-0.030, 0.990, 0.040],   // right upper infracolic space
+  [-0.055, 0.995, -0.008],  // right infracolic space, posterior
+  [-0.060, 0.970, 0.045],   // right side
+  [-0.030, 0.945, 0.050],   // hypogastric region
+  [0.000, 0.930, 0.045],
+  [0.010, 0.908, 0.025],    // pelvis (above the bladder, in front of the rectum)
+  [-0.030, 0.920, 0.030],
+  [-0.045, 0.950, 0.030],   // terminal ileum rising to the cecum
+  SI_END[0],
 ];
-/** Pull strength beyond a leash of LEASH metres from the guide curve. */
+/** Pull strength beyond a leash of LEASH metres from the guide curve (off: the initial route suffices). */
 const BIAS = num('bias', 0);
-const LEASH = num('leash', 0.045);
-const ORDER_AT = (u: number): V3 => {
-  const f = Math.min(ORDER.length - 1 - 1e-9, Math.max(0, u * (ORDER.length - 1)));
-  const k = Math.floor(f), w = f - k;
-  return [0, 1, 2].map((c) => ORDER[k][c] * (1 - w) + ORDER[k + 1][c] * w) as V3;
-};
+const LEASH = num('leash', 0.035);
+/** The guide is parameterised by its own normalised arc length. */
+const ORDER_CUM = arcLengths(ORDER);
+const ORDER_AT = (u: number): V3 => pointAt(ORDER, ORDER_CUM, u * ORDER_CUM[ORDER_CUM.length - 1]);
 
 let P: V3[] = args.includes('--in')
   ? (JSON.parse(readFileSync(arg('in', ''), 'utf8')) as V3[])
-  : [...SI_START, ...resample(catmullRom([SI_START[NS - 1], ...MID, SI_END[0]], 6), H).slice(1, -1), ...SI_END];
+  : [...SI_START, ...resample(catmullRom(ORDER, 6), H).slice(1, -1), ...SI_END];
 
 const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const lengthOf = (pts: V3[]) => { const c = arcLengths(pts); return c[c.length - 1]; };
 const pinned = (i: number, n: number) => i < NS || i >= n - NE;
-
-/** Cavity bounds: how far a centreline point is inside them (negative = outside), and a projection. */
-function cavity(p: V3, s: number): number {
-  let m = Math.min(p[2] - CAV.zBack, CAV.xMax - Math.abs(p[0]));
-  if (s > CAV.freeArc) m = Math.min(m, CAV.yTop - p[1]);
-  return m;
-}
-function clampCavity(p: V3, s: number) {
-  if (p[2] < CAV.zBack) p[2] = CAV.zBack;
-  if (p[0] > CAV.xMax) p[0] = CAV.xMax;
-  if (p[0] < -CAV.xMax) p[0] = -CAV.xMax;
-  if (s > CAV.freeArc && p[1] > CAV.yTop) p[1] = CAV.yTop;
-}
 
 interface Check { field: number; sep: number; cav: number; bend: number; ok: boolean; L: number }
 /** Strict validity: exact clearance (every 1.5 mm), loop separation, cavity bounds. */
@@ -133,7 +140,7 @@ function check(pts: V3[], exact: boolean): Check {
       const s = cum[i] + ((cum[i + 1] - cum[i]) * t) / k;
       const R = siRadius(s / L) + SI.wall;
       field = Math.min(field, (exact ? F.exact(p) : F.f(p)) - R);
-      cav = Math.min(cav, cavity(p, s));
+      cav = Math.min(cav, cavMargin(p, s > FREE_ARC));
     }
   }
   const sep = siSeparation(pts).worst;
@@ -204,7 +211,7 @@ function projectHard() {
       const gl = Math.hypot(g[0], g[1], g[2]) || 1e-9;
       for (let k = 0; k < 3; k++) p[k] -= (g[k] / gl) * s;
     }
-    clampCavity(p, cum[i]);
+    cavClamp(p, cum[i] > FREE_ARC);
   }
 }
 
@@ -255,6 +262,7 @@ function minBend(pts: V3[]): number {
   return m;
 }
 
+const cp: V3 = [0, 0, 0];
 function step(grow: number, noise: number, jam = JAM) {
   let n = P.length;
   const cum = arcLengths(P);
@@ -281,10 +289,10 @@ function step(grow: number, noise: number, jam = JAM) {
     for (let k = 0; k < 3; k++) disp[i][k] += (lap[i][k] - (lap[i - 1][k] + lap[i + 1][k]) / 2) * FAIR;
     if (noise) for (let k = 0; k < 3; k++) disp[i][k] += nz[i][k];
     const v = F.f(p) - (rad[i] + SI.wall);
-    if (v < 0.003) {
+    if (v < OBS_BAND) {
       const g = F.grad(p);
       const gl = Math.hypot(g[0], g[1], g[2]) || 1e-9;
-      for (let k = 0; k < 3; k++) disp[i][k] += (g[k] / gl) * (0.003 - v) * 0.15;
+      for (let k = 0; k < 3; k++) disp[i][k] += (g[k] / gl) * (OBS_BAND - v) * 0.15;
     }
     // mesenteric order: a weak pull towards where this part of the tube belongs
     if (BIAS) {
@@ -293,9 +301,8 @@ function step(grow: number, noise: number, jam = JAM) {
       if (d > LEASH) for (let k = 0; k < 3; k++) disp[i][k] += ((t[k] - p[k]) / d) * (d - LEASH) * BIAS;
     }
     // cavity bounds push gently too (the hard clamp alone would leave kinks)
-    if (p[2] - CAV.zBack < 0.003) disp[i][2] += (0.003 - (p[2] - CAV.zBack)) * 0.15;
-    if (CAV.xMax - Math.abs(p[0]) < 0.003) disp[i][0] -= Math.sign(p[0]) * (0.003 - (CAV.xMax - Math.abs(p[0]))) * 0.15;
-    if (cum[i] > CAV.freeArc && CAV.yTop - p[1] < 0.003) disp[i][1] -= (0.003 - (CAV.yTop - p[1])) * 0.15;
+    cavPush(p, cum[i] > FREE_ARC, CAV_BAND, cp);
+    for (let k = 0; k < 3; k++) disp[i][k] += cp[k] * 0.15;
   }
   pairs(P, cum, rad, SOFT, (i, j, d, need) => {
     const s = need + SOFT;
@@ -331,7 +338,7 @@ function step(grow: number, noise: number, jam = JAM) {
   projectHard();
   projectBend();
   projectBend();
-  // jammed segments stop growing: rest length never runs ahead of the actual length by > 8 %
+  // jammed segments stop growing: rest length never runs ahead of the actual length by > JAM
   for (let i = 0; i < n - 1; i++) rest[i] = Math.min(rest[i], dist(P[i], P[i + 1]) * jam);
   // re-sample: split long segments, merge short ones
   const Q: V3[] = [P[0]], R: number[] = [];
@@ -347,14 +354,18 @@ function step(grow: number, noise: number, jam = JAM) {
   }
   P = Q;
   rest = R;
+  n = P.length;
 }
 
 const t0 = performance.now();
+let it = 0;
 const c0 = check(P, false);
+console.log(`SI r ${(SI.rJejunum * 1000).toFixed(2)} → ${(SI.rIleum * 1000).toFixed(2)} mm, gap ${(SI.gap * 1000).toFixed(2)} mm, wall ${(SI.wall * 1000).toFixed(1)} mm`);
 console.log(`start: ${c0.L.toFixed(3)} m, ${P.length} pts, field ${(c0.field * 1000).toFixed(2)} mm, sep ${(c0.sep * 1000).toFixed(2)} mm, cavity ${(c0.cav * 1000).toFixed(2)} mm`);
 let best: V3[] | null = c0.ok ? P.map((p) => [...p] as V3) : null;
 let bestLen = best ? c0.L : 0;
-let stall = 0, it = 0, settled = 0;
+let stall = 0, settled = 0;
+const outFile = arg('out', 'out/digestive/si-best.json');
 for (let cyc = 0; it < ITERS; cyc++) {
   let growing = lengthOf(P) < TARGET;
   for (let k = 0; k < CYCLE; k++, it++) {
@@ -365,13 +376,16 @@ for (let cyc = 0; it < ITERS; cyc++) {
   for (let k = 0; k < SETTLE; k++, it++) step(0, 0, 1.0);
   const c = check(P, false);
   // once the target is reached the latest valid (more relaxed) state wins
-  if (c.ok && (c.L > bestLen + 1e-4 || (c.L >= TARGET && bestLen >= TARGET))) { best = P.map((p) => [...p] as V3); bestLen = c.L; stall = 0; } else stall++;
+  if (c.ok && (c.L > bestLen + 1e-4 || (c.L >= TARGET && bestLen >= TARGET))) {
+    best = P.map((p) => [...p] as V3); bestLen = c.L; stall = 0;
+    writeFileSync(outFile, JSON.stringify(best));
+  } else stall++;
   console.log(`it ${it}: L=${c.L.toFixed(3)} ok=${c.ok} best=${bestLen.toFixed(3)} pts=${P.length} field=${(c.field * 1000).toFixed(2)} sep=${(c.sep * 1000).toFixed(2)} cav=${(c.cav * 1000).toFixed(2)} bend=${(c.bend * 1000).toFixed(1)}  ${((performance.now() - t0) / 1000).toFixed(0)}s`);
-  if (args.includes('--dump')) writeFileSync('out/digestive/si-cur.json', JSON.stringify(P));
-  if (stall > 12 || (c.L >= TARGET && c.ok && ++settled > RELAX)) break;
+  if (args.includes('--dump')) writeFileSync(outFile.replace(/\.json$/, '-cur.json'), JSON.stringify(P));
+  if (stall > STALL || (c.L >= TARGET && c.ok && ++settled > RELAX)) break;
 }
 if (!best) { console.log('no valid state'); process.exit(1); }
-writeFileSync(arg('out', 'out/digestive/si-best.json'), JSON.stringify(best));
+writeFileSync(outFile, JSON.stringify(best));
 const fin = check(best, true);
 console.log(`best: ${bestLen.toFixed(3)} m — exact field margin ${(fin.field * 1000).toFixed(2)} mm, separation margin ${(fin.sep * 1000).toFixed(2)} mm, cavity ${(fin.cav * 1000).toFixed(2)} mm, bend radius ${(fin.bend * 1000).toFixed(1)} mm → ${fin.ok ? 'OK' : 'FAIL'}`);
 if (args.includes('--write')) {
@@ -389,4 +403,3 @@ export const SI_CENTRELINE: V3[] = ${JSON.stringify(out)};
 `);
   console.log('wrote', file.pathname);
 }
-void DJ_FLEXURE;

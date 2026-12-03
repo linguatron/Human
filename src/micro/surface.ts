@@ -14,6 +14,7 @@
 import type { Box, CNode, V3 } from '../sdf/types';
 import { evalD, evalInfo, type Info } from '../sdf/evalScalar';
 import { prune, EMPTY, FULL } from '../sdf/prune';
+import { materialTree } from '../sdf/geometry';
 import type { Anatomy } from '../anatomy/registry';
 import type { LayerId } from '../anatomy/types';
 import { LAYERS } from '../anatomy/types';
@@ -83,7 +84,9 @@ export class SurfaceProbe implements LumenQuery {
     this.rootIds = [];
     for (const id of LAYERS) {
       const L = this.anatomy.layers[id];
-      if (L.solid && L.root && vis[id]) { this.roots.push(L.root); this.rootIds.push(id); }
+      // tissues and the surface without the label-only region copies (the brain's gyri: ≈5× cheaper
+      // probes there); 'tissue' copies stay (memoised per tree, sdf/geometry.ts)
+      if (L.solid && L.root && vis[id]) { this.roots.push(materialTree(L.root) ?? L.root); this.rootIds.push(id); }
     }
     this.work = this.roots.slice();
     this.lumWork = this.anatomy.lumens;

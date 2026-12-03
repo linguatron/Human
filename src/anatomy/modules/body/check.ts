@@ -6,7 +6,7 @@
  *  3. eye openings (eyeball clear of the skin, fissure size) and the mouth slit
  *  4. internal margins: everything other modules put inside the body keeps ≥ 8 mm of skin
  *     (brain envelope, corridors, spine, lungs, heart, abdominal organs, limb / digit bones)
- *  5. trunk sections vs TORSO.sections, overall proportions
+ *  5. trunk sections vs TORSO.sections, overall and face proportions (soft-tissue midline profile)
  *  6. body POIs are in free space
  * Exit code 1 if a hard requirement fails.
  */
@@ -59,6 +59,7 @@ onSurface('nose tip', HEAD.noseTip, 0.002);
 onSurface('chin', HEAD.chin, 0.002);
 onSurface('glabella', HEAD.glabella, 0.0025);
 onSurface('nasion', HEAD.nasion, 0.0025);
+onSurface('subnasale', HEAD.subnasale, 0.0015);
 onSurface('navel (pit)', TORSO.navel, 0.002);
 // mouth corners: the lips meet there (inside the slit or on the skin, within 2.5 mm)
 for (const [n, p] of [['mouth corner L', HEAD.mouthCornerL], ['mouth corner R', HEAD.mouthCornerR]] as [string, V3][]) {
@@ -348,6 +349,39 @@ for (const s of TORSO.sections) {
   while (chinY > 1.45 && D([0, chinY, HEAD.chin[2] - 0.012]) < 0) chinY -= 0.0005;
   const headH = top - chinY;
   console.log(`  height ${top.toFixed(3)} m, head (vertex→menton) ${mm(headH)} → ${(top / headH).toFixed(2)} heads; bideltoid width ${mm(2 * shoulder)} = ${(2 * shoulder / headH).toFixed(2)} head heights`);
+
+  // face proportions on the midline soft-tissue profile (adult ranges, soft warnings)
+  const zF = (y: number) => { for (let z = 0.135; z > 0; z -= 0.00025) if (D([0, y, z]) < 0) return z; return NaN; };
+  let nasY = 0, nasZ = 1;
+  for (let y = HEAD.eyeL[1] + 0.002; y < HEAD.eyeL[1] + 0.025; y += 0.00025) { const z = zF(y); if (z < nasZ) { nasZ = z; nasY = y; } }
+  const sn = HEAD.subnasale, stomion = (HEAD.upperLipY + HEAD.lowerLipY) / 2;
+  // columella underside (lowest skin point at depth z) fitted over 1.5–5.5 mm in front of the subnasale
+  const cz: number[] = [], cy: number[] = [];
+  for (let z = sn[2] + 0.0015; z <= sn[2] + 0.0055; z += 0.00025) {
+    for (let y = sn[1] - 0.004; y < sn[1] + 0.012; y += 0.00005) if (D([0, y, z]) < 0) { cz.push(z); cy.push(y); break; }
+  }
+  const mz = cz.reduce((a, b) => a + b, 0) / cz.length, my = cy.reduce((a, b) => a + b, 0) / cy.length;
+  const slope = cz.reduce((a, z, i) => a + (z - mz) * (cy[i] - my), 0) / cz.reduce((a, z) => a + (z - mz) ** 2, 0);
+  // labrale superius: most prominent point of the upper lip
+  let lsY = HEAD.upperLipY, lsZ = 0;
+  for (let y = HEAD.upperLipY; y < HEAD.upperLipY + 0.008; y += 0.00025) { const z = zF(y); if (z > lsZ) { lsZ = z; lsY = y; } }
+  const lip = [lsZ - sn[2], lsY - sn[1]];
+  const nasolabial = (Math.acos((lip[0] + slope * lip[1]) / Math.hypot(1, slope) / Math.hypot(lip[0], lip[1])) * 180) / Math.PI;
+  const rows: [string, number, number, number][] = [
+    ['vertex→nasion', top - nasY, 0.100, 0.115],
+    ['nasion−eye centre', nasY - HEAD.eyeL[1], 0.007, 0.013],
+    ['nasion→subnasale', nasY - sn[1], 0.050, 0.060],
+    ['subnasale→stomion', sn[1] - stomion, 0.018, 0.025],
+    ['stomion→menton', stomion - chinY, 0.042, 0.050],
+    ['nasion→menton', nasY - chinY, 0.118, 0.132],
+    ['head (vertex→menton)', headH, 0.222, 0.238],
+  ];
+  for (const [n, v, lo, hi] of rows) {
+    if (v < lo || v > hi) warn(`face: ${n} ${mm(v)} outside ${mm(lo)}–${mm(hi)}`);
+    else ok(`face: ${n} ${mm(v)}`);
+  }
+  if (nasolabial < 90 || nasolabial > 115) warn(`face: columella–lip angle ${nasolabial.toFixed(1)}° outside 90–115°`);
+  else ok(`face: columella–lip angle ${nasolabial.toFixed(1)}° (columella ${(Math.atan(slope) * 180 / Math.PI).toFixed(1)}° above the horizontal)`);
 }
 
 // ── 6. POIs ──

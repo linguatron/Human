@@ -37,8 +37,15 @@ export const METER = {
   tauUp: 0.7,
   tauDown: 0.35,
   tauFast: 0.07,
-  /** How long (s) the fast adaptation lasts after a snap. */
+  /** How long (s) the fast adaptation lasts after a snap (counted while the meter is active). */
   fastFor: 0.8,
+  /**
+   * A correction further than this factor from its goal adapts with tauFast as well: the scene
+   * changed a lot (e.g. on a first visit the coarse LOD levels, often seen from within an unresolved
+   * wall, are several times brighter than the walls that replace them seconds later — the slow
+   * adaptation left the view dark for 2–3 s).
+   */
+  fastRatio: 1.8,
 };
 
 export interface MeterSample {
@@ -175,8 +182,10 @@ export class ExposureMeter {
     }
     this.poll();
     if (!this.active) this.goal = 1;
-    const tau = this.fast > 0 ? METER.tauFast : this.goal < this.correction ? METER.tauDown : METER.tauUp;
-    this.fast = Math.max(0, this.fast - dt);
+    const far = Math.abs(Math.log(this.goal / this.correction)) > Math.log(METER.fastRatio);
+    const tau = this.fast > 0 || far ? METER.tauFast : this.goal < this.correction ? METER.tauDown : METER.tauUp;
+    // the fast window after a snap starts with the first measurements (the lamp fades in first)
+    if (this.active) this.fast = Math.max(0, this.fast - dt);
     const k = 1 - Math.exp(-Math.max(dt, 0) / tau);
     this.correction = Math.exp(Math.log(this.correction) + (Math.log(this.goal) - Math.log(this.correction)) * k);
     return this.correction;

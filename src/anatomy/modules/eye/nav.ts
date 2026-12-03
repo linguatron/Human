@@ -1,7 +1,18 @@
 /** Teleport points and guided paths for the eye (left side). */
 import type { Poi, PathDef } from '../../types';
-import { G, P, onGlobe, fundusDir, FUNDUS, irisFrontZ } from './geom';
+import type { V3 } from '../../../sdf/types';
+import { E, G, P, onGlobe, fundusDir, FUNDUS, irisFrontZ } from './geom';
 import { DISC_DIR, FOVEA_DIR } from './globe';
+
+/** `look` turned toward the globe wall: direction = unit(look − pos) + t · outward unit normal at pos. */
+function towardWall(pos: V3, look: V3, t: number): V3 {
+  const d = [look[0] - pos[0], look[1] - pos[1], look[2] - pos[2]];
+  const n = [pos[0] - E[0], pos[1] - E[1], pos[2] - E[2]];
+  const dl = Math.hypot(d[0], d[1], d[2]), nl = Math.hypot(n[0], n[1], n[2]);
+  const v = [d[0] / dl + (t * n[0]) / nl, d[1] / dl + (t * n[1]) / nl, d[2] / dl + (t * n[2]) / nl];
+  const vl = Math.hypot(v[0], v[1], v[2]);
+  return [pos[0] + (v[0] / vl) * dl, pos[1] + (v[1] / vl) * dl, pos[2] + (v[2] / vl) * dl];
+}
 
 export function eyeNavigation(): { pois: Poi[]; paths: PathDef[] } {
   const disc = onGlobe(DISC_DIR, G.Ri);
@@ -39,7 +50,11 @@ export function eyeNavigation(): { pois: Poi[]; paths: PathDef[] } {
     },
     {
       id: 'eye_retina', name: 'Сетчатка вблизи', group: 'head',
-      pos: onGlobe(parafovea, G.Ri - 0.15), look: onGlobe(fundusDir(FUNDUS.fovea[0] + 1.6, FUNDUS.fovea[1] + 2.0), G.Ri), scale: 0.0001,
+      // looking along the macula slope toward the fovea, tilted toward the wall so the lamp-lit retina
+      // fills most of the view (straight along it, half the frame was unlit vitreous)
+      pos: onGlobe(parafovea, G.Ri - 0.15),
+      look: towardWall(onGlobe(parafovea, G.Ri - 0.15), onGlobe(fundusDir(FUNDUS.fovea[0] + 1.6, FUNDUS.fovea[1] + 2.0), G.Ri), 0.5),
+      scale: 0.0001,
       desc: 'В 0,15 мм от сетчатки на склоне центральной ямки жёлтого пятна. При таком масштабе видны фоторецепторы — палочки и колбочки.',
     },
   ];

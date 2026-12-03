@@ -10,7 +10,7 @@ import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { add, sub, mul, norm, dot, cross, len, lerp } from '../../../sdf/math';
 import { HEART, VESSELS } from '../../landmarks';
-import { ell, perp, basis, rot, type Vessel } from './geom';
+import { ell, perp, basis, rot, vesselSamples, type Vessel } from './geom';
 import { field, type Field } from './sdfq';
 
 // ───────────────────────────── key points ─────────────────────────────
@@ -35,11 +35,16 @@ const behindSternum = (inset: number, t = 'myocardium', l = 'cardio_rv') => S.pl
 export const PVn: V3 = norm(sub(PT_PTS[1], PV));
 /** Lumen radii of the trunk: a point 2.5 mm below the valve, then one per PT_PTS point. */
 export const PT_RADII = [0.0105, 0.0108, 0.0112, 0.0113, 0.0112, 0.0110];
-/** Mitral and tricuspid annulus centres. */
-export const MV: V3 = [0.0315, 1.2625, 0.0255];
+/**
+ * Mitral and tricuspid annulus centres. The mitral annulus is tilted down and back: its posterior
+ * (mural) leaflet hinges at the posterior AV groove, just above the inferobasal (diaphragmatic) wall
+ * of the LV. MV_FRAME (the former annulus centre) only defines the ventricular frame (base → apex).
+ */
+const MV_FRAME: V3 = [0.0315, 1.2625, 0.0255];
+export const MV: V3 = [0.0300, 1.2515, 0.0195];
 export const TV: V3 = [-0.0085, 1.2385, 0.0545];
 export const APEX: V3 = HEART.apex;
-const BASE: V3 = lerp(AV, MV, 0.5);
+const BASE: V3 = lerp(AV, MV_FRAME, 0.5);
 export const L: V3 = norm(sub(APEX, BASE));
 export const LVc: V3 = add(BASE, mul(L, 0.0435));
 export const SD: V3 = norm(perp(sub(HEART.RV, LVc), L));
@@ -58,9 +63,24 @@ export const RA_AX: [V3, V3, V3] = basis(norm([0.07, -1, -0.22]), [1, 0, 0]);
 const LA_AX: [V3, V3, V3] = basis(norm([1, 0.12, -0.08]), [0, 1, 0]);
 const LA_R: V3 = [0.0255, 0.0125, 0.0135];
 
+/**
+ * Diaphragmatic surface. The heart rests on the central tendon (LUNGS.centralTendonY): the inferior
+ * walls of both ventricles are flat on it from the apex back to the posterior AV groove, under the
+ * left atrium; the floor of the LA reaches down to that groove (coronary sinus) and the right atrium
+ * hangs down to the caval opening just above the tendon.
+ *  - LV_INF: inferobasal part of the LV cavity (outer surface ≈ 9.5 mm beyond it),
+ *  - RV_INF: inferior (diaphragmatic) recess of the RV inflow, right of the posterior interventricular groove,
+ *  - LA_FLOOR: lower part of the LA cavity behind and below the mitral annulus (oblique sinus behind),
+ *  - RA_LOW: lower RA (sinus venarum) receiving the IVC and the coronary sinus.
+ */
+export const LV_INF = { c: [0.0340, 1.2315, 0.0270] as V3, r: [0.0270, 0.0145, 0.0170] as V3 };
+export const RV_INF = { c: [0.0020, 1.2255, 0.0520] as V3, r: [0.0150, 0.0140, 0.0215] as V3 };
+export const LA_FLOOR = { c: [0.0185, 1.2445, 0.0055] as V3, r: [0.0220, 0.0170, 0.0112] as V3 };
+export const RA_LOW = { c: add(add(RAc, mul(RA_AX[0], 0.0160)), [0.0040, 0, -0.0060]), r: [0.0200, 0.0175, 0.0145] as V3 };
+
 /** Openings of the great veins into the atria (lumen end points inside the chambers). */
 export const SVC_IN: V3 = add(RAc, mul(RA_AX[0], -0.017));
-export const IVC_IN: V3 = add(RAc, mul(RA_AX[0], 0.015));
+export const IVC_IN: V3 = add(RAc, mul(RA_AX[0], 0.0280));
 const laP = (x: number, y: number, z: number): V3 => add(LAc, add(add(mul(LA_AX[0], x), mul(LA_AX[1], y)), mul(LA_AX[2], z)));
 /** Pulmonary vein openings on the posterior-lateral LA wall (inside the LA). */
 export const PV_IN = {
@@ -145,30 +165,87 @@ function avValve(
   return { node, edge };
 }
 
-export function buildHeart(): HeartBuild {
-  // ───────── LV: ellipsoidal body tapering to a conical apex ─────────
+const LVOT_MID: V3 = [0.0215, 1.2540, 0.0418];
+const RVOT_MID: V3 = [0.0215, 1.2575, 0.0700];
+const RA_SEPT: V3 = [-0.0135, 1.2620, 0.0215];
+
+/** Chamber cavity primitives (smooth envelopes without trabeculae), shared by buildHeart() and heartShape(). */
+function chamberShapes() {
+  // LV: ellipsoidal body tapering to a conical apex, with the flat inferobasal (diaphragmatic) part
   const lvCavE = S.smooth(0.008,
     ell(add(LVc, mul(L, -0.006)), [L, SD, TD], [0.030, 0.0165, 0.0175], { t: EN, l: 'cardio_lv' }),
     S.cone(LVc, add(APEX, mul(L, -0.0125)), 0.0150, 0.0035, { t: EN, l: 'cardio_lv' }),
+    S.ellipsoid(LV_INF.c, LV_INF.r, { t: EN, l: 'cardio_lv' }),
   );
-  const lvBody = S.disp(lvCavE, 'ridged', -0.0009, 260, { seed: 11 });
-  const LVOT_MID: V3 = [0.0215, 1.2540, 0.0418];
   const lvot = S.tube(
     [add(LVc, add(mul(L, -0.0165), mul(SD, -0.004))), LVOT_MID, add(AV, mul(AVn, -0.003)), add(AV, mul(AVn, 0.0015))],
     [0.0115, 0.0108, 0.0104, 0.0104], { t: EN, l: 'cardio_lvot' });
   const laIn = lerp(LAc, MV, 0.45);
   const mvTube = S.tube([laIn, MV, add(MV, mul(nMV, 0.012))], [0.0110, 0.0122, 0.0130], { t: EN, l: 'cardio_lv' });
-  const lvShape = S.union(lvCavE, lvot, mvTube);
-
-  // ───────── RV: crescent wrapped around the septum, outflow (conus) up to the pulmonary valve ─────────
-  const rvBodyE = ell(RVc, [L, SD, TD], [0.031, 0.0178, 0.0300], { t: EN, l: 'cardio_rv' });
-  const rvBody = S.disp(rvBodyE, 'ridged', -0.0011, 210, { seed: 12 });
-  const RVOT_MID: V3 = [0.0215, 1.2575, 0.0700];
+  // RV: crescent wrapped around the septum, outflow (conus) up to the pulmonary valve
+  const rvBodyE = S.smooth(0.008,
+    ell(RVc, [L, SD, TD], [0.031, 0.0178, 0.0300], { t: EN, l: 'cardio_rv' }),
+    S.ellipsoid(RV_INF.c, RV_INF.r, { t: EN, l: 'cardio_rv' }),
+  );
   const rvot = S.tube(
     [add(add(RVc, mul(L, -0.010)), mul(TD, -0.012)), RVOT_MID, add(PV, mul(PVn, -0.003)), add(PV, mul(PVn, 0.0015))],
     [0.0118, 0.0112, 0.0105, 0.0105], { t: EN, l: 'cardio_rvot' });
   const raIn = lerp(RAc, TV, 0.5);
   const tvTube = S.tube([raIn, TV, add(TV, mul(nTV, 0.012))], [0.0115, 0.0125, 0.0130], { t: EN, l: 'cardio_rv' });
+  // atria: RA with the sinus venarum hanging down to the IVC, LA with its floor down to the posterior AV groove
+  const raBody = S.smooth(0.006,
+    ell(RAc, RA_AX, [0.0225, 0.0165, 0.0160], { t: EN, l: 'cardio_ra' }),
+    ell(RA_LOW.c, RA_AX, RA_LOW.r, { t: EN, l: 'cardio_ra' }),
+    S.sphere(RA_SEPT, 0.0120, { t: EN, l: 'cardio_ra' }), // sinus venarum towards the septum
+  );
+  // right auricle: flat triangular flap over the right side of the aortic root
+  const raaAx = basis(norm([0.25, 0.73, 0.64]), norm([-0.83, 0, 0.556]));
+  const raaE = S.smooth(0.004,
+    ell([-0.0200, 1.2735, 0.0570], [raaAx[0], raaAx[1], raaAx[2]], [0.0110, 0.0040, 0.0075], { t: EN, l: 'cardio_raa' }),
+    ell([-0.0220, 1.2655, 0.0500], [raaAx[0], raaAx[1], raaAx[2]], [0.0080, 0.0055, 0.0085], { t: EN, l: 'cardio_raa' }),
+  );
+  const laBody = S.smooth(0.006,
+    ell(LAc, LA_AX, LA_R, { t: EN, l: 'cardio_la' }),
+    S.ellipsoid(LA_FLOOR.c, LA_FLOOR.r, { t: EN, l: 'cardio_la' }),
+  );
+  // left auricle: hooked finger-like lobe curving forward along the left side of the pulmonary trunk
+  const laaE = S.smooth(0.004,
+    S.tube([[0.0340, 1.2890, 0.0160], [0.0440, 1.2915, 0.0255]], [0.0060, 0.0055], { t: EN, l: 'cardio_laa' }),
+    ell([0.0470, 1.2900, 0.0335], basis(norm([0.30, -0.05, 0.95]), [1, 0, 0]), [0.0120, 0.0040, 0.0060], { t: EN, l: 'cardio_laa' }),
+  );
+  return { lvCavE, lvot, laIn, mvTube, rvBodyE, rvot, raIn, tvTube, raBody, raaE, laBody, laaE };
+}
+
+/** Myocardial walls around the cavities (outer surface of the heart without epicardial fat). */
+function myocardialShell(c: ReturnType<typeof chamberShapes>) {
+  const myo = (n: SdfNode, l: string) => S.tag(n, 'myocardium', l);
+  const mvLow = S.tube([MV, add(MV, mul(nMV, 0.012))], [0.0122, 0.0130]);
+  const tvLow = S.tube([TV, add(TV, mul(nTV, 0.012))], [0.0125, 0.0130]);
+  const lvOuter = S.union(myo(S.offset(c.lvCavE, 0.0095), 'cardio_lv'), myo(S.offset(S.union(c.lvot, mvLow), 0.0055), 'cardio_lv'));
+  const rvOuter = S.union(myo(S.offset(S.union(c.rvBodyE, c.rvot), 0.0042), 'cardio_rv'), myo(S.offset(tvLow, 0.0040), 'cardio_rv'));
+  const atrOuter = S.union(
+    myo(S.offset(c.raBody, 0.0026), 'cardio_ra'), myo(S.offset(c.raaE, 0.0018), 'cardio_raa'),
+    myo(S.offset(c.laBody, 0.0028), 'cardio_la'), myo(S.offset(c.laaE, 0.0018), 'cardio_laa'),
+  );
+  const heartCore = S.smoothInter(0.010, S.smooth(0.0075, lvOuter, rvOuter, atrOuter), behindSternum(0));
+  return { lvOuter, rvOuter, atrOuter, heartCore };
+}
+
+/**
+ * Outer surface of the heart (myocardium, without the epicardial fat and coronary vessels) for the
+ * neighbouring modules: the cardiac impressions of the lungs and the cradle of the central tendon.
+ */
+export function heartShape(): SdfNode {
+  return myocardialShell(chamberShapes()).heartCore;
+}
+
+export function buildHeart(): HeartBuild {
+  const C = chamberShapes();
+  const { lvCavE, lvot, laIn, mvTube, rvBodyE, rvot, tvTube, raBody, raaE, laBody, laaE } = C;
+  void laIn;
+  const lvBody = S.disp(lvCavE, 'ridged', -0.0009, 260, { seed: 11 });
+  const lvShape = S.union(lvCavE, lvot, mvTube);
+  const rvBody = S.disp(rvBodyE, 'ridged', -0.0011, 210, { seed: 12 });
 
   // ───────── aortic root (aorta lumen system) and pulmonary root ─────────
   const AVR = 0.0104;
@@ -181,25 +258,8 @@ export function buildHeart(): HeartBuild {
   );
   const ptRoot = S.tube([add(PV, mul(PVn, -0.0025)), ...PT_PTS], PT_RADII, { t: 'vein_lumen', l: 'cardio_pt' });
 
-  // ───────── atria with auricles ─────────
-  const RA_SEPT: V3 = [-0.0135, 1.2620, 0.0215];
-  const raBody = S.smooth(0.006,
-    ell(RAc, RA_AX, [0.0225, 0.0165, 0.0160], { t: EN, l: 'cardio_ra' }),
-    S.sphere(RA_SEPT, 0.0120, { t: EN, l: 'cardio_ra' }), // sinus venarum towards the septum
-  );
-  // right auricle: flat triangular flap over the right side of the aortic root
-  const raaAx = basis(norm([0.25, 0.73, 0.64]), norm([-0.83, 0, 0.556]));
-  const raaE = S.smooth(0.004,
-    ell([-0.0200, 1.2735, 0.0570], [raaAx[0], raaAx[1], raaAx[2]], [0.0110, 0.0040, 0.0075], { t: EN, l: 'cardio_raa' }),
-    ell([-0.0220, 1.2655, 0.0500], [raaAx[0], raaAx[1], raaAx[2]], [0.0080, 0.0055, 0.0085], { t: EN, l: 'cardio_raa' }),
-  );
+  // ───────── atria with auricles (pectinate muscles in the auricles) ─────────
   const raa = S.disp(raaE, 'ridged', -0.0007, 380, { seed: 21 });
-  const laBody = ell(LAc, LA_AX, LA_R, { t: EN, l: 'cardio_la' });
-  // left auricle: hooked finger-like lobe curving forward along the left side of the pulmonary trunk
-  const laaE = S.smooth(0.004,
-    S.tube([[0.0340, 1.2890, 0.0160], [0.0440, 1.2915, 0.0255]], [0.0060, 0.0055], { t: EN, l: 'cardio_laa' }),
-    ell([0.0470, 1.2900, 0.0335], basis(norm([0.30, -0.05, 0.95]), [1, 0, 0]), [0.0120, 0.0040, 0.0060], { t: EN, l: 'cardio_laa' }),
-  );
   const laa = S.disp(laaE, 'ridged', -0.0007, 380, { seed: 22 });
   const laShape = S.union(laBody, laaE);
 
@@ -282,16 +342,7 @@ export function buildHeart(): HeartBuild {
   ];
 
   // ───────── myocardial body ─────────
-  const myo = (n: SdfNode, l: string) => S.tag(n, 'myocardium', l);
-  const mvLow = S.tube([MV, add(MV, mul(nMV, 0.012))], [0.0122, 0.0130]);
-  const tvLow = S.tube([TV, add(TV, mul(nTV, 0.012))], [0.0125, 0.0130]);
-  const lvOuter = S.union(myo(S.offset(lvCavE, 0.0095), 'cardio_lv'), myo(S.offset(S.union(lvot, mvLow), 0.0055), 'cardio_lv'));
-  const rvOuter = S.union(myo(S.offset(S.union(rvBodyE, rvot), 0.0042), 'cardio_rv'), myo(S.offset(tvLow, 0.0040), 'cardio_rv'));
-  const atrOuter = S.union(
-    myo(S.offset(raBody, 0.0026), 'cardio_ra'), myo(S.offset(raaE, 0.0018), 'cardio_raa'),
-    myo(S.offset(laBody, 0.0028), 'cardio_la'), myo(S.offset(laaE, 0.0018), 'cardio_laa'),
-  );
-  const heartCore = S.smoothInter(0.010, S.smooth(0.0075, lvOuter, rvOuter, atrOuter), behindSternum(0));
+  const { lvOuter, rvOuter, atrOuter, heartCore } = myocardialShell(C);
   const fCore = field(heartCore);
 
   // ───────── grooves (epicardial fat) and coronary vessels ─────────
@@ -525,7 +576,9 @@ function coronaries(f: Field, g: Grooves, sinusCentres: V3[]): { vessels: Vessel
   if (lcxRest.length >= 2) solids.push(S.tube(lcxRest, lcxRest.map((_, i) => 0.0022 - (0.0010 * i) / Math.max(1, lcxRest.length - 1)), { smooth: 3, t: 'artery', l: 'cardio_lcx' }));
   // obtuse marginal branch: from the LCx down the left (obtuse) margin of the LV towards the apex
   const omStart = lcx[lcx.length - 1];
-  const omPts = [omStart, lift(lerp(omStart, APEX, 0.35), 0.0014), lift(lerp(omStart, APEX, 0.7), 0.0012)];
+  // aimed ≈ 1.5 cm above the apex: the branch stays on the pulmonary (lateral) surface, off the diaphragmatic one
+  const omAim = add(APEX, [-0.002, 0.015, -0.004]);
+  const omPts = [omStart, lift(lerp(omStart, omAim, 0.35), 0.0014), lift(lerp(omStart, omAim, 0.7), 0.0012)];
   solids.push(S.tube(omPts, [0.0018, 0.0014, 0.0010], { smooth: 4, t: 'artery', l: 'cardio_om' }));
   // diagonal branches from the LAD over the anterior LV wall
   for (const k of [0.25, 0.5]) {
@@ -579,6 +632,8 @@ function coronaries(f: Field, g: Grooves, sinusCentres: V3[]): { vessels: Vessel
     solids.push(S.tube(mcv, mcv.map((_, i) => 0.0010 + (0.0012 * i) / Math.max(1, mcv.length - 1)), { smooth: 3, t: 'vein', l: 'cardio_mcv' }));
   }
 
-  const path = [add(AV, mul(AVn, 0.008)), lSinus, ...lmca.slice(1), ...lad.slice(1)];
+  // the flight path follows the smoothed lumen centrelines (the tubes are Catmull-Rom curves)
+  const ladV = vessels.find((v) => v.id === 'cor_lad')!, lmcaV = vessels.find((v) => v.id === 'cor_lmca')!;
+  const path = [add(AV, mul(AVn, 0.008)), lSinus, ...vesselSamples(lmcaV).p.slice(1), ...vesselSamples(ladV).p.slice(1)];
   return { vessels, solids, path };
 }

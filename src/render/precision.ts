@@ -29,6 +29,20 @@ export function bandWeights3(fr: number): [number, number, number] {
   return [w(-1 - fr), w(-fr), w(1 - fr)];
 }
 
+/**
+ * Band skipping (GPU cost): a window weight below BAND_SKIP[0] is dropped (the band is not
+ * evaluated), between [0] and [1] it is faded in with a smoothstep — continuous, so no contour lines
+ * appear where a band starts to be skipped. With 3 bands ~40 % of the fragments evaluate one band
+ * less; the total weight dips by < 8 % in a narrow range of distances (invisible in a random relief).
+ */
+export const BAND_SKIP: readonly [number, number] = [0.03, 0.08];
+
+/** Window weight after band skipping (see BAND_SKIP; the shader applies the same smoothstep). */
+export function skipWeight(w: number): number {
+  const t = Math.min(1, Math.max(0, (w - BAND_SKIP[0]) / (BAND_SKIP[1] - BAND_SKIP[0])));
+  return w * t * t * (3 - 2 * t);
+}
+
 /** Triangle window for 2 bands; sums to 1. */
 export function bandWeights2(fr: number): [number, number] {
   return [1 - fr, fr];

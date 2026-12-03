@@ -29,11 +29,11 @@ export const NOSE = {
   topY: 1.6411,
   backZ: 0.031,
   /** Internal nasal valve (limen nasi) between the vestibule and the cavity proper (left). */
-  valve: [0.0072, 1.6015, 0.0955] as V3,
-  /** Inferior concha (left): centre / radii. */
-  conchaInf: { c: [0.0112, 1.5980, 0.0615] as V3, r: [0.0065, 0.0046, 0.0285] as V3 },
-  conchaMid: { c: [0.0110, 1.6115, 0.0625] as V3, r: [0.0063, 0.0046, 0.0225] as V3, tilt: 0.21 },
-  conchaSup: { c: [0.0092, 1.6235, 0.0640] as V3, r: [0.0045, 0.0030, 0.0125] as V3, tilt: 0.3 },
+  valve: [0.0072, 1.6005, 0.0955] as V3,
+  /** Inferior concha (left): centre / radii. Meatuses under the conchae ≈ 3.5–4 mm high. */
+  conchaInf: { c: [0.0112, 1.6005, 0.0615] as V3, r: [0.0065, 0.0042, 0.0285] as V3 },
+  conchaMid: { c: [0.0110, 1.6125, 0.0625] as V3, r: [0.0063, 0.0042, 0.0225] as V3, tilt: 0.21 },
+  conchaSup: { c: [0.0092, 1.6245, 0.0640] as V3, r: [0.0045, 0.0030, 0.0125] as V3, tilt: 0.3 },
 };
 
 /** Half-space solid where dot(p, n) < o, built from a point on the plane and the OUTWARD normal. */
@@ -53,9 +53,9 @@ function cavityHalfL(): SdfNode {
   // sloped plane through (z 0.045, y 1.6095) and (z 0.075, y 1.637): outward normal (0, 1, -0.917)
   const roofSlope = halfSpace([0, 1, -0.917], [0, 1.6095, 0.045], { t: 'nasal_mucosa', l: 'resp_olfactory' });
   const roof = S.union(roofFlat, roofSlope);
-  // nasal dorsum (front-top): through (z 0.080, y 1.640) and (z 0.094, y 1.612) — stays behind the
-  // narrow bony bridge of the nose
-  const dorsum = halfSpace([0, 1, 2.0], [0, 1.640, 0.080], T);
+  // nasal dorsum (front-top): through (z 0.079, y 1.640) and (z 0.093, y 1.612) — stays behind the
+  // narrow bony bridge of the nose (nasal bones ≈ 1.646 → 1.629)
+  const dorsum = halfSpace([0, 1, 2.0], [0, 1.640, 0.079], T);
   // front of the floor: keeps the cavity behind the skin of the upper lip / columella base
   const frontFloor = halfSpace([0, -0.45, 1], [0, NOSE.floorY + 0.0035, 0.0915], T);
   // lateral wall converging upwards above y 1.612: x + 0.25 (y - 1.612) < 0.0148
@@ -91,15 +91,20 @@ export function conchaeBones(): SdfNode {
 /** Left nostril + vestibule + internal nasal valve. */
 function vestibuleL(): SdfNode {
   const N = HEAD.nostrilL;
-  const u = NOSE.inward; // up & back
+  const u = NOSE.inward; // up (& slightly back): normal of the nostril plane
   const w: V3 = norm(cross([1, 0, 0], u)); // in the nostril plane, pointing towards the nose tip
   const T = { t: 'skin', l: 'resp_nasal_vestibule' };
   const m = frameZ(u, w);
+  // the vestibule itself turns from the naris up and back towards the internal valve (its axis is
+  // steeper than the nose base; along the nostril normal its dome would reach the skin of the lobule)
+  const V = NOSE.valve;
+  const uv: V3 = norm([V[0] - N[0], V[1] - N[1], V[2] - N[2]]);
+  const mv = frameZ(uv, norm(cross([1, 0, 0], uv)));
   return S.smooth(0.003,
     // naris: elongated towards the tip, starts ~4.5 mm outside the skin
     S.ellipsoid(add(N, mul(u, 0.0010)), [0.0033, 0.0049, 0.0066], { ...T, m }),
     // vestibule widens slightly inside the ala
-    S.ellipsoid(add(N, mul(u, 0.0068)), [0.0042, 0.0058, 0.0050], { ...T, m }),
+    S.ellipsoid(add(N, mul(uv, 0.0068)), [0.0042, 0.0058, 0.0050], { ...T, m: mv }),
     // internal nasal valve (limen nasi): tall narrow slit into the cavity
     S.ellipsoid(NOSE.valve, [0.0034, 0.0075, 0.0045], { t: 'nasal_mucosa', l: 'resp_nasal_cavity' }),
   );

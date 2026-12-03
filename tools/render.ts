@@ -135,9 +135,12 @@ function hexRGB(hex: string): V3 {
 
 function renderRows(o: Opts, A: Anatomy, y0: number, y1: number): Uint8Array {
   const cam = camera(o);
-  const layers: { id: LayerId; root: CNode }[] = o.layers
-    .map((id) => ({ id, root: A.layers[id]?.root as CNode }))
-    .filter((l) => l.root);
+  // ray marching / normals / AO through the geometry-only trees (label-only copies skipped), tissues
+  // and labels from the full trees
+  const layers: { id: LayerId; root: CNode; geo: CNode }[] = o.layers
+    .map((id) => ({ id, root: A.layers[id]?.root as CNode, geo: (A.layers[id]?.geo ?? A.layers[id]?.root) as CNode }))
+    .filter((l) => l.root && l.geo);
+  const hullGeo = A.hullGeo ?? A.hull;
   const tcol = A.tissues.map((t) => hexRGB(t.color));
   const W = o.w, H = o.h;
   const out = new Uint8Array(W * (y1 - y0) * 3);
@@ -154,7 +157,7 @@ function renderRows(o: Opts, A: Anatomy, y0: number, y1: number): Uint8Array {
   };
   const scene = (x: number, y: number, z: number) => {
     let d = Infinity;
-    for (const l of layers) { const v = evalD(l.root, x, y, z); if (v < d) d = v; }
+    for (const l of layers) { const v = evalD(l.geo, x, y, z); if (v < d) d = v; }
     if (o.clips.length) d = Math.max(d, clipD(x, y, z));
     return d;
   };
@@ -178,7 +181,7 @@ function renderRows(o: Opts, A: Anatomy, y0: number, y1: number): Uint8Array {
         }
         if (bt >= 0) col = tcol[bt];
         else if (A.lumens && evalD(A.lumens, p[0], p[1], p[2]) < 0) col = [0.16, 0.22, 0.38];
-        else if (A.hull && evalD(A.hull, p[0], p[1], p[2]) < 0) col = [0.2, 0.17, 0.16];
+        else if (hullGeo && evalD(hullGeo, p[0], p[1], p[2]) < 0) col = [0.2, 0.17, 0.16];
         else col = [0.04, 0.04, 0.05];
         if (edge) col = [col[0] * 0.35, col[1] * 0.35, col[2] * 0.35];
       } else {

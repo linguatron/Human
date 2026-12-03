@@ -212,8 +212,12 @@ export const PANCREAS: { p: V3; r: number }[] = [
 // ───────────────────────────── urinary ─────────────────────────────
 
 export const KIDNEY = {
-  /** Left kidney (mirror for the right one, which sits 15 mm lower). */
-  c: [0.0680, 1.0350, -0.0600] as V3,
+  /**
+   * Left kidney (URINARY.kidneyL: poles ≈ T11/T12 and L2, hilum ≈ L1); mirror for the right one,
+   * which sits 15 mm lower (poles ≈ T12 and L3, hilum ≈ L1/L2). The upper poles lie against the
+   * posterior part of the diaphragm (trimmed to its dome body), the adrenals on top of them.
+   */
+  c: [0.0680, 1.1150, -0.0600] as V3,
   r: [0.0255, 0.0520, 0.0170] as V3, // [lateral, long, antero-posterior]
   /** Long axis (lower → upper pole): upper pole more medial and posterior. */
   axis: norm([-0.24, 1, -0.22]) as V3,

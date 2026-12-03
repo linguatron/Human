@@ -77,10 +77,11 @@ export class Hud {
 
   renderRegion(): void {
     const r = this.state.region;
-    const w = describeRegion(r, this.far);
+    const w = describeRegion(r, this.far, this.state.aim);
     setText(this.kicker, w.kicker);
     setText(this.title, w.title);
     this.el.dataset.where = r.where;
+    if (w.aimed) this.el.dataset.aim = '1'; else delete this.el.dataset.aim;
     const sys = w.label?.system;
     const name = systemName(sys) || (r.where === 'solid' && r.layer ? `Слой: ${LAYER_NAMES[r.layer]}` : '');
     setText(this.sysName, name);

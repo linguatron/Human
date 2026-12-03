@@ -6,6 +6,11 @@
  *   aMat   (vec4: roughness, wetness 0..1, bump 0..1, patternId 0..8 per PATTERNS)
  *   aDepth (float: signed distance to the body hull, m, ±0.05, negative inside) → cavity occlusion
  *          seen from outside (cavity.ts); missing attribute reads 0 = no darkening
+ *   aOpen  (float: 2 + n·ĝ, n = normal, ĝ = outward hull gradient; 0 = absent, exactly 2 = unknown)
+ *          → orientation term of the cavity occlusion (cavity.ts)
+ *
+ * Light sets (define TS_LIGHTS, shaderUtil.ts): lights that are off are compiled out. Directional
+ * lights from behind the view are occluded by a head proxy outside the body (cavity.ts CAVITY.back*).
  *
  * Procedural relief: world-anchored 3D gradient noise (analytic derivatives, no texture lookups)
  * evaluated in 2–3 octave bands whose frequency follows the distance to the camera
@@ -14,7 +19,8 @@
  * faded out (anti-aliasing, also handles grazing angles). See precision.ts for the hi/lo camera
  * split that keeps the lattice exact at micrometre scale.
  */
-import { ChunkPatcher, LIGHT_SOFT, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth } from './shaderUtil';
+import { ChunkPatcher, LIGHT_SOFT, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect } from './shaderUtil';
+import { BAND_SKIP } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 
 export interface TissueShaderOptions {
@@ -101,6 +107,16 @@ varying vec4 vTsPatB;
 const vec4 TS_LMAX_A = vec4( ${lmax(1)}, ${lmax(2)}, ${lmax(3)}, ${lmax(4)} ); // skin, mucosa, bone, fibres
 const vec4 TS_LMAX_B = vec4( ${lmax(5)}, ${lmax(6)}, ${lmax(7)}, ${lmax(8)} ); // brain, glandular, papillae, enamel
 const float TS_LMAX_SMOOTH = ${lmax(0)};
+// back-light occlusion by the head (cavity.ts CAVITY.back*)
+uniform vec4 uTsHeadC;
+uniform vec4 uTsHeadR;
+uniform vec4 uTsBack;
+uniform vec4 uTsBackF;
+#ifndef TS_LIGHTS
+#define TS_LIGHTS 0
+#endif
+// window weights below .x are skipped, between .x and .y faded (see BAND_SKIP in precision.ts)
+const vec2 TS_WFADE = vec2( ${BAND_SKIP[0].toFixed(3)}, ${BAND_SKIP[1].toFixed(3)} );
 
 uvec3 tsPcg3d( uvec3 v ) {
   v = v * 1664525u + 1013904223u;
@@ -228,6 +244,44 @@ export const TISSUE_FRAG_NORMAL_FIX = /* glsl */ `
 }
 `;
 
+/**
+ * Back-light occlusion by the head (cavity.ts CAVITY.back*, JS reference backLightFactor). Before
+ * the lights: strength at this point (head ellipsoid, fading out around it) and the ellipsoid's
+ * outward normal in view space. Studio light sets only (inside the body: compiled out).
+ */
+export const TISSUE_FRAG_BACK_PREP = /* glsl */ `
+float tsBackK = 0.0;
+vec3 tsMacroN = vec3( 0.0, 0.0, 1.0 );
+#if TS_LIGHTS != 2
+if ( uTsHeadC.w > 0.0 ) {
+  // ellipsoid-normalised offset from the head centre (camera hi/lo split: exact at any scale)
+  vec3 tsE = ( ( uTsCamHi - uTsHeadC.xyz ) + ( uTsCamLo + vTsRel ) ) * uTsHeadR.xyz;
+  tsBackK = uTsHeadC.w * ( 1.0 - smoothstep( uTsBackF.x, uTsBackF.y, length( tsE ) ) ) * smoothstep( uTsBackF.z, uTsBackF.w, tsE.y );
+  tsMacroN = normalize( mat3( viewMatrix ) * ( tsE * uTsHeadR.xyz ) );
+}
+#endif
+`;
+
+/** Around RE_Direct of each directional light (see shaderUtil.ts wrapDirectionalDirect). */
+export const TISSUE_DIR_BEFORE = /* glsl */ `
+vec3 tsD0 = reflectedLight.directDiffuse, tsS0 = reflectedLight.directSpecular;
+#ifdef USE_CLEARCOAT
+vec3 tsC0 = clearcoatSpecularDirect;
+#endif`;
+export const TISSUE_DIR_AFTER = /* glsl */ `
+if ( tsBackK > 0.0 ) {
+  // a light from behind the view reaches the head only where its macro shape faces the light
+  float tsB = 1.0 - tsBackK * smoothstep( uTsBack.x, uTsBack.y, - dot( directLight.direction, geometryViewDir ) )
+    * ( 1.0 - smoothstep( uTsBack.z, uTsBack.w, dot( tsMacroN, directLight.direction ) ) );
+  reflectedLight.directSpecular = tsS0 + ( reflectedLight.directSpecular - tsS0 ) * tsB;
+  reflectedLight.directDiffuse = tsD0 + ( reflectedLight.directDiffuse - tsD0 ) * tsB;
+#ifdef USE_CLEARCOAT
+  clearcoatSpecularDirect = tsC0 + ( clearcoatSpecularDirect - tsC0 ) * tsB;
+#endif
+}`;
+
+const LIGHTS_BEGIN_TISSUE = wrapDirectionalDirect(LIGHTS_BEGIN_SETS, TISSUE_DIR_BEFORE, TISSUE_DIR_AFTER);
+
 /** Roughness from aMat.x, a bit lower when wet. Replaces roughnessmap_fragment. */
 export const TISSUE_FRAG_ROUGHNESS = /* glsl */ `
 float tsWet = saturate( vTsMat.y ) * ( gl_FrontFacing ? 1.0 : 0.35 );
@@ -282,6 +336,9 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
       float tsLvl = tsLf + float( tsK );
 #endif
       tsLvl = clamp( tsLvl, - 20.0, 26.0 );
+      // a band at the edge of the window adds next to nothing: fade it out below TS_WFADE.y and skip
+      // it below TS_WFADE.x (~40 % of the fragments evaluate one band less; amplitude dip < 8 %)
+      tsW *= smoothstep( TS_WFADE.x, TS_WFADE.y, tsW );
       // ridges / steps are sharper than the base noise: keep >= ~2-5 px per feature (no sparkle)
       tsW *= smoothstep( 2.0, 5.0, exp2( - tsLvl ) / tsPx );
       if ( tsW < 1e-3 ) continue;
@@ -407,6 +464,16 @@ export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, {
   f.after('normal_fragment_maps', TISSUE_FRAG_NORMAL);
   f.after('clearcoat_normal_fragment_begin', TISSUE_FRAG_CLEARCOAT_NORMAL);
   f.after('lights_physical_fragment', TISSUE_FRAG_MATERIAL);
+  // light sets (define TS_LIGHTS, see shaderUtil.ts LIGHT_SETS): inactive lights compiled out;
+  // back-light occlusion around the directional lights
+  f.before('lights_fragment_begin', TISSUE_FRAG_BACK_PREP);
+  if (LIGHTS_BEGIN_SETS && LIGHTS_MAPS_SETS) {
+    f.replace('lights_fragment_begin', LIGHTS_BEGIN_TISSUE ?? LIGHTS_BEGIN_SETS);
+    f.replace('lights_fragment_maps', LIGHTS_MAPS_SETS);
+    if (!LIGHTS_BEGIN_TISSUE) f.missing.push('lights_fragment_begin:back-light');
+  } else {
+    f.missing.push('lights_fragment_begin:TS_LIGHTS');
+  }
   f.after('lights_fragment_end', CAVITY_FRAG_DIRECT);
   f.before('opaque_fragment', TISSUE_FRAG_ALPHA);
   patchVertexLogDepth(v, f);

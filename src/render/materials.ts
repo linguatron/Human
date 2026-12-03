@@ -31,8 +31,9 @@ import { hexToLinear } from '../anatomy/tissues';
 import type { AppState } from '../app/state';
 import { splitCoord } from './precision';
 import { patchTissueShader } from './tissueShader';
-import { warnMissing } from './shaderUtil';
-import { updateCavity } from './cavity';
+import { LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
+import { CAVITY, updateCavity } from './cavity';
+import { getActiveRenderer } from './renderer';
 
 type U<T> = { value: T };
 
@@ -64,6 +65,12 @@ export class TissueMaterials {
   private xrayTarget = 0;
   private bodyTransparent = false;
   private bands = 3;
+  /** Light set compiled into the programs (TS_LIGHTS, see shaderUtil.ts LIGHT_SETS). */
+  private lightSet: LightSet = LIGHT_SETS.ALL;
+  /** Program state whose light-set variants were pre-compiled (see prewarm). */
+  private warmKey = '';
+  private frames = 0;
+  private dummy: THREE.Scene | null = null;
   private qualityId = '';
   private lastTime = 0;
   private camPos = new THREE.Vector3();
@@ -74,6 +81,8 @@ export class TissueMaterials {
   prepassCount = 0;
   /** Include points that could not be patched (empty on a supported three.js version). */
   missing: string[] = [];
+  /** Cavity occlusion constants (live tuning from the console: app.materials.cavity.openStrength = 0). */
+  readonly cavity = CAVITY;
 
   constructor(anatomy: Anatomy) {
     const back = anatomy.tissues.find((t) => t.key === 'subcutis');
@@ -95,6 +104,17 @@ export class TissueMaterials {
     this.layers = layers;
     this.glassDepth = this.make('glass', true);
     layers.glass.onBeforeRender = (renderer, scene, camera) => this.glassPrepass(renderer, scene, camera);
+    this.applyLightSet(LIGHT_SET.value);
+    LIGHT_SET.listeners.add(this.onLightSet);
+  }
+
+  /** Light set chosen by Lighting (this frame, before drawing): inactive lights compiled out. */
+  private readonly onLightSet = (s: LightSet): void => this.applyLightSet(s);
+
+  private applyLightSet(s: LightSet): void {
+    if (s === this.lightSet) return;
+    this.lightSet = s;
+    this.setDefine('TS_LIGHTS', s);
   }
 
   /**
@@ -153,7 +173,7 @@ export class TissueMaterials {
         m.blending = THREE.NoBlending;
       }
     }
-    m.defines = { TISSUE_BUMP: '', TS_BANDS: this.bands };
+    m.defines = { TISSUE_BUMP: '', TS_BANDS: this.bands, TS_LIGHTS: this.lightSet };
     if (glass) m.defines.TISSUE_GLASS = '';
     if (xray) m.defines.TISSUE_XRAY = '';
     const uniforms: Record<string, { value: unknown }> = { ...this.shared };
@@ -166,7 +186,7 @@ export class TissueMaterials {
       }
     };
     const variant = glass ? 'glass' : xray ? 'body' : 'solid';
-    m.customProgramCacheKey = () => `tissue-v3|${variant}|${m.defines?.TS_BANDS}`;
+    m.customProgramCacheKey = () => `tissue-v4|${variant}|${m.defines?.TS_BANDS}|${m.defines?.TS_LIGHTS}`;
     return m;
   }
 
@@ -209,12 +229,11 @@ export class TissueMaterials {
       const b = bandsForQuality(state.quality.id);
       if (b !== this.bands) {
         this.bands = b;
-        for (const m of [...Object.values(this.layers), this.glassDepth]) {
-          (m as THREE.MeshPhysicalMaterial).defines!.TS_BANDS = b;
-          m.needsUpdate = true;
-        }
+        this.setDefine('TS_BANDS', b);
       }
     }
+    // (normally applied by the listener as soon as Lighting changes it)
+    this.applyLightSet(LIGHT_SET.value);
 
     // X-ray fade
     const u = this.xrayU.uTsXray;
@@ -225,10 +244,74 @@ export class TissueMaterials {
 
     // cavity occlusion seen from outside (gated by insideness, skin layer, X-ray blend)
     updateCavity(camera, state, u.value);
+
+    if (++this.frames >= 3) this.prewarm(camera);
+  }
+
+  /** Every tissue program material (layers + the glass depth twin). */
+  private all(): THREE.MeshPhysicalMaterial[] {
+    return [...Object.values(this.layers), this.glassDepth] as THREE.MeshPhysicalMaterial[];
+  }
+
+  private setDefine(key: string, value: number): void {
+    for (const m of this.all()) {
+      if (m.defines![key] === value) continue;
+      m.defines![key] = value;
+      m.needsUpdate = true;
+    }
+  }
+
+  /** Light set currently compiled into the programs (diagnostics / tests). */
+  get compiledLightSet(): LightSet {
+    return this.lightSet;
+  }
+
+  /**
+   * Pre-compile the other light-set variants of every tissue program (once per bands / X-ray state),
+   * so crossing the skin never stalls on a shader compile: three.js keeps every program a material
+   * used, and with KHR_parallel_shader_compile the driver compiles them in the background. Needs the
+   * renderer and the scene (the camera is part of it: lights, environment and fog define the program).
+   */
+  private prewarm(camera: THREE.Camera): void {
+    const key = `${this.bands}|${this.bodyTransparent}`;
+    if (key === this.warmKey) return;
+    const r = getActiveRenderer();
+    let scene: THREE.Object3D = camera;
+    while (scene.parent) scene = scene.parent;
+    if (!r || !(scene as THREE.Scene).isScene) return;
+    this.warmKey = key;
+    const mats = this.all();
+    if (!this.dummy) {
+      // one tiny mesh per material, with every chunk attribute (they select program features)
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1e-3, 0, 0, 0, 1e-3, 0], 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+      g.setAttribute('aMat', new THREE.Float32BufferAttribute(new Array(12).fill(0.5), 4));
+      g.setAttribute('aDepth', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+      g.setAttribute('aOpen', new THREE.Float32BufferAttribute([2, 2, 2], 1));
+      this.dummy = new THREE.Scene();
+      for (const m of mats) this.dummy.add(new THREE.Mesh(g, m));
+    }
+    try {
+      for (const ls of Object.values(LIGHT_SETS)) {
+        if (ls === this.lightSet) continue;
+        for (const m of mats) { m.defines!.TS_LIGHTS = ls; m.needsUpdate = true; }
+        r.compile(this.dummy, camera, scene as THREE.Scene);
+      }
+    } catch (e) {
+      console.warn('[render] tissue program prewarm failed', e);
+    } finally {
+      for (const m of mats) { m.defines!.TS_LIGHTS = this.lightSet; m.needsUpdate = true; }
+    }
   }
 
   dispose(): void {
+    LIGHT_SET.listeners.delete(this.onLightSet);
     for (const m of Object.values(this.layers)) m.dispose();
     this.glassDepth.dispose();
+    const d = this.dummy?.children[0] as THREE.Mesh | undefined;
+    d?.geometry.dispose();
+    this.dummy = null;
   }
 }

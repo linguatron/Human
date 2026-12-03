@@ -34,50 +34,55 @@ export const HEAD = {
   vertex: [0, 1.75, -0.012] as V3,
   /** Centre of the skull vault. */
   center: [0, 1.668, -0.010] as V3,
-  glabella: [0, 1.668, 0.090] as V3,
-  nasion: [0, 1.656, 0.087] as V3,
-  /** Eyeball centres; radius EYE_R. Cornea apex ≈ centre + (0,0,EYE_R+0.0025). */
-  eyeL: [0.032, 1.645, 0.066] as V3,
-  eyeR: [-0.032, 1.645, 0.066] as V3,
+  /** Soft-tissue glabella (≈ 11 mm above the nasion; facial thirds trichion–glabella ≈ glabella–
+   *  subnasale ≈ subnasale–menton ≈ 64–70 mm) and nasion (deepest point between the forehead and the
+   *  nose, ≈ 11 mm above the eye centres, level with the upper lid crease). */
+  glabella: [0, 1.655, 0.0897] as V3,
+  nasion: [0, 1.644, 0.0866] as V3,
+  /** Eyeball centres (≈ half-way between the vertex and the menton); radius EYE_R. Cornea apex ≈ centre + (0,0,EYE_R+0.0025). */
+  eyeL: [0.032, 1.633, 0.066] as V3,
+  eyeR: [-0.032, 1.633, 0.066] as V3,
   eyeRadius: 0.012,
-  noseTip: [0, 1.600, 0.117] as V3,
-  /** Subnasale ≈ level with the anterior nasal spine; upper lip (subnasale → stomion) ≈ 24 mm. */
-  subnasale: [0, 1.585, 0.099] as V3,
-  /** Nostril (naris) opening centres on the skin; openings face down/forward along nostrilDir.
+  noseTip: [0, 1.596, 0.1165] as V3,
+  /** Subnasale ≈ level with the anterior nasal spine: nasion → subnasale ≈ 55 mm, upper lip (subnasale → stomion) ≈ 22 mm. */
+  subnasale: [0, 1.5855, 0.0990] as V3,
+  /** Nostril (naris) opening centres on the skin; openings face down (slightly forward) along nostrilDir:
+   *  the nose base rises ≈ 20° towards the tip (columella–lip angle ≈ 105°).
    *  The alar base lies about level with the nasal floor (AIRWAY.nasalCavity). */
-  nostrilL: [0.0085, 1.588, 0.1045] as V3,
-  nostrilR: [-0.0085, 1.588, 0.1045] as V3,
-  nostrilDir: norm([0, -0.8, 0.6]) as V3,
+  nostrilL: [0.0085, 1.5880, 0.1045] as V3,
+  nostrilR: [-0.0085, 1.5880, 0.1045] as V3,
+  nostrilDir: norm([0, -0.94, 0.34]) as V3,
   /** Mouth (stomion): slightly open (landmark gap 8 mm, lips ≈ 5.4 mm apart) so the observer can fly in. */
-  mouthCenter: [0, 1.561, 0.094] as V3,
-  mouthCornerL: [0.025, 1.562, 0.083] as V3,
-  mouthCornerR: [-0.025, 1.562, 0.083] as V3,
-  upperLipY: 1.565,
-  lowerLipY: 1.557,
-  /** Soft-tissue pogonion (≈ 5 mm behind the lower lip, in front of the mentolabial sulcus); menton ≈ 48 mm below the stomion. */
-  chin: [0, 1.528, 0.0905] as V3,
-  /** Ear canal entrance (porus acusticus externus) on the skin. */
-  earCanalEntryL: [0.071, 1.625, -0.008] as V3,
-  earCanalEntryR: [-0.071, 1.625, -0.008] as V3,
+  mouthCenter: [0, 1.564, 0.094] as V3,
+  mouthCornerL: [0.025, 1.565, 0.083] as V3,
+  mouthCornerR: [-0.025, 1.565, 0.083] as V3,
+  upperLipY: 1.568,
+  lowerLipY: 1.560,
+  /** Soft-tissue pogonion (≈ 5 mm behind the lower lip, in front of the mentolabial sulcus); menton ≈ 46 mm below the stomion. */
+  chin: [0, 1.534, 0.0905] as V3,
+  /** Ear canal entrance (porus acusticus externus) on the skin, ≈ 18 mm below the eye centres (the
+   *  porion lies about level with the orbitale: Frankfurt horizontal). */
+  earCanalEntryL: [0.071, 1.615, -0.008] as V3,
+  earCanalEntryR: [-0.071, 1.615, -0.008] as V3,
   /** Auricle (pinna) centre — the auricle is built by the ear module. */
-  auricleL: [0.076, 1.628, -0.016] as V3,
-  auricleR: [-0.076, 1.628, -0.016] as V3,
+  auricleL: [0.076, 1.618, -0.016] as V3,
+  auricleR: [-0.076, 1.618, -0.016] as V3,
 };
 
 /** Ear internal landmarks (left side; use mx() for right). */
 export const EAR = {
   canalEntry: HEAD.earCanalEntryL,
   /** Eardrum centre; disc radius ≈ 4.5 mm, tilted. */
-  eardrum: [0.050, 1.626, -0.005] as V3,
+  eardrum: [0.050, 1.616, -0.005] as V3,
   /** Tympanic (middle ear) cavity centre; ≈ 15 mm tall, 6 mm wide (x), 12 mm deep (z). */
-  tympanic: [0.045, 1.627, -0.004] as V3,
+  tympanic: [0.045, 1.617, -0.004] as V3,
   /** Cochlea centre (base diameter ≈ 9 mm, 2.75 turns); axis points forward-lateral-down. */
-  cochlea: [0.036, 1.622, 0.004] as V3,
-  vestibule: [0.039, 1.629, -0.006] as V3,
+  cochlea: [0.036, 1.612, 0.004] as V3,
+  vestibule: [0.039, 1.619, -0.006] as V3,
   /** Centre of the semicircular canal cluster (posterior-superior to the vestibule). */
-  semicircular: [0.041, 1.634, -0.013] as V3,
+  semicircular: [0.041, 1.624, -0.013] as V3,
   /** Eustachian tube: middle ear → nasopharynx lateral wall opening. */
-  eustachianTympanic: [0.043, 1.624, 0.004] as V3,
+  eustachianTympanic: [0.043, 1.614, 0.004] as V3,
   eustachianPharyngeal: [0.013, 1.600, 0.012] as V3,
 };
 
@@ -105,8 +110,9 @@ export const FORAMEN_MAGNUM: V3 = [0, 1.597, -0.035];
 
 // ───────────────────────────── NECK / AIRWAY ─────────────────────────────
 export const AIRWAY = {
-  /** Nasal cavity bounds (two halves separated by a midline septum ~2 mm thick). */
-  nasalCavity: { xHalf: 0.016, yMin: 1.587, yMax: 1.645, zFront: 0.098, zBack: 0.030 },
+  /** Nasal cavity bounds (two halves separated by a midline septum ~2 mm thick).
+   *  yMin = nasal floor (level with the alar base), yMax ≈ cribriform plate (≈ 7 mm above the eye centres). */
+  nasalCavity: { xHalf: 0.016, yMin: 1.590, yMax: 1.640, zFront: 0.098, zBack: 0.030 },
   choanae: [0, 1.601, 0.028] as V3,
   nasopharynx: [0, 1.598, 0.011] as V3,
   oropharynx: [0, 1.556, 0.008] as V3,
@@ -131,16 +137,17 @@ export const LUNGS = {
   /**
    * Diaphragm (upper surface of its abdominal-side body; the sheet is ±1.5 mm around it): right dome
    * top (≈ 6th rib in front, just below the nipple line), left dome top (≈ 1.5 cm lower), central
-   * tendon under the heart (≈ xiphisternal level) — the heart's diaphragmatic surface rests on it.
+   * tendon under the heart (≈ xiphisternal level, 1–3 cm below the domes) — the heart's whole
+   * diaphragmatic surface (ventricles, coronary sinus, IVC entry) rests on it.
    */
   domeRightY: 1.230,
   domeLeftY: 1.215,
-  centralTendonY: 1.200,
+  centralTendonY: 1.203,
 };
 
 // ───────────────────────────── DIGESTIVE ─────────────────────────────
 export const DIGESTIVE = {
-  oralCavity: { center: [0, 1.561, 0.060] as V3, half: [0.024, 0.012, 0.032] as V3 },
+  oralCavity: { center: [0, 1.564, 0.060] as V3, half: [0.024, 0.012, 0.032] as V3 },
   /** Faucial isthmus: between the soft palate and the back of the tongue, opening into the oropharynx. */
   fauces: [0, 1.557, 0.027] as V3,
   esophagusTop: [0, 1.478, -0.006] as V3,
@@ -166,8 +173,11 @@ export const DIGESTIVE = {
     [0.000, 1.014, 0.021], [0.021, 1.017, 0.019], [0.033, 1.027, 0.017],
   ] as V3[],
   duodenojejunalFlexure: [0.033, 1.027, 0.017] as V3,
-  /** Bounding box of the small-intestine lumen (≈1.5 m of jejunum + ileum, digestive/siPath.ts). */
-  smallIntestineBox: { min: [-0.095, 0.893, -0.001] as V3, max: [0.095, 1.007, 0.087] as V3 },
+  /**
+   * Bounding box of the small-intestine lumen (≈ 3 m of jejunum + ileum, digestive/siPath.ts): the
+   * first jejunal loops reach up behind the transverse colon on the left, the ileum down into the pelvis.
+   */
+  smallIntestineBox: { min: [-0.104, 0.886, -0.039] as V3, max: [0.107, 1.059, 0.089] as V3 },
   ileocecal: [-0.0625, 0.9745, 0.0085] as V3,
   /** Colon frame (lumen r ≈ 18–22.5 mm; refined to the neighbouring modules in digestive/layout.ts). */
   colon: [
@@ -186,10 +196,15 @@ export const DIGESTIVE = {
   appendixBase: [-0.082, 0.902, 0.040] as V3,
 };
 
+/**
+ * Kidneys (retroperitoneal, on the posterior abdominal wall): the left one ≈ T11/T12 – L2 (hilum ≈ L1),
+ * the right one 1.5 cm lower, ≈ T12 – L3 (hilum ≈ L1/L2), under the liver. Bladder: the empty
+ * bladder behind the pubic symphysis (centre and mean radius of the modelled organ).
+ */
 export const URINARY = {
-  kidneyR: { center: [-0.068, 1.020, -0.060] as V3, radii: [0.026, 0.054, 0.019] as V3 },
-  kidneyL: { center: [0.068, 1.035, -0.060] as V3, radii: [0.026, 0.054, 0.019] as V3 },
-  bladder: { center: [0, 0.890, 0.042] as V3, radius: 0.030 },
+  kidneyR: { center: [-0.068, 1.100, -0.060] as V3, radii: [0.026, 0.054, 0.019] as V3 },
+  kidneyL: { center: [0.068, 1.115, -0.060] as V3, radii: [0.026, 0.054, 0.019] as V3 },
+  bladder: { center: [0, 0.882, 0.038] as V3, radius: 0.023 },
 };
 
 // ───────────────────────────── HEART & GREAT VESSELS ─────────────────────────────

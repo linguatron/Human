@@ -95,6 +95,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 }
 .hv-hud-kicker { font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--hv-accent-2); }
 .hv-hud[data-where='solid'] .hv-hud-kicker { color: var(--hv-warn); }
+.hv-hud[data-aim] .hv-hud-kicker::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px;
+  vertical-align: -1px; border-radius: 50%; border: 1.5px solid currentColor; box-sizing: border-box;
+  background: radial-gradient(circle, currentColor 0 1.5px, transparent 2px); }
 .hv-hud-title { font-size: 18px; font-weight: 680; line-height: 1.25; margin-top: 1px;
   overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .hv-hud-system { display: flex; align-items: center; gap: 7px; margin-top: 3px; font-size: 13px; color: var(--hv-dim); }
@@ -165,6 +168,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 .hv-crosshair span:first-child { left: 0; right: 0; top: 9px; height: 2px; }
 .hv-crosshair span:last-child { top: 0; bottom: 0; left: 9px; width: 2px; }
 .hv-crosshair.is-idle { opacity: 0.35; }
+/* «в прицеле»: a ring in the system colour of the structure the HUD names */
+.hv-crosshair::after { content: ''; position: absolute; inset: -6px; border-radius: 50%;
+  border: 1.5px solid var(--hv-aim, transparent); opacity: 0; transform: scale(0.7); transition: opacity 0.2s, transform 0.2s; }
+.hv-crosshair.is-aim::after { opacity: 0.9; transform: none; }
 
 .hv-hint {
   position: absolute; left: 50%; top: calc(50% + 30px); transform: translateX(-50%); z-index: 11;

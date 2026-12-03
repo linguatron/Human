@@ -7,7 +7,9 @@
  *
  * so a tube of OUTER radius R (lumen + wall) may have its centreline at p iff f(p) ≥ R.
  * Margins: skin 10 mm (TORSO rule), foreign structures and corridors CLEARANCE, own organs 1.2 mm,
- * own lumens = their wall + 0.4 mm (walls of two own tubes may touch, lumens never merge).
+ * own lumens = their wall + 0.4 mm (walls of two own tubes may touch, lumens never merge). When
+ * planning the small intestine (`colon: true`) its loops may lie against the colon and the duodenum
+ * as against each other — walls fused, lumens ≥ SI_FUSE apart (the margin is SI_FUSE − SI.wall).
  * Values are cached on a lazily filled 2 mm grid and interpolated trilinearly.
  */
 import type { V3, CNode, SdfNode } from '../../../../sdf/types';
@@ -26,6 +28,9 @@ const RES = { tissue: () => 0, label: () => 0 };
 const C = (n: SdfNode): CNode => compile(n, RES);
 
 export interface Obstacle { n: string; d: (p: V3) => number; m: number }
+
+/** Smallest lumen–lumen distance between a small-intestine loop and the colon / duodenum (walls fused). */
+export const SI_FUSE = 0.003;
 
 /**
  * Small-intestine centreline points this close to the duodenojejunal flexure / ileocecal valve are
@@ -107,10 +112,12 @@ export async function buildField(opts: FieldOpts = {}): Promise<Field> {
   solid('bladder', ur.bladder);
   const lumen = (n: string, node: SdfNode, wall: number) => { const c = C(node); obs.push({ n, d: (p) => evalD(c, p[0], p[1], p[2]), m: wall + 0.0004 }); };
   lumen('stomach', stomach().envelope, 0.003);
-  lumen('duodenum', duodenumProxy(0), SI.wall);
+  // the small intestine fuses its wall with the duodenum's and the colon's (lumens SI_FUSE apart)
+  const fused = (n: string, node: SdfNode) => { const c = C(node); obs.push({ n, d: (p) => evalD(c, p[0], p[1], p[2]), m: SI_FUSE - SI.wall }); };
+  if (opts.colon) fused('duodenum', duodenumProxy(0)); else lumen('duodenum', duodenumProxy(0), SI.wall);
   lumen('esophagus', esophagus().lumen, 0.003);
   if (opts.colon) {
-    lumen('colon', colon().lumen, 0.0025);
+    fused('colon', colon().lumen);
     lumen('appendix', S.tube(APPENDIX, APPENDIX_R), 0.0025);
   }
   obs.push(...(opts.extra ?? []));

@@ -1,7 +1,7 @@
 /**
  * Info card (non-modal): description and facts of the structure the observer is in / near.
  */
-import type { Region } from '../app/state';
+import type { AimTarget, Region } from '../app/state';
 import { h, nextId, setFlag, setText } from './dom';
 import { describeRegion, systemColor, systemName } from './format';
 import { icon } from './icons';
@@ -29,11 +29,11 @@ export class InfoCard {
     );
   }
 
-  render(region: Region, far = false): void {
-    const w = describeRegion(region, far);
+  render(region: Region, far = false, aim: AimTarget | null = null): void {
+    const w = describeRegion(region, far, aim);
     const label = w.label;
-    // rebuild the body only when the place really changed
-    const key = `${region.where}|${region.lid}|${label?.key ?? ''}|${far ? 1 : 0}`;
+    // rebuild the body only when the place (or the aimed structure) really changed
+    const key = `${region.where}|${region.lid}|${label?.key ?? ''}|${far ? 1 : 0}|${w.aimed ? 1 : 0}`;
     setText(this.kicker, w.kicker.replace(/:$/, ''));
     setText(this.title, w.title);
     const sys = systemName(label?.system);

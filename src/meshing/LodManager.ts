@@ -7,18 +7,30 @@
  *        err = (size / res) · K / max(dist, eps),   K = viewportHeight / (2·tan(fov / 2)),
  *    dist = camera distance to the node box, eps = EPS_SCALE · effectiveScale (the observer never
  *    gets closer to a surface than its collision radius). Nodes well outside the view count
- *    OUT_VIEW_ERR of that, nodes out of sight (see "Line of sight") LOS_ERR; nodes where every
+ *    OUT_VIEW_ERR of that (OUT_VIEW_INSIDE inside the body while the budget allows), nodes out of
+ *    sight (see "Line of sight") LOS_ERR; nodes where every
  *    visible layer is hidden (see "Occlusion") or empty count nothing; face nodes (FACE_BOX) count
  *    up to FACE_ERR (faded in with distance). A leaf splits into 8 when its error exceeds θ, depth < maxDepth and
  *    some visible, not hidden layer has surface in it; a node merges back when its error drops below
  *    θ / MERGE_HYST (or its layers turn out empty).
- *  - Triangle budget: θ is quality.pixelError, raised just enough that the predicted triangle count
+ *  - Triangle budget: θ is the target error (quality.pixelError; more inside the body, see below),
+ *    raised just enough that the predicted triangle count
  *    of the octree adapted to θ (budgetThreshold: ×4 triangles per further split, ÷4 per merge) fits
  *    quality.triBudget. Split candidates are taken by decreasing error and never push the estimated
  *    count (results, or the parent's share while meshing) over the budget: near, visible nodes are
  *    refined first; far, out-of-view and hidden ones give way (they merge as θ rises). Leaves outside
  *    the view or out of sight weigh HIDDEN_TRI_W in the budget (they are frustum-culled / depth-
  *    rejected); the plain count stays within HARD_BUDGET × the budget.
+ *  - Inside the body the target error is INSIDE_RELAX × pixelError (3.5 → 5.7 px on "medium"): the
+ *    walls around the camera fill the screen, so the frame costs one tissue-shader pass over every
+ *    pixel (≈ 85 % of the GPU time inside, measured), and the GPU shades whole 2×2 pixel quads —
+ *    small triangles at grazing angles shade many pixels twice or more. Larger cells there cut the
+ *    triangles by ~40 % and the GPU time by 5–20 %; out of the body the detail is unchanged.
+ *  - Back faces (backfaces.ts): while the camera is outside every visible solid by CULL_MARGIN
+ *    observer sizes, the opaque layers cull back faces (closed surfaces: each back face lies behind
+ *    a front face) — about half of the rasterised triangles; inside a solid they are drawn again.
+ *  - Hardware occlusion queries (occlusionQuery.ts): chunks in the view whose dilated boxes were
+ *    hidden behind the drawn depth in the last two query batches are not drawn (kept, not freed).
  *  - Occlusion (x-ray off, every solid layer visible): the anatomy is opaque but for its lumens
  *    (occlusion.ts). Seen from outside, the skin hides everything except what shows through the
  *    lumens open to the outside; seen from inside a lumen, its walls hide everything except the
@@ -67,6 +79,8 @@ import { Cavities } from './occlusion';
 import { OcclusionService } from './occlusionService';
 import type { OccPanoResult } from './occlusionCore';
 import { SightMap } from './sight';
+import { CULLABLE, CULL_MARGIN, setBackfaceCulling } from './backfaces';
+import { QueryCuller } from './occlusionQuery';
 
 export interface LodStats {
   nodes: number;
@@ -99,6 +113,15 @@ const MAX_RELAX = 16;
  * first, merged meshes come back from the cache, so turning around refines within a few frames).
  */
 const OUT_VIEW_ERR = 0.2;
+/**
+ * …inside the body, while the triangle budget does not bind, the nodes outside the view count more
+ * (one octree level finer): turning around in a lumen refines in < 1 s instead of 1–3 s (measured
+ * at trachea / stomach / small intestine, 180° turns). They are frustum-culled (no GPU cost), and
+ * once the budget binds the weight drops back to OUT_VIEW_ERR until the camera has moved
+ * OUT_VIEW_LATCH observer sizes (no oscillation between the two).
+ */
+const OUT_VIEW_INSIDE = 0.4;
+const OUT_VIEW_LATCH = 30;
 /**
  * The face carries most of the small, recognisable detail seen from outside (eyes, nostrils, lips,
  * ears): nodes overlapping this box count their error ×FACE_ERR, so the default overview does not
@@ -146,20 +169,32 @@ const OCCLUDERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous'
  */
 const HIDDEN_TRI_W = 0.35;
 const HARD_BUDGET = 1.5;
+/** Target error inside the body, × quality.pixelError (see the header). */
+const INSIDE_RELAX = 1.62;
+/** The camera counts as inside when the body hull is this many observer sizes around it (and as
+ *  outside again only this far out: no switching back and forth at the skin / a nostril). */
+const INSIDE_HYST = 0.5;
 
 /**
  * Run-time copy of the hidden-node tunables (diagnostics and A/B measurements in the browser console:
  * `app.lod.tuning`); defaults are the constants above.
  */
 export interface LodTuning {
-  /** Error weight of nodes outside the view (OUT_VIEW_ERR). */
+  /** Error weight of nodes outside the view (OUT_VIEW_ERR; inside the body OUT_VIEW_INSIDE). */
   outViewErr: number;
+  outViewInside: number;
   /** Line-of-sight test on (camera inside a lumen) and the error weight of nodes out of sight. */
   los: boolean;
   losErr: number;
   /** Budget weight of hidden leaves and the plain-count cap (× triBudget). */
   hiddenTriW: number;
   hardBudget: number;
+  /** Target error inside the body (× pixelError; 1 = as outside). */
+  insideRelax: number;
+  /** Back-face culling of the opaque layers while the camera is in free space (backfaces.ts). */
+  cullBack: boolean;
+  /** Hardware occlusion queries: chunks hidden behind the drawn depth are not drawn (occlusionQuery.ts). */
+  queries: boolean;
 }
 /** Thin solids are inflated to this many cells in the workers' sign grid (chunkMesher.ts). */
 const INFLATE_CELLS = 1;
@@ -336,7 +371,8 @@ export class LodManager {
   readonly ready: Promise<void>;
   /** Hidden-node tunables (see LodTuning). */
   readonly tuning: LodTuning = {
-    outViewErr: OUT_VIEW_ERR, los: true, losErr: LOS_ERR, hiddenTriW: HIDDEN_TRI_W, hardBudget: HARD_BUDGET,
+    outViewErr: OUT_VIEW_ERR, outViewInside: OUT_VIEW_INSIDE, los: true, losErr: LOS_ERR, hiddenTriW: HIDDEN_TRI_W, hardBudget: HARD_BUDGET,
+    insideRelax: INSIDE_RELAX, cullBack: true, queries: true,
   };
 
   private readonly scene: THREE.Scene;
@@ -378,6 +414,25 @@ export class LodManager {
   private leafTris: Float64Array = new Float64Array(1024);
   private leafDepth: Float64Array = new Float64Array(1024);
   private leafW: Float64Array = new Float64Array(1024);
+  /** The camera is inside the body (with hysteresis, see INSIDE_HYST) and this frame's target error. */
+  private inside = false;
+  private target = 1;
+  /** Error weight of out-of-view nodes this frame; the budget bound inside near `outViewLatch`. */
+  private outView = OUT_VIEW_ERR;
+  private outViewLow = false;
+  private readonly outViewLatch = new THREE.Vector3();
+
+  // camera probe: inside the body hull / distance to the visible solids (cached: SDFs are ~1-Lipschitz)
+  private readonly probeCam = new THREE.Vector3(Infinity, 0, 0);
+  private probeHull = 1;
+  private probeSolid = 1;
+  private probeFrame = -1000;
+  private probeVis = '';
+  /** Back-face culling applied to the layer materials (backfaces.ts). */
+  private culling = false;
+  /** Hardware occlusion culling of the drawn chunks (occlusionQuery.ts). */
+  private readonly culler = new QueryCuller();
+  private lastXray = false;
 
   // occlusion
   private occ: OccSet | null = null;
@@ -441,6 +496,7 @@ export class LodManager {
     this.group.name = 'lod-chunks';
     this.group.matrixAutoUpdate = false;
     this.scene.add(this.group);
+    this.group.add(this.culler.hook);
 
     // ── layer roots and bounds ──
     const roots: Partial<Record<LayerId, CNode | null>> = {};
@@ -498,10 +554,12 @@ export class LodManager {
     const systemRoots = opts.anatomy.lumenSystems.map((s) => s.root);
     this.cavComp = systemComp;
     if (opts.anatomy.hull && systemRoots.length) {
-      this.cav = new Cavities(opts.anatomy.hull, systemRoots, systemComp, CLAMP_BOX);
+      // distance-only queries: the hull without its label-only region copies (sdf/geometry.ts)
+      const hullGeo = opts.anatomy.hullGeo ?? opts.anatomy.hull;
+      this.cav = new Cavities(hullGeo, systemRoots, systemComp, CLAMP_BOX);
       // the opening / portal searches and the line-of-sight panoramas run in the occlusion worker
       this.occSvc = new OcclusionService(this.cav, {
-        hull: opts.anatomy.hull, systems: systemRoots, comp: systemComp, clamp: CLAMP_BOX,
+        hull: hullGeo, systems: systemRoots, comp: systemComp, clamp: CLAMP_BOX,
         // sight passes through the transparent membranes (eardrum, cornea, lens, valves)
         clear: opts.anatomy.layers.glass?.root ?? null,
       }, (r) => this.onPano(r));
@@ -537,6 +595,7 @@ export class LodManager {
     this.res = q.chunkRes;
     this.theta = q.pixelError;
     this.skirtsDirty = true;
+    this.culler.forget();
   }
 
   setLayerVisible(layer: LayerId, on: boolean): void {
@@ -545,6 +604,8 @@ export class LodManager {
     this.visible[i] = on;
     this.visibleIdx = LAYERS.map((_, k) => k).filter((k) => this.visible[k]);
     this.skirtsDirty = true;
+    // a hidden layer no longer occludes: everything it hid must be drawn at once
+    this.culler.forget();
     this.checkReady();
   }
 
@@ -568,11 +629,37 @@ export class LodManager {
       this.drawInterior = !this.occ;
       this.skirtsDirty = true;
     }
+    this.probeCamera();
+    const cull = this.tuning.cullBack && this.probeSolid > CULL_MARGIN * this.eff();
+    this.culling = cull;
+    setBackfaceCulling(this.materials.layers, cull);
+    // the X-ray skin stops (or starts) writing depth: forget what it hid
+    if (state.xray !== this.lastXray) {
+      this.lastXray = state.xray;
+      this.culler.forget();
+    }
+    this.culler.enabled = this.tuning.queries;
+    // nearest possible occluder: the visible solids are at least this far (SDF bound since the probe)
+    const wall = Math.max(this.probeSolid - 1.5 * this.cam.distanceTo(this.probeCam), 0.05 * this.eff());
+    this.culler.beginFrame(this.frame, this.cam, this.eff(), wall);
+    const q = this.quality;
+    const hyst = INSIDE_HYST * this.eff() * (this.inside ? 1 : -1);
+    this.inside = this.probeHull < hyst;
+    this.target = q.pixelError * (this.inside ? Math.max(1, this.tuning.insideRelax) : 1);
+    if (this.outViewLow && this.cam.distanceTo(this.outViewLatch) > OUT_VIEW_LATCH * this.eff()) this.outViewLow = false;
+    // (last frame's estimate of the leaves: binds once refined, not while a teleport refines)
+    const full = this.estTris > 0.97 * q.triBudget || this.estRaw > 0.97 * this.tuning.hardBudget * q.triBudget;
+    if (!this.outViewLow && this.inside && full) {
+      this.outViewLow = true;
+      this.outViewLatch.copy(this.cam);
+    }
+    this.outView = this.inside && !this.outViewLow
+      ? Math.max(this.tuning.outViewErr, this.tuning.outViewInside) : this.tuning.outViewErr;
     this.estTris = 0;
     this.estRaw = 0;
     this.leafN = 0;
     this.candidates.length = 0;
-    this.losMin = this.quality.pixelError / MERGE_HYST;
+    this.losMin = this.target / MERGE_HYST;
     this.losTested = this.losHeld = 0;
     for (const t of this.tops) this.visit(t, 0, true);
     // θ for this frame's leaves first, so a jump into a dense region does not over-split
@@ -582,6 +669,39 @@ export class LodManager {
     this.updateSkirts();
     this.schedule();
     this.checkReady();
+  }
+
+  /** Observer size (m) of this frame. */
+  private eff(): number {
+    return this.view.eps / EPS_SCALE;
+  }
+
+  /**
+   * Signed distances of the camera to the body hull and to the visible solid layers (min over
+   * them; negative = inside a solid). Re-evaluated only when the camera may have crossed within
+   * 2·CULL_MARGIN of a surface since the last evaluation (SDF bound: |d| − 1.5·moved), when the
+   * visible layers change, or every 60 frames.
+   */
+  private probeCamera(): void {
+    const A = this.anatomy, c = this.cam;
+    const vis = this.visibleIdx.join(',');
+    const moved = c.distanceTo(this.probeCam);
+    const slack = Math.min(Math.abs(this.probeHull), Math.abs(this.probeSolid)) - 1.5 * moved;
+    if (vis === this.probeVis && slack > 2 * CULL_MARGIN * this.eff() && this.frame - this.probeFrame < 60) return;
+    this.probeVis = vis;
+    this.probeCam.copy(c);
+    this.probeFrame = this.frame;
+    const hull = A.hullGeo ?? A.hull;
+    this.probeHull = hull ? evalD(hull, c.x, c.y, c.z) : 1;
+    let s = Infinity;
+    for (const L of this.visibleIdx) {
+      const id = LAYERS[L];
+      if (!CULLABLE.includes(id)) continue;
+      const layer = A.layers[id];
+      const root = layer?.geo ?? layer?.root;
+      if (root) s = Math.min(s, evalD(root, c.x, c.y, c.z));
+    }
+    this.probeSolid = Number.isFinite(s) ? s : 1;
   }
 
   stats(): LodStats {
@@ -595,11 +715,23 @@ export class LodManager {
     };
   }
 
+  /** Diagnostics for A/B measurements in the console (`app.lod.debug()`). */
+  debug(): Record<string, number | boolean> {
+    return {
+      theta: this.theta, target: this.target, inside: this.inside, outView: this.outView, estTris: this.estTris, estRaw: this.estRaw,
+      culling: this.culling,
+      hullD: this.probeHull, solidD: this.probeSolid, losTested: this.losTested, losHeld: this.losHeld,
+      qActive: this.culler.active, qCandidates: this.culler.stats.candidates, qCulled: this.culler.stats.culled,
+      qCulledTris: this.culler.stats.culledTris, qIssued: this.culler.stats.issued, qPending: this.culler.stats.pending,
+    };
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.pool?.dispose();
     this.occSvc?.dispose();
+    this.culler.dispose();
     for (const n of this.nodes.values())
       for (const s of n.slots) {
         s.chunk?.dispose();
@@ -638,7 +770,7 @@ export class LodManager {
     n.dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     n.inView = this.nearView(n);
     let err = screenError(s / this.res, n.dist, this.view);
-    if (!n.inView) err *= this.tuning.outViewErr;
+    if (!n.inView) err *= this.outView;
     else if (n.dist > FACE_NEAR && m[0] < FACE_BOX[3] && m[0] + s > FACE_BOX[0] && m[1] < FACE_BOX[4] && m[1] + s > FACE_BOX[1]
       && m[2] < FACE_BOX[5] && m[2] + s > FACE_BOX[2]) err *= 1 + (FACE_ERR - 1) * Math.min(1, (n.dist - FACE_NEAR) / FACE_FADE);
     // line of sight: a node not reached by any straight free line from the camera is held coarse
@@ -753,7 +885,7 @@ export class LodManager {
   /** Raise θ when the octree refined to the target error would not fit the triangle budget. */
   private updateTheta(): void {
     const q = this.quality;
-    const want = budgetThreshold(this.leafErr, this.leafTris, this.leafDepth, this.leafN, q.pixelError, q.triBudget, q.maxDepth,
+    const want = budgetThreshold(this.leafErr, this.leafTris, this.leafDepth, this.leafN, this.target, q.triBudget, q.maxDepth,
       MERGE_HYST, this.leafW, this.tuning.hardBudget * q.triBudget);
     // rise at once (respect the budget), fall gently (no oscillation after a merge wave)
     this.theta = want >= this.theta ? want : Math.max(want, this.theta * 0.93);
@@ -917,7 +1049,7 @@ export class LodManager {
     this.occCam.copy(this.cam);
     const c: V3 = [this.cam.x, this.cam.y, this.cam.z];
     const step = Math.min(Math.max(0.25 * eff, 2e-5), 4e-4);
-    if (evalD(A.hull, c[0], c[1], c[2]) > 0) {
+    if (evalD(A.hullGeo ?? A.hull, c[0], c[1], c[2]) > 0) {
       const open = cav.openSystems();
       this.occ = { systems: open, hull: true };
       // outside: lines of sight through the air and into the lumens open to it
@@ -1032,7 +1164,10 @@ export class LodManager {
         this.group.add(c.mesh);
         c.inScene = true;
       }
+      // hidden behind the depth drawn last frames (hardware occlusion queries): kept, not drawn
+      c.mesh.visible = this.culler.test(c, this.frustum, this.shownNodes[i].size / c.res);
     }
+    this.culler.endFrame();
     for (const c of this.shown)
       if (c.shownFrame !== f && c.inScene) {
         this.group.remove(c.mesh);

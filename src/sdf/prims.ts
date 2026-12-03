@@ -44,7 +44,7 @@ export function dispValue(fn: string, x: number, y: number, z: number, freq: num
 }
 
 // ───────── primitives ─────────
-const ringShape = (s: number) => 0.5 + 0.5 * Math.cos(6.283185307179586 * s);
+export const ringShape = (s: number): number => 0.5 + 0.5 * Math.cos(6.283185307179586 * s);
 
 /**
  * Distance from point to compiled primitive.

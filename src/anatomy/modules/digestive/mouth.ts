@@ -21,7 +21,7 @@ import { PHARYNX } from '../respiratory/pharynx';
 // ───────────────────────── oral complex lift ─────────────────────────
 /*
  * Face proportions: with the layout of layout.ts the stomion lay 37 mm below the subnasale (real
- * upper lip ≈ 20–24 mm) and the nasal floor 13 mm below the nostrils (the alar base is level
+ * upper lip ≈ 20–23 mm) and the nasal floor 13 mm below the nostrils (the alar base is level
  * with it in reality). The whole oral complex — dental arches with the teeth and gums, alveolar processes,
  * palate, oral cavity proper with the vestibule and the oral fissure, and the oral part of the
  * tongue — is therefore built in the layout frame and lifted by ORAL_LIFT as one rigid block
@@ -30,7 +30,7 @@ import { PHARYNX } from '../respiratory/pharynx';
  * fauces, the back of the tongue and the soft palate (respiratory/pharynx.ts PHARYNX) connect the
  * lifted cavity to the unchanged oropharynx.
  */
-export const ORAL_LIFT = 0.009;
+export const ORAL_LIFT = 0.012;
 const lifted = (n: SdfNode): SdfNode => S.translate(n, [0, ORAL_LIFT, 0]);
 
 // ───────────────────────── dental arches behind the lips ─────────────────────────
@@ -38,9 +38,10 @@ const lifted = (n: SdfNode): SdfNode => S.translate(n, [0, ORAL_LIFT, 0]);
  * Face pass: with the arches of layout.ts the incisors stood only ~8 mm behind the front of the
  * lips and their edges reached into the lip gap, so they showed through the slightly open mouth.
  * The arches are set back here by up to 5 mm at the incisors (tapering to 0 at the maxillary
- * tuberosity / retromolar region); the lower front is lowered by up to 5.2 mm (the jaw is a little
- * open) and the upper front raised by 1.6 mm, so at rest the lips cover the teeth and only a dark
- * gap shows between them. skeleton/skull.ts carries the same arches (UPPER_ALVEOLAR / MANDIBLE_CREST,
+ * tuberosity / retromolar region); the lower front is lowered by up to 2.2 mm (the jaw is a little
+ * open: ≈ 11 mm between the incisal edges, enough to fly through; a wider opening made the lower
+ * face too long) and the upper front raised by 1.6 mm, so at rest the lips cover the teeth (≈ 2.7 mm
+ * behind each lip edge) and only a dark gap shows between them. skeleton/skull.ts carries the same arches (UPPER_ALVEOLAR / MANDIBLE_CREST,
  * generated with these functions) — keep both in sync.
  */
 const sstep = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -49,7 +50,7 @@ export const archSetback = (z: number) => 0.005 * sstep(0.022, 0.075, z);
 /** Upward shift of the upper front teeth / alveolar process at (set-back) depth z. */
 export const upperRaise = (z: number) => 0.0016 * sstep(0.045, 0.072, z);
 /** Downward shift (negative) of the lower front teeth / alveolar crest at (set-back) depth z. */
-export const lowerDrop = (z: number) => -0.0052 * sstep(0.026, 0.068, z);
+export const lowerDrop = (z: number) => -0.0022 * sstep(0.026, 0.068, z);
 /** Arch control point after the set-back. */
 export function setBackArch(p: V3, upper: boolean): V3 {
   const z = p[2] - archSetback(p[2]);
@@ -65,7 +66,7 @@ const MOUTH = {
   vault: { c: [0, MOUTH0.vault.c[1], MOUTH0.vault.c[2] - 0.003] as V3, r: MOUTH0.vault.r },
   floor: { c: [0, MOUTH0.floor.c[1], MOUTH0.floor.c[2] - 0.003] as V3, r: MOUTH0.floor.r },
   upperIncisalY: MOUTH0.upperIncisalY + 0.0016,
-  lowerIncisalY: MOUTH0.lowerIncisalY - 0.0058,
+  lowerIncisalY: MOUTH0.lowerIncisalY - 0.0028,
 };
 /**
  * Faucial isthmus and the link into the oropharynx in the TRUE frame (not lifted): under the

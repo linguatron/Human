@@ -101,7 +101,9 @@ function hipBone(): SdfNode {
 export function pelvis(): SdfNode {
   const sym = TORSO.pubicSymphysis;
   const symphysis = S.tag(S.box([0, sym[1] - 0.002, sym[2] + 0.001], [0.0046, 0.0145, 0.0068], { round: 0.003 }), CART, 'skel_pubic_symphysis');
-  // keep the bladder region free (the colon lumen, if it crosses bone, carves it automatically)
-  const keep = S.tag(S.sphere(URINARY.bladder.center, URINARY.bladder.radius + 0.0015), BONE, 'skel_pubis');
+  // keep the bladder and the retropubic space in front of it free (the colon lumen, if it crosses bone,
+  // carves it automatically): sphere 8 mm above / 4 mm in front of the bladder centre, ≈ 8.5 mm
+  // beyond its mean radius (the former landmark sphere, so the pubic bones keep their shape)
+  const keep = S.tag(S.sphere(add(URINARY.bladder.center, [0, 0.008, 0.004]), URINARY.bladder.radius + 0.0085), BONE, 'skel_pubis');
   return S.union(S.subtract(S.bilateral(hipBone()), keep), symphysis);
 }

@@ -1,13 +1,16 @@
 /**
  * Urinary organs: kidneys (bean-shaped, hilum facing antero-medially, upper poles tilted medially
- * and backwards, right kidney 15 mm lower), renal pelvis, adrenal glands, ureters, bladder.
- * Only the left side is authored; the right side is mirrored (and lowered for the kidney).
+ * and backwards, right kidney 15 mm lower; left ≈ T11/T12 – L2, right ≈ T12 – L3), renal pelvis,
+ * adrenal glands, ureters, bladder. Only the left side is authored; the right side is mirrored (and
+ * lowered for the kidney). The upper poles and the adrenals lie against the posterior part of the
+ * diaphragm: they are trimmed to its dome body (like the other abdominal organs).
  */
 import type { SdfNode, V3, M3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { add, sub, mul, dot, norm, cross, frame, catmullRom, lerp } from '../../../sdf/math';
 import { toWorld } from './util';
-import { KIDNEY, BLADDER } from './layout';
+import { KIDNEY, BLADDER, DIAPHRAGM_GAP } from './layout';
+import { domeBodyNoCradle } from '../respiratory/thorax';
 
 interface KidneyFrame { c: V3; m: M3; lat: V3; ax: V3; fwd: V3 }
 
@@ -56,12 +59,22 @@ function adrenalShape(f: KidneyFrame, extra = 0): SdfNode {
   );
 }
 
+/**
+ * Exit of the renal pelvis (kidney-local: medial, down, back): the pelvis leaves the hilum behind
+ * and below the renal vessels (vein in front, artery between), continuing as the ureter.
+ */
+const PELVIS_OUT: V3 = [-KIDNEY.r[0] - 0.004, -0.017, -0.004];
+
 /** Left ureter centreline from the renal pelvis to the bladder (right one is derived). */
 function ureterPath(f: KidneyFrame, right: boolean): V3[] {
   const W = (l: V3) => toWorld(f.c, f.m, l);
   const r = KIDNEY.r;
-  const exit = W([-r[0] - 0.006, -0.012, 0.004]);
-  const upper: V3[] = [exit, [0.0440, 1.0050, -0.0470], [0.0420, 0.9800, -0.0450], [0.0420, 0.9550, -0.0440]];
+  const exit = W(PELVIS_OUT);
+  // abdominal part: down the front of the psoas, medial to the lower pole
+  const upper: V3[] = [
+    exit, [0.0445, 1.0800, -0.0470], [0.0440, 1.0550, -0.0475], [0.0440, 1.0250, -0.0470],
+    [0.0440, 1.0050, -0.0470], [0.0420, 0.9800, -0.0450], [0.0420, 0.9550, -0.0440],
+  ];
   const lower: V3[] = [
     [0.0470, 0.9320, -0.0480], [0.0540, 0.9060, -0.0440], [0.0500, 0.8850, -0.0240],
     [0.0320, 0.8740, 0.0000], [0.0190, 0.8690, 0.0140], [0.0120, 0.8690, 0.0220],
@@ -91,12 +104,18 @@ export function urinary(): UrinaryOut {
   const W = (l: V3) => toWorld(f.c, f.m, l);
   const r = KIDNEY.r;
 
-  const kL = S.tag(kidneyShape(f), 'kidney', 'dig_kidney_left');
-  const kidneys = S.union(kL, mirrorDrop(kL, { dig_kidney_left: 'dig_kidney_right' }));
+  // below the diaphragm (sheet half-thickness + gap), trimmed per side (the domes differ)
+  const under = S.offset(domeBodyNoCradle(), -DIAPHRAGM_GAP);
+  const trim = (n: SdfNode) => S.smoothInter(0.003, n, under);
+  const kShape = kidneyShape(f);
+  const kidneys = S.union(
+    S.tag(trim(kShape), 'kidney', 'dig_kidney_left'),
+    S.tag(trim(mirrorDrop(kShape)), 'kidney', 'dig_kidney_right'),
+  );
 
   // renal pelvis: funnel from inside the sinus out through the hilum, continuing as the ureter
-  const pIn = W([-r[0] * 0.35, 0.004, 0.001]);
-  const pOut = W([-r[0] - 0.006, -0.012, 0.004]);
+  const pIn = W([-r[0] * 0.35, 0.000, -0.002]);
+  const pOut = W(PELVIS_OUT);
   const calyxU = W([-r[0] * 0.25, 0.022, 0.0]);
   const calyxL = W([-r[0] * 0.25, -0.020, 0.0]);
   const pelvisL = S.tag(S.smooth(0.003,
@@ -106,8 +125,8 @@ export function urinary(): UrinaryOut {
   ), 'ureter', 'dig_renal_pelvis');
   const pelvis = S.union(pelvisL, mirrorDrop(pelvisL));
 
-  const adrL = S.tag(adrenalShape(f), 'adrenal', 'dig_adrenal');
-  const adrenals = S.union(adrL, mirrorDrop(adrL));
+  const adrL = adrenalShape(f);
+  const adrenals = S.tag(S.union(trim(adrL), trim(mirrorDrop(adrL))), 'adrenal', 'dig_adrenal');
 
   const ureterL = S.tube(catmullRom(ureterPath(f, false), 4), 0.0025, { t: 'ureter', l: 'dig_ureter' });
   const ureterR = S.tube(catmullRom(ureterPath(f, true), 4), 0.0025, { t: 'ureter', l: 'dig_ureter' });

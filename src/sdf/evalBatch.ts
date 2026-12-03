@@ -8,7 +8,7 @@
  */
 import type { CNode, CPrim } from './types';
 import { isCPrim } from './types';
-import { primDist, dispValue, roundCone } from './prims';
+import { primDist, dispValue, roundCone, ringShape } from './prims';
 
 export const CH = 6;
 
@@ -27,6 +27,8 @@ class Pool {
 
 export class BatchEvaluator {
   private pool = new Pool();
+  /** Work counter: primitive evaluations (points × leaves) of mat() since construction. */
+  primEvals = 0;
   /** tissueChannels[tid*CH + c] */
   constructor(private tissueChannels: Float32Array) {}
 
@@ -137,6 +139,7 @@ export class BatchEvaluator {
   ): void {
     if (isCPrim(n)) {
       primBatch(n, X, Y, Z, cnt, outD);
+      this.primEvals += cnt;
       const tid = (n as CPrim).tid;
       const tc = this.tissueChannels, o = tid * CH;
       for (let i = 0; i < cnt; i++) {
@@ -283,6 +286,39 @@ export function primBatch(p: CPrim, X: Float32Array, Y: Float32Array, Z: Float32
     case 'cone': {
       const a = p.a, b = p.b;
       for (let i = 0; i < cnt; i++) out[i] = roundCone(X[i], Y[i], Z[i], a[0], a[1], a[2], b[0], b[1], b[2], p.ra, p.rb);
+      return;
+    }
+    case 'plane': {
+      const nx = p.n[0], ny = p.n[1], nz = p.n[2], o = p.o;
+      for (let i = 0; i < cnt; i++) out[i] = X[i] * nx + Y[i] * ny + Z[i] * nz - o;
+      return;
+    }
+    case 'tube': {
+      // segment-outer loop with the per-segment constants hoisted; every point computes exactly the
+      // expressions of primDist (same order of operations), so the results are bit-identical
+      const pts = p.pts, rs = p.r, len = p.len;
+      const amp = p.ringAmp ?? 0, per = p.ringPeriod ?? 1, s0 = p.s0 ?? 0;
+      const ns = pts.length - 1;
+      if (ns < 1) { for (let i = 0; i < cnt; i++) out[i] = Infinity; return; }
+      for (let s = 0; s < ns; s++) {
+        const a = pts[s], b = pts[s + 1];
+        const ax = a[0], ay = a[1], az = a[2];
+        const bax = b[0] - ax, bay = b[1] - ay, baz = b[2] - az;
+        const bb = bax * bax + bay * bay + baz * baz;
+        const r0 = rs[s], dr = rs[s + 1] - rs[s];
+        const l0 = len[s], dl = len[s + 1] - len[s];
+        const first = s === 0;
+        for (let i = 0; i < cnt; i++) {
+          const pax = X[i] - ax, pay = Y[i] - ay, paz = Z[i] - az;
+          let h = bb > 0 ? (pax * bax + pay * bay + paz * baz) / bb : 0;
+          h = h < 0 ? 0 : h > 1 ? 1 : h;
+          const qx = pax - bax * h, qy = pay - bay * h, qz = paz - baz * h;
+          let r = r0 + dr * h;
+          if (amp !== 0) r *= 1 + amp * ringShape((s0 + l0 + dl * h) / per);
+          const d = Math.sqrt(qx * qx + qy * qy + qz * qz) - r;
+          if (first || d < out[i]) out[i] = d;
+        }
+      }
       return;
     }
     default:

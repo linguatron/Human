@@ -117,19 +117,20 @@ export function cavityPois(): Poi[] {
     },
     {
       id: 'dig_kidneys', name: 'Почки', group: 'urinary',
-      pos: [0.0640, 1.0440, -0.0200], look: add(kL, [0.0020, -0.0020, -0.0050]), scale: 0.0030,
-      desc: 'Левая почка за брюшиной: бобовидный орган, ворота которого с почечными сосудами и лоханкой обращены к позвоночнику. На верхнем полюсе лежит надпочечник, от лоханки вниз уходит мочеточник.',
+      pos: add(kL, [-0.0180, -0.0150, 0.0500]), look: add(kL, [0.0020, -0.0020, -0.0020]), scale: 0.0030,
+      desc: 'Левая почка за брюшиной, от XI–XII грудного до II поясничного позвонка (правая — на 1–2 см ниже): бобовидный орган, ворота которого обращены к позвоночнику; в них входят почечные вена (спереди) и артерия, ниже и сзади выходит лоханка, переходящая в мочеточник. На верхнем полюсе лежит надпочечник, сзади верхний полюс прилежит к диафрагме.',
     },
   ];
 }
 
 /** Guided routes through the lumens (also regression checks for the validator). */
 export function digestivePaths(): PathDef[] {
-  // oral part lifted with the oral complex (mouth.ts ORAL_LIFT); fauces → oropharynx unchanged
+  // oral part lifted with the oral complex (mouth.ts ORAL_LIFT); over the back of the tongue the
+  // route descends through the middle of the faucial isthmus to the unchanged oropharynx
   const L = ORAL_LIFT;
   const mouth: V3[] = [
     [0, 1.5528 + L, 0.1000], [0, 1.5528 + L, 0.0900], [0, 1.5528 + L, 0.0840], [0, 1.5540 + L, 0.0760],
-    [0, 1.5560 + L, 0.0620], [0, 1.5560 + L, 0.0480], [0, 1.5585, 0.0340], [0, 1.5530, 0.0240],
+    [0, 1.5560 + L, 0.0620], [0, 1.5560 + L, 0.0480], [0, 1.5560 + 0.75 * L, 0.0340], [0, 1.5530, 0.0240],
   ];
   const eso = catmullRom(ESOPHAGUS, 4);
   const stomachPath = catmullRom(STOMACH.path, 4);

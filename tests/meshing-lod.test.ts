@@ -214,6 +214,42 @@ describe('LodManager: screen-space error, triangle budget, occlusion', () => {
     expect((cell * pxPerRad) / 0.45).toBeLessThan(low.pixelError * 2.5);
   }, 120000);
 
+  it('inside the body: a larger error target (with hysteresis at the hull), more detail out of view until the budget binds', async () => {
+    const state = new AppState();
+    state.effectiveScale = 0.01;
+    const lod = new LodManager({ scene: new THREE.Scene(), anatomy: anatomy(), materials: materials(), quality: low, workers: 1 });
+    const T = lod.tuning;
+    const at = (p: V3, look: V3, frames = 3) => {
+      const cam = camAt(p, look);
+      for (let i = 0; i < frames; i++) lod.update(cam, state);
+      return lod.debug();
+    };
+    // outside the skin capsule (radius 0.15 around the y axis)
+    let d = at([0, 1, 0.6], [0, 1, 0]);
+    expect(d.inside).toBe(false);
+    expect(d.target).toBe(low.pixelError);
+    expect(d.outView).toBe(T.outViewErr);
+    // 2 mm under the skin (0.2 observer sizes): not yet inside
+    d = at([0.148, 1, 0], [0, 1, 0]);
+    expect(d.inside).toBe(false);
+    // well inside
+    d = at([0, 1, 0.002], [0, 1.2, 0.02]);
+    expect(d.inside).toBe(true);
+    expect(d.target).toBeCloseTo(low.pixelError * T.insideRelax, 9);
+    expect(d.outView).toBe(T.outViewInside);
+    // 3 mm outside the skin (0.3 observer sizes): still inside; 8 mm: outside
+    expect(at([0.153, 1, 0], [0, 1, 0]).inside).toBe(true);
+    expect(at([0.158, 1, 0], [0, 1, 0]).inside).toBe(false);
+    lod.dispose();
+    // a budget that binds inside: out-of-view nodes fall back to the outside weight and stay there
+    const tight = new LodManager({ scene: new THREE.Scene(), anatomy: anatomy(), materials: materials(), quality: { ...low, triBudget: 3000 }, workers: 1 });
+    const cam = camAt([0, 1, 0.002], [0, 1.2, 0.02]);
+    await settle(tight, cam, state);
+    expect(tight.debug().inside).toBe(true);
+    expect(tight.debug().outView).toBe(tight.tuning.outViewErr);
+    tight.dispose();
+  }, 120000);
+
   it('keeps the shown triangles within the budget, the nearest nodes finest', async () => {
     const state = new AppState();
     state.xray = true;
@@ -333,6 +369,9 @@ describe('LodManager: line of sight, seams of transparent layers', () => {
     const run = async (los: boolean) => {
       const lod = new LodManager({ scene: new THREE.Scene(), anatomy: bentAnatomy(), materials: materials(), quality: low, workers: 1 });
       lod.tuning.los = los;
+      // (the line of sight alone: the same error target and out-of-view weight as outside the body)
+      lod.tuning.insideRelax = 1;
+      lod.tuning.outViewInside = lod.tuning.outViewErr;
       const I = lod as unknown as Internals;
       const cam = camAt([0, 0.98, 0.004], [0.0, 1.2, 0.004], 900);
       for (let i = 0; i < 2000 && !I.cav?.ready; i++) lod.update(cam, state);

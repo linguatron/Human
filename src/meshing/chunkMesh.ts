@@ -13,6 +13,13 @@
  *                   (so ≤ −0.05 = "at least 5 cm deep", +0.05 = "at least 5 cm outside", e.g. the
  *                   lumen openings 3–5 mm outside the skin show small positive values). Meshes built
  *                   without a hull get +DEPTH_CAP everywhere. Interpolated linearly across triangles.
+ *   aOpen     float 2 + clamp(n · ĝ, −1, 1): n = the vertex normal, ĝ = the unit gradient of the body
+ *                   hull at the vertex (outwards, away from the body). 3 = facing out like the skin,
+ *                   1 = facing into the body (e.g. the floor of a nostril seen from outside), 2 =
+ *                   sideways; exactly 2 where aDepth is at ±DEPTH_CAP, without a hull, or where the
+ *                   gradient is degenerate. The +2 offset lets the shader tell a missing attribute
+ *                   (WebGL default 0) from a present one: aOpen < 0.5 = "absent". The same value at a
+ *                   point on every LOD level (fixed tap distance, chunkMesher.ts OPEN_EPS).
  * Index: Uint16 (≤ 65535 vertices) or Uint32; the core faces first, then the skirt classes in use
  * (see setClasses). Chunks of the glass layer draw their skirts too (LodManager noSkirts: watertight
  * seams), so its draws overlap by up to a cell along LOD seams; the renderer keeps one surface per
@@ -23,7 +30,7 @@ import * as THREE from 'three';
 import type { LayerId } from '../anatomy/types';
 import { FACE_CLASSES, INTERIOR, type ChunkMeshData } from './chunkMesher';
 
-export { DEPTH_CAP } from './chunkMesher';
+export { DEPTH_CAP, OPEN_NONE } from './chunkMesher';
 
 /** For a 7-bit set of differing +neighbours (bit o = offset o ∈ 1..7, o = x | y<<1 | z<<2) → class mask. */
 export const CLASSES_FOR_DIFF: Uint8Array = (() => {
@@ -66,6 +73,7 @@ export class ChunkMesh {
     g.setAttribute('color', new THREE.BufferAttribute(data.color, 3));
     g.setAttribute('aMat', new THREE.BufferAttribute(data.mat, 4));
     g.setAttribute('aDepth', new THREE.BufferAttribute(data.depth, 1));
+    g.setAttribute('aOpen', new THREE.BufferAttribute(data.open, 1));
     this.indexAttr = new THREE.BufferAttribute(data.index, 1);
     g.setIndex(this.indexAttr);
     const b = data.bbox, s = data.sphere;
@@ -79,7 +87,7 @@ export class ChunkMesh {
     this.occ = data.occ ?? null;
     this.vertexCount = data.vertexCount;
     this.bytes = data.position.byteLength + data.normal.byteLength + data.color.byteLength + data.mat.byteLength +
-      data.depth.byteLength + data.index.byteLength + this.tail.byteLength + 512;
+      data.depth.byteLength + data.open.byteLength + data.index.byteLength + this.tail.byteLength + 512;
 
     const m = new THREE.Mesh(g, material);
     m.position.set(min[0], min[1], min[2]);

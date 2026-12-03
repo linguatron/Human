@@ -34,10 +34,11 @@ export const P = (x: number, y: number, z: number): V3 => [E[0] + x * 0.001, E[1
 export const toLocal = (p: V3): V3 => [(p[0] - E[0]) * 1000, (p[1] - E[1]) * 1000, (p[2] - E[2]) * 1000];
 
 /**
- * Orbit apex (optic canal entrance) on the left, where the nervous module's optic nerve starts.
- * Same value as skeleton/skull.ts ORBIT_APEX_L (kept local to avoid a cross-module import).
+ * Orbit apex (optic canal entrance) on the left, ≈ 2.5 mm above the eye centre, where the nervous
+ * module's optic nerve starts. Same value as skeleton/skull.ts ORBIT_APEX_L (kept local to avoid a
+ * cross-module import).
  */
-export const ORBIT_APEX: V3 = [0.016, 1.640, 0.040];
+export const ORBIT_APEX: V3 = [0.016, HEAD.eyeL[1] + 0.0025, 0.040];
 
 export const G = {
   /** globe (scleral) outer radius */

@@ -19,6 +19,7 @@ import { loadModules } from './lib/loadModules';
 import { buildAnatomy } from '../src/anatomy/registry';
 import { CORRIDORS, CLEARANCE, LUMEN_CONNECTIONS, samplePolyline } from '../src/anatomy/landmarks';
 import { evalD, evalInfo } from '../src/sdf/evalScalar';
+import { geometryOnly } from '../src/sdf/geometry';
 import type { CNode, V3 } from '../src/sdf/types';
 import { LAYERS } from '../src/anatomy/types';
 import { boxInter, boxEmpty, boxExpand } from '../src/sdf/math';
@@ -38,17 +39,22 @@ const label = (lid: number) => A.labels[lid]?.name ?? '?';
 
 console.log('── build ──');
 for (const w of A.warnings) warn(w);
-console.log('  leaves: ' + LAYERS.map((l) => `${l}=${A.layers[l].leaves}`).join('  '));
+console.log('  leaves: ' + LAYERS.map((l) => {
+  const L = A.layers[l];
+  return `${l}=${L.leaves}${L.geoLeaves !== undefined && L.geoLeaves !== L.leaves ? ` (geometry ${L.geoLeaves})` : ''}`;
+}).join('  '));
 
-const solidLayers = LAYERS.filter((l) => A.layers[l].solid && A.layers[l].root).map((l) => ({ id: l, root: A.layers[l].root as CNode }));
+const solidLayers = LAYERS.filter((l) => A.layers[l].solid && A.layers[l].root)
+  .map((l) => ({ id: l, root: A.layers[l].root as CNode, geo: (A.layers[l].geo ?? A.layers[l].root) as CNode }));
+/** Free space as the app's collisions see it (geometry-only trees); the blocker's label (lazy) from the full tree. */
 function freeAt(p: V3) {
-  let best = Infinity, layer = '', lid = 0;
-  const info = { d: 0, tid: 0, lid: 0 };
+  let best = Infinity, layer = '', root: CNode | null = null;
   for (const L of solidLayers) {
-    evalInfo(L.root, p[0], p[1], p[2], info);
-    if (info.d < best) { best = info.d; layer = L.id; lid = info.lid; }
+    const d = evalD(L.geo, p[0], p[1], p[2]);
+    if (d < best) { best = d; layer = L.id; root = L.root; }
   }
-  return { d: best, layer, lid };
+  const r = root as CNode | null;
+  return { d: best, layer, get lid(): number { return r ? evalInfo(r, p[0], p[1], p[2], { d: 0, tid: 0, lid: 0 }).lid : 0; } };
 }
 
 console.log('── paths ──');
@@ -81,14 +87,17 @@ for (const c of CORRIDORS) {
   for (const fp of A.footprints) {
     if (!fp.node || fp.id === c.owner || c.allow?.includes(fp.id)) continue;
     if (focus && fp.id !== focus && c.owner !== focus) continue;
-    let worst = Infinity, wp: V3 = [0, 0, 0], wl = 0;
-    const info = { d: 0, tid: 0, lid: 0 };
+    // the drawn surface (geometry-only tree); the intruder's label from the full tree
+    const geo = geometryOnly(fp.node) ?? fp.node;
+    let worst = Infinity, wp: V3 = [0, 0, 0];
     for (const p of pts) {
-      evalInfo(fp.node, p[0], p[1], p[2], info);
-      const gap = info.d - c.r;
-      if (gap < worst) { worst = gap; wp = p; wl = info.lid; }
+      const gap = evalD(geo, p[0], p[1], p[2]) - c.r;
+      if (gap < worst) { worst = gap; wp = p; }
     }
-    if (worst < CLEARANCE) err(`corridor ${c.owner}/${c.name}: module '${fp.id}' intrudes (gap ${(worst * 1000).toFixed(2)}mm) near ${fmt(wp)} — "${label(wl)}"`);
+    if (worst < CLEARANCE) {
+      const wl = evalInfo(fp.node, wp[0], wp[1], wp[2], { d: 0, tid: 0, lid: 0 }).lid;
+      err(`corridor ${c.owner}/${c.name}: module '${fp.id}' intrudes (gap ${(worst * 1000).toFixed(2)}mm) near ${fmt(wp)} — "${label(wl)}"`);
+    }
   }
 }
 

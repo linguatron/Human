@@ -55,15 +55,12 @@ function lowerChest(inset: number): SdfNode {
 const DOMES = {
   right: { x: -0.0600, z: 0.0180, r: [0.0720, 0.1250, 0.1120] as V3 },
   left: { x: 0.0680, z: 0.0050, r: [0.0700, 0.1200, 0.1080] as V3 },
-  /** Central tendon: broad and flat, under the ventricles (its top is moulded to the heart). */
-  tendon: { x: 0.0200, z: 0.0450, r: [0.0850, 0.0600, 0.0750] as V3 },
   /**
-   * Posterior part of the tendon under the posterior interventricular groove (left of the caval
-   * foramen): that part of the cardio heart's diaphragmatic surface lies 2–3 cm higher than the
-   * apex region, so the tendon rises to it (and the cradle carves it to the heart) instead of
-   * leaving a cleft that the lower lobes would fill.
+   * Central tendon: broad and nearly flat (≈ 1.5–3 cm below the domes), under the whole diaphragmatic
+   * surface of the heart from the apex back to the coronary sinus (its top is moulded to the heart);
+   * behind it the muscular part slopes down to the oesophageal hiatus.
    */
-  rise: { x: 0.0150, z: 0.0340, y: 1.2290, r: [0.0360, 0.0400, 0.0240] as V3 },
+  tendon: { x: 0.0200, z: 0.0400, r: [0.1000, 0.0550, 0.1000] as V3 },
   base: [
     { c: [-0.058, 1.178 - 0.178, 0.004] as V3, r: [0.088, 0.178, 0.118] as V3 },
     { c: [0.062, 1.164 - 0.172, -0.002] as V3, r: [0.086, 0.172, 0.114] as V3 },
@@ -76,21 +73,30 @@ const DOMES = {
 /**
  * Abdominal side of the diaphragm (solid BELOW the upper surface of the muscle sheet).
  * Right dome top ≈ LUNGS.domeRightY (≈ 6th rib in front, just below the nipple line), left
- * ≈ domeLeftY (1–2 cm lower), central tendon ≈ centralTendonY (≈ xiphisternal level): the heart's
- * diaphragmatic surface rests on it — the tendon is moulded to a replica of the cardio module's heart
- * (cradle: epicardial fat and vessels, pericardium between them). The IVC pierces the tendon at
- * ≈ 1.215 (right of the midline, ≈ 1.5 cm below its entry into the right atrium), the oesophagus
+ * ≈ domeLeftY (1–2 cm lower), central tendon ≈ centralTendonY (≈ xiphisternal level, slightly below
+ * both domes): the heart's whole diaphragmatic surface rests on it — the tendon is moulded to the
+ * cardio module's heart (cradle: epicardial fat and vessels, pericardium between them). The IVC
+ * pierces the tendon at ≈ 1.20 (right of the midline, ≈ 1–2 cm below its entry into the right atrium), the oesophagus
  * passes the muscular hiatus at ≈ 1.185 and the aorta goes behind the median arcuate ligament at
  * ≈ 1.155 (see crura()).
  * Also used by the digestive module to trim the liver, stomach neighbours and spleen.
  */
 export function domeBody(): SdfNode {
+  return S.subtract(domeBodyNoCradle(), S.offset(heartReplica(), DOMES.cradle), 0.006);
+}
+
+/**
+ * The same dome body without the cradle of the heart (a handful of ellipsoids instead of the heart
+ * replica): identical to domeBody() more than ≈ 2 cm away from the heart, so organs far from it (the
+ * kidneys and adrenals under the posterior part of the domes) are trimmed cheaply.
+ */
+export function domeBodyNoCradle(): SdfNode {
   const D = DOMES;
   const yR = LUNGS.domeRightY, yL = LUNGS.domeLeftY, yC = LUNGS.centralTendonY;
   const top = (d: { x: number; z: number; r: V3 }, y: number) => S.ellipsoid([d.x, y - d.r[1], d.z], d.r);
-  const domes = S.smooth(0.020, top(D.right, yR), top(D.left, yL), top(D.tendon, yC), top(D.rise, D.rise.y));
+  const domes = S.smooth(0.020, top(D.right, yR), top(D.left, yL), top(D.tendon, yC));
   const base = S.smooth(0.022, ...D.base.map((b) => S.ellipsoid(b.c, b.r)));
-  return S.subtract(S.smooth(0.015, domes, base), S.offset(heartReplica(), D.cradle), 0.006);
+  return S.smooth(0.015, domes, base);
 }
 
 /**
@@ -114,19 +120,21 @@ function spineColumn(r: number, from: number, to: number, dz = -0.012): SdfNode 
 }
 
 /**
- * Crura: the right crus (from the front of L1–L2, to the right of the aorta; its fibres encircle
- * the oesophageal hiatus) and the shorter left crus (L1), joined in front of the aorta by the median
- * arcuate ligament (the aortic hiatus, ≈ T12). Flattened bands on the front / sides of the vertebral
- * bodies, clear of the sympathetic trunks (on the sides of the bodies), the renal and coeliac vessels.
+ * Crura: the right crus (from the front of the bodies of L1–L3, to the right of the aorta; its
+ * fibres encircle the oesophageal hiatus) and the shorter left crus (L1–L2), joined in front of the
+ * aorta by the median arcuate ligament (the aortic hiatus, ≈ T12). Tapering bands on the front of
+ * the vertebral bodies (≈ 1 mm in front of the bone), medial to the sympathetic trunks; the renal
+ * arteries pass in front of them (the right one ≈ 1 cm from the aorta), the coeliac trunk above.
  */
 export const CRURA = {
-  right: { pts: [[-0.0030, 1.1820, -0.0300], [-0.0070, 1.1550, -0.0370], [-0.0085, 1.1250, -0.0405], [-0.0075, 1.1000, -0.0405], [-0.0055, 1.0880, -0.0385]] as V3[],
-    r: [0.0040, 0.0045, 0.0042, 0.0036, 0.0026] },
-  left: { pts: [[0.0425, 1.1720, -0.0340], [0.0415, 1.1480, -0.0440], [0.0380, 1.1250, -0.0490], [0.0345, 1.1080, -0.0490]] as V3[],
-    r: [0.0038, 0.0040, 0.0034, 0.0024] },
+  right: { pts: [[-0.0030, 1.1820, -0.0300], [-0.0070, 1.1550, -0.0370], [-0.0090, 1.1250, -0.0420], [-0.0090, 1.1000, -0.0412], [-0.0080, 1.0750, -0.0365], [-0.0070, 1.0520, -0.0318], [-0.0062, 1.0400, -0.0300]] as V3[],
+    r: [0.0040, 0.0045, 0.0040, 0.0034, 0.0029, 0.0023, 0.0016] },
+  left: { pts: [[0.0425, 1.1720, -0.0340], [0.0415, 1.1480, -0.0440], [0.0350, 1.1250, -0.0500], [0.0270, 1.1050, -0.0505], [0.0205, 1.0880, -0.0463], [0.0175, 1.0780, -0.0423]] as V3[],
+    r: [0.0038, 0.0040, 0.0035, 0.0028, 0.0023, 0.0016] },
   arcuate: [[-0.0060, 1.1560, -0.0360], [0.0030, 1.1545, -0.0255], [0.0200, 1.1530, -0.0195], [0.0350, 1.1540, -0.0280], [0.0410, 1.1540, -0.0390]] as V3[],
 };
-function crura(): SdfNode {
+/** The crura and the median arcuate ligament (solid bands; the diaphragm clips them to the openings). */
+export function crura(): SdfNode {
   const C = CRURA;
   return S.smooth(0.004,
     S.tube(C.right.pts, C.right.r, { smooth: 3 }),
@@ -189,6 +197,8 @@ function mediastinum(m: number): SdfNode {
     S.ellipsoid([0.037, 1.297, -0.006], [0.022, 0.030, 0.024]),
     // left hilum between the arching left pulmonary artery and the main bronchus (lymph nodes, fat)
     S.ellipsoid([0.044, 1.322, 0.012], [0.014, 0.016, 0.022]),
+    // pericardium (oblique sinus) between the back of the heart and the oesophagus: no lung in front of it
+    S.ellipsoid([0.0140, 1.2300, -0.0050], [0.0160, 0.0320, 0.0080]),
   );
 }
 

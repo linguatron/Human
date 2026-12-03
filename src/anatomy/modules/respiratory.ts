@@ -115,7 +115,7 @@ export const respiratoryModule: AnatomyModule = {
       },
       {
         id: 'resp_nasal_cavity', name: 'Носовая полость', group: 'respiratory',
-        pos: [0.0082, 1.6050, 0.0835], look: [0.0070, 1.6035, 0.0400], scale: 0.0012, // ≥ ~1/4 of the free space: the headlamp scales with the observer
+        pos: [0.0082, 1.6066, 0.0835], look: [0.0070, 1.6060, 0.0400], scale: 0.0012, // ≥ ~1/4 of the free space: the headlamp scales with the observer
         desc: 'Левая половина носовой полости, вид назад, к хоанам. Слева — гладкая носовая перегородка, справа — носовые раковины и носовые ходы под ними.',
       },
       {
@@ -148,7 +148,7 @@ export const respiratoryModule: AnatomyModule = {
         id: 'resp_lungs', name: 'Лёгкие и сердце в грудной полости', group: 'respiratory',
         // the heart rests on the diaphragm: there is no free space under it any more, so this is an
         // overview with semi-transparent skin and hidden bones
-        pos: [0.10, 1.30, 0.36], look: [0.0, 1.27, 0.0], scale: 0.02,
+        pos: [0.10, 1.30, 0.36], look: [-0.0075, 1.285, 0.015], scale: 0.02,
         layers: { body: true, skeleton: false }, xray: true,
         desc: 'Органы грудной полости при полупрозрачной коже (кости скрыты). Сердце лежит в средостении между лёгкими и опирается на сухожильный центр диафрагмы. Правое лёгкое косой и горизонтальной щелями разделено на три доли, левое — косой щелью на две; у сердца на переднем крае левого лёгкого — сердечная вырезка. Под правым куполом диафрагмы — печень.',
       },

@@ -16,7 +16,7 @@ import { arcLengths, pointAt, profile, resample, transportFrames, prng } from '.
 import {
   ESOPHAGUS, ESOPHAGUS_R, STOMACH, FUNDUS_GAP, DUODENUM, PAPILLA, COLON, ANAL_CANAL, APPENDIX, APPENDIX_R, CECUM_POUCH,
 } from './layout';
-import { domeBody } from '../respiratory/thorax';
+import { domeBody, crura } from '../respiratory/thorax';
 
 const RES = { tissue: () => 0, label: () => 0 };
 
@@ -116,11 +116,12 @@ export function stomach(): StomachOut {
   const seg = (a: number, b: number, l: string) =>
     S.tube(path.slice(a, b + 1), radii.slice(a, b + 1), { t: 'stomach_mucosa', l });
   const k = (i: number) => Math.round((i / (STOMACH.path.length - 1)) * (n - 1));
-  // the fundus fills the left dome of the diaphragm: its top is moulded to the dome
-  const fundus = S.tag(S.smoothInter(0.006,
+  // the fundus fills the left dome of the diaphragm: its top is moulded to the dome, its back
+  // stays in front of the left crus
+  const fundus = S.tag(S.subtract(S.smoothInter(0.006,
     S.ellipsoid(STOMACH.fundus.c, STOMACH.fundus.r),
     S.offset(domeBody(), -FUNDUS_GAP),
-  ), 'stomach_mucosa', 'dig_fundus');
+  ), S.offset(crura(), FUNDUS_GAP), 0.004), 'stomach_mucosa', 'dig_fundus');
   const envelope = S.smooth(0.010,
     fundus,
     seg(0, k(1), 'dig_cardia'),

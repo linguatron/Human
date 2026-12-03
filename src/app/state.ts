@@ -40,7 +40,25 @@ export type Region = {
   where: 'outside' | 'lumen' | 'cavity' | 'solid';
   /** Layer of the solid the camera is in (where === 'solid'). */
   layer?: LayerId;
+  /** Distance to the nearest visible surface that names the region (where === 'outside' | 'cavity'), m. */
+  dist?: number;
 };
+
+/**
+ * Structure under the crosshair that the HUD and the info card name instead of the region
+ * («в прицеле», see ui/aim.ts); null: they name the region («где я»).
+ */
+export interface AimTarget {
+  lid: number;
+  label: LabelDef | null;
+  layer: LayerId;
+  /** Distance from the observer along the view ray (m). */
+  dist: number;
+  /** The crosshair looks into an opening of the skin: the label names the cavity behind it. */
+  opening?: boolean;
+  /** Found a few degrees off the crosshair (the central ray passed through a gap). */
+  ring?: boolean;
+}
 
 export interface StateFields {
   quality: QualityPreset;
@@ -56,6 +74,8 @@ export interface StateFields {
   /** Current speed (m/s). */
   speed: number;
   region: Region;
+  /** Aimed structure shown instead of the region (outside / body cavity, far enough from walls). */
+  aim: AimTarget | null;
   /** 0 = outside the body, 1 = deep inside. */
   insideness: number;
   /**
@@ -80,6 +100,7 @@ export class AppState implements StateFields {
   effectiveScale = 0.25;
   speed = 0;
   region: Region = { lid: 0, label: null, where: 'outside' };
+  aim: AimTarget | null = null;
   insideness = 0;
   wallDist = 10;
   flying = false;

@@ -13,7 +13,8 @@
  *     smooth unions (the body hull nests 8 levels with k up to 24 mm, i.e. ~10 cm of margin) no
  *     longer keep every leaf within 10 cm of the box.
  *  3. Margin pruning as in prune(): subtrees provably beyond ±margin (accumulating k / t / r / amp)
- *     become EMPTY / FULL.
+ *     become EMPTY / FULL. In an n-ary smooth union the margin also grows by k per later child that
+ *     may blend near the box (the fold is a chain of nested binary unions, see recUnion).
  *
  * It also understands the thin-wall `sub` extension used by the mesher (see evalDist.ts): T, the
  * optional skin field `h`, and `bFull` (the carved field is −∞ over the box).
@@ -27,6 +28,7 @@ import type { Box, CNode, COp, CPrim } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { primDist } from '../sdf/prims';
 import { EMPTY, FULL, type Pruned } from '../sdf/prune';
+import { marked } from '../sdf/geometry';
 
 export { EMPTY, FULL, type Pruned };
 
@@ -225,6 +227,16 @@ function rec(n: CNode, M: number, depth: number): Pruned {
     return n;
   }
   const o = n as COp;
+  if (o.lo) {
+    // a reduced label-only subtree keeps its marker (sdf/geometry.ts); the mesher culls trees that
+    // were stripped before (geometryOnly / materialTree), so this only serves other callers
+    const r = recOp(o, M, depth);
+    return typeof r === 'string' ? r : marked(r, o.lo);
+  }
+  return recOp(o, M, depth);
+}
+
+function recOp(o: COp, M: number, depth: number): Pruned {
   switch (o.op) {
     case 'union': return recUnion(o, M, depth);
     case 'inter': return recInter(o, M, depth);
@@ -301,12 +313,32 @@ function recUnion(o: Extract<COp, { op: 'union' }>, M: number, depth: number): P
   const Mc = M + k;
   let rlo = 0, rhi = 0, emptyLo = Infinity;
   if (k > 0) {
-    // smooth union: sequential fold, exact identities when a child is ≥ running + k (no effect)
-    // or ≤ running − k (replaces the running value)
-    for (const c of o.ch) {
-      const ql = quickLo(c);
-      if (ql > Mc || (kids.length && ql >= rhi + k)) continue;
-      const r = rec(c, Mc, depth + 1);
+    // smooth union: sequential fold v_i = smin(v_{i−1}, c_i), exact identities when a child is
+    // ≥ running + k (no effect) or ≤ running − k (replaces the running value).
+    //
+    // Margins by position. A child culled or dropped at margin m changes the running value only
+    // where that value is ≥ m − k, but every LATER child that blends with such a value
+    // (|v − c_j| < k) can carry the change down by up to k: the fold is a chain of nested binary
+    // unions. So R_i = the level below which the running value after child i must be exact
+    // (R_last = M), and R_{i−1} = R_i + k unless child i provably stays ≥ R_i + k over the box
+    // (then smin(v, c_i) ≥ R_i wherever v ≥ R_i: the change stays above R_i). Child i gets margin
+    // R_i + k — M + k for the last child and for children followed only by far ones, as for a
+    // binary union. (The same M + k for every child let a far first child of the head's
+    // k ≈ 2 cm unions move the surface by up to 0.4 mm: stair seams on the cheek and eyelid.)
+    const ch = o.ch, n = ch.length;
+    // scratch per depth: los = quick lower bound, his = margin of each child
+    let R = M;
+    for (let j = n - 1; j >= 0; j--) {
+      const ql = quickLo(ch[j]);
+      los[j] = ql;
+      his[j] = R + k;
+      if (!(ql >= R + k)) R += k;
+    }
+    for (let i = 0; i < n; i++) {
+      const c = ch[i];
+      const ql = los[i], Mi = his[i];
+      if (ql > Mi || (kids.length && ql >= rhi + k)) continue;
+      const r = rec(c, Mi, depth + 1);
       if (r === FULL) { LO = -Infinity; HI = -M; return FULL; }
       if (r === EMPTY) { if (LO < emptyLo) emptyLo = LO; continue; }
       if (!kids.length) { kids.push(r); rlo = LO; rhi = HI; continue; }

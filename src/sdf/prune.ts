@@ -7,6 +7,7 @@ import type { Box, CNode, COp, CPrim, M3 } from './types';
 import { isCPrim } from './types';
 import { boxGap, boxCenter, boxHalfDiag, m3orthoError, m3singular } from './math';
 import { primDist } from './prims';
+import { marked } from './geometry';
 
 /** Lipschitz factor of a primitive's local frame (1 for rotations), cached per primitive. */
 const STRETCH = new WeakMap<object, number>();
@@ -49,6 +50,15 @@ export function prune(n: CNode, q: Box, margin: number): Pruned {
       return n;
     }
     const o = n as COp;
+    // a reduced label-only subtree keeps its marker (sdf/geometry.ts)
+    if (o.lo) {
+      const r = recOp(o, m);
+      return typeof r === 'string' ? r : marked(r, o.lo);
+    }
+    return recOp(o, m);
+  }
+
+  function recOp(o: COp, m: number): Pruned {
     switch (o.op) {
       case 'union': {
         const gap = boxGap(o.bb, q);

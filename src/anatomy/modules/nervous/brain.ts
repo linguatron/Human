@@ -11,7 +11,8 @@
  *    (APEX). A cone is the intersection of half-spaces whose planes pass through the apex and two
  *    vertices of the gyrus outline (split into convex pieces), so neighbouring gyri share their
  *    boundary planes exactly. Per label, the union of its cones clips a copy of the base inflated by
- *    LABEL_EPS, which wins the label there while the geometry stays the base itself; the base and the
+ *    LABEL_EPS, which wins the label there while the geometry stays the base itself (the copies are
+ *    S.labelOnly: meshing and collisions skip them, only label queries evaluate them); the base and the
  *    lobe regions (lobes()) are the fallback labels. Outlines that the cone partition cannot separate
  *    (temporal pole under the orbital surface) are split further by half-spaces;
  *  - sulci: grooves (a lip tube + a slit of overlapping tubes) along chains of the SAME outline edges,
@@ -217,7 +218,12 @@ function midline(): SdfNode {
     S.ellipsoid([-0.0095, 1.6780, -0.0120], [0.0095, 0.0100, 0.0180]),
     S.ellipsoid([0, 1.6760, -0.0090], [0.0042, 0.0115, 0.0205]),
   ), GRAY, 'nerv_thalamus');
-  const lamina = S.tag(S.ellipsoid([0, 1.6580, 0.0165], [0.0034, 0.0150, 0.0075]), GRAY, 'nerv_hypothalamus');
+  const lamina = S.tag(S.union(
+    S.ellipsoid([0, 1.6580, 0.0165], [0.0034, 0.0150, 0.0075]),
+    // walls of the third ventricle below the thalami (hypothalamus, subthalamus): fills the gap
+    // between the thalami and the cerebral peduncles
+    S.ellipsoid([0, 1.6590, -0.0040], [0.0085, 0.0085, 0.0150]),
+  ), GRAY, 'nerv_hypothalamus');
   const pineal = S.tag(S.ellipsoid([0, 1.6585, -0.0335], [0.0028, 0.0024, 0.0040]), GRAY, 'nerv_pineal');
   // anterior commissure crossing in front of the fornix columns
   const ac = S.tag(S.capsule([-0.0045, 1.6690, 0.0185], [0.0045, 1.6690, 0.0185], 0.0016, W), WHITE, 'nerv_anterior_commissure');
@@ -528,9 +534,9 @@ function lobes(): SdfNode[] {
   const temporal = S.inter(halfBox([0, 1.6606, 0], [0, -1, -0.353], 0.2), S.box([0.126, 1.60, -0.044], [0.1, 0.1, 0.086]));
   return [
     S.tag(carvedBase(), GRAY, 'nerv_parietal_lobe'),
-    S.tag(S.inter(halfBox(CENTRAL_PLANE.p, CENTRAL_PLANE.n, 0.2), S.offset(carvedBase([0, 1.6, -0.02, 0.07, 1.75, 0.09]), LABEL_EPS / 2)), GRAY, 'nerv_frontal_lobe'),
-    S.tag(S.inter(halfBox(PO_PLANE.p, PO_PLANE.n, 0.2), S.offset(carvedBase([0, 1.6, -0.11, 0.07, 1.75, -0.04]), LABEL_EPS / 2)), GRAY, 'nerv_occipital_lobe'),
-    S.tag(S.inter(temporal, S.offset(carvedBase([0.026, 1.58, -0.09, 0.07, 1.70, 0.042]), LABEL_EPS * 0.75)), GRAY, 'nerv_temporal_lobe'),
+    S.labelOnly(S.tag(S.inter(halfBox(CENTRAL_PLANE.p, CENTRAL_PLANE.n, 0.2), S.offset(carvedBase([0, 1.6, -0.02, 0.07, 1.75, 0.09]), LABEL_EPS / 2)), GRAY, 'nerv_frontal_lobe')),
+    S.labelOnly(S.tag(S.inter(halfBox(PO_PLANE.p, PO_PLANE.n, 0.2), S.offset(carvedBase([0, 1.6, -0.11, 0.07, 1.75, -0.04]), LABEL_EPS / 2)), GRAY, 'nerv_occipital_lobe')),
+    S.labelOnly(S.tag(S.inter(temporal, S.offset(carvedBase([0.026, 1.58, -0.09, 0.07, 1.70, 0.042]), LABEL_EPS * 0.75)), GRAY, 'nerv_temporal_lobe')),
   ];
 }
 
@@ -557,7 +563,7 @@ function cortexL(): SdfNode {
         cones.push(S.inter(...pc.planes.map((m, i) => S.plane(mul(m, -1), -dot(m, APEX) + pc.shift[i])), ...extra));
       }
     }
-    out.push(S.tag(S.inter(boxNode(bb), cones.length > 1 ? S.union(...cones) : cones[0], S.offset(carvedBase(bb), LABEL_EPS)), GRAY, label));
+    out.push(S.labelOnly(S.tag(S.inter(boxNode(bb), cones.length > 1 ? S.union(...cones) : cones[0], S.offset(carvedBase(bb), LABEL_EPS)), GRAY, label)));
   }
   return S.disp(S.union(...out), 'ridged', -FOLD_AMP, FOLD_FREQ, { seed: 7 });
 }
@@ -688,7 +694,8 @@ function brainstem(): SdfNode {
 /** Optic nerves (chiasm → orbit apex, where the eye module's optic nerve begins), chiasm and tracts. */
 function opticPathway(): SdfNode {
   const half = S.union(
-    S.tag(S.tube([[0.0040, 1.6362, 0.0300], [0.0085, 1.6378, 0.0335], ORBIT_APEX_L, [0.0175, 1.6403, 0.0415]], 0.0019, { t: NERVE }), NERVE, 'nerv_optic_nerve'),
+    // intracranial part through the optic canal (skeleton/skull.ts carve) to 1.5 mm past the orbit apex
+    S.tag(S.tube([[0.0040, 1.6362, 0.0300], [0.0085, 1.6370, 0.0335], ORBIT_APEX_L, add(ORBIT_APEX_L, [0.0015, 0.0003, 0.0015])], 0.0019, { t: NERVE }), NERVE, 'nerv_optic_nerve'),
     S.tag(S.tube([[0.0045, 1.6365, 0.0245], [0.0110, 1.6395, 0.0140], [0.0170, 1.6435, 0.0020], [0.0205, 1.6475, -0.0080]], [0.0017, 0.0016, 0.0016, 0.0015], { smooth: 3, t: WHITE }), WHITE, 'nerv_optic_tract'),
   );
   return S.union(

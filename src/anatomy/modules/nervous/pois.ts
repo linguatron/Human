@@ -2,7 +2,7 @@
  * Teleport points of the nervous module (group 'nervous').
  */
 import type { Poi } from '../../types';
-import { LV, FOURTH } from './ventricles';
+import { LV, FOURTH, THIRD_VIEW } from './ventricles';
 
 export function nervousPois(): Poi[] {
   return [
@@ -18,7 +18,9 @@ export function nervousPois(): Poi[] {
     },
     {
       id: 'nerv_brain_top', name: 'Мозг сверху', group: 'nervous',
-      pos: [0.010, 1.880, -0.060], look: [0, 1.715, -0.006], scale: 0.015, layers: { body: false, skeleton: false },
+      // the crosshair 8 mm left of the midline: on the midline it looked down the longitudinal fissure
+      // (the HUD named the callosal sulcus at its bottom), now it rests on the central sulcus
+      pos: [0.010, 1.880, -0.060], look: [0.008, 1.715, -0.006], scale: 0.015, layers: { body: false, skeleton: false },
       desc: 'Продольная щель разделяет полушария; поперёк них идут центральная, предцентральная и постцентральная борозды, вдоль — верхние лобные борозды и внутритеменные борозды.',
     },
     {
@@ -37,6 +39,11 @@ export function nervousPois(): Poi[] {
       id: 'nerv_ventricles', name: 'Внутри боковых желудочков', group: 'nervous',
       pos: [0.0102, 1.6955, -0.0070], look: [LV.anterior[0][0], LV.anterior[0][1], LV.anterior[0][2]], scale: 0.0007,
       desc: 'Полости мозга, заполненные ликвором. Отсюда можно пролететь через межжелудочковое отверстие (Монро) в III желудочек и по водопроводу мозга в IV.',
+    },
+    {
+      id: 'nerv_third_ventricle', name: 'III желудочек', group: 'nervous',
+      pos: THIRD_VIEW.pos, look: THIRD_VIEW.look, scale: 0.0012,
+      desc: 'Узкая щель между правым и левым таламусами. Прямо перед вами её пересекает межталамическое сращение — его можно облететь сверху, снизу и сзади. На задней стенке — надшишковидное и шишковидное углубления, под ними вход в водопровод мозга; позади вас и ниже — зрительное углубление над перекрёстом зрительных нервов и углубление воронки.',
     },
     {
       id: 'nerv_fourth_ventricle', name: 'IV желудочек', group: 'nervous',

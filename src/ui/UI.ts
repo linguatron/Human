@@ -12,7 +12,7 @@ import type { LayerId, Poi } from '../anatomy/types';
 import type { AppState, QualityId } from '../app/state';
 import type { LodStats } from '../meshing/LodManager';
 import { h, isTyping, kbds, storage, trapTab } from './dom';
-import { distanceToBody, formatCount, isFarFromBody, plural } from './format';
+import { describeRegion, distanceToBody, formatCount, isFarFromBody, plural, systemColor } from './format';
 import { HelpOverlay } from './help';
 import { Hud } from './hud';
 import { icon, type IconName } from './icons';
@@ -191,9 +191,10 @@ export class UI {
 
     this.unsubscribe = state.on((key) => {
       switch (key) {
-        case 'region':
+        case 'region': case 'aim':
           this.hud.renderRegion();
-          if (this.infoOpen) this.info.render(this.state.region, this.far);
+          this.renderAim();
+          if (this.infoOpen) this.info.render(this.state.region, this.far, this.state.aim);
           break;
         case 'quality': case 'xray': case 'collision': case 'autoScale': case 'headlamp': case 'layers':
           this.hud.renderModes();
@@ -221,7 +222,8 @@ export class UI {
     if (far !== this.far) {
       this.far = far;
       this.hud.setFar(far);
-      if (this.infoOpen) this.info.render(this.state.region, far);
+      this.renderAim();
+      if (this.infoOpen) this.info.render(this.state.region, far, this.state.aim);
     }
     let dir: V3 | null = null;
     const f = info.forward;
@@ -242,6 +244,14 @@ export class UI {
     this.minimap.update([p[0], p[1], p[2]], dir, this.state.region.where !== 'outside');
   }
 
+  /** Crosshair accent while the HUD names the structure under it («в прицеле»). */
+  private renderAim(): void {
+    const w = describeRegion(this.state.region, this.far, this.state.aim);
+    const on = !!w.aimed;
+    this.crosshair.classList.toggle('is-aim', on);
+    this.crosshair.style.setProperty('--hv-aim', on ? systemColor(w.label?.system) : '');
+  }
+
   /** 0 = transparent, 1 = black (teleport transitions). */
   setFade(a: number): void {
     const v = Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 0;
@@ -257,7 +267,7 @@ export class UI {
     this.infoOpen = !this.infoOpen;
     this.info.el.hidden = !this.infoOpen;
     this.root.classList.toggle('hv-info-open', this.infoOpen);
-    if (this.infoOpen) this.info.render(this.state.region, this.far);
+    if (this.infoOpen) this.info.render(this.state.region, this.far, this.state.aim);
     this.toolBtns.info.setAttribute('aria-pressed', String(this.infoOpen));
   }
 

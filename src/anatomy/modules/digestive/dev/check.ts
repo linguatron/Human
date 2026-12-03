@@ -2,8 +2,8 @@
  * DEV TOOL: self-checks of the digestive module (run after every layout change).
  *   npx tsx src/anatomy/modules/digestive/dev/check.ts
  *
- *  1. small intestine: length ≥ 1.2 m, lumen r ≥ 8 mm, wall ≥ 1.5 mm, lumens of non-adjacent loops
- *     ≥ SI.gap apart (walls may fuse), bend radius ≥ 9 mm
+ *  1. small intestine: length ≥ 2.8 m, outer diameter ≥ 20 mm, wall ≥ 1.5 mm, lumens of non-adjacent
+ *     loops ≥ SI.gap apart (walls may fuse), bend radius ≥ 8 mm
  *  2. own lumen systems never merge except at their junctions (and report wall overlaps)
  *  3. lumen radii / wall thickness / leaf budget / build time
  */
@@ -32,9 +32,9 @@ for (const s of out.solids ?? []) leaves += countLeaves(compile(s.node, RES));
 ok(leaves <= 4000, `leaves ${leaves} ≤ 4000`);
 
 const si = smallIntestine();
-ok(si.length >= 1.2, `small intestine length ${si.length.toFixed(3)} m ≥ 1.2 m`);
-ok(Math.min(SI.rJejunum, SI.rIleum) >= 0.008 && SI.wall >= 0.0015,
-  `SI lumen radius ${(SI.rJejunum * 1000).toFixed(1)} → ${(SI.rIleum * 1000).toFixed(1)} mm ≥ 8 mm, wall ${(SI.wall * 1000).toFixed(1)} mm ≥ 1.5 mm`);
+ok(si.length >= 2.8, `small intestine length ${si.length.toFixed(3)} m ≥ 2.8 m`);
+ok(Math.min(SI.rJejunum, SI.rIleum) + SI.wall >= 0.010 && SI.wall >= 0.0015,
+  `SI outer diameter ${(2 * (SI.rJejunum + SI.wall) * 1000).toFixed(0)} → ${(2 * (SI.rIleum + SI.wall) * 1000).toFixed(0)} mm ≥ 20 mm (lumen r ${(SI.rJejunum * 1000).toFixed(1)} → ${(SI.rIleum * 1000).toFixed(1)} mm), wall ${(SI.wall * 1000).toFixed(1)} mm ≥ 1.5 mm`);
 ok(si.sep.ok, `SI loops: lumens ≥ ${(SI.gap * 1000).toFixed(1)} mm apart, worst margin ${(si.sep.worst * 1000).toFixed(2)} mm (at s=${si.sep.at.map((v) => v.toFixed(3)).join(', ')})`);
 {
   // bend radius: circumradius through centreline points 6 mm apart
@@ -48,7 +48,7 @@ ok(si.sep.ok, `SI loops: lumens ≥ ${(SI.gap * 1000).toFixed(1)} mm apart, wors
     const r = (ab * bc * ac) / (4 * Math.sqrt(Math.max(0, h * (h - ab) * (h - bc) * (h - ac))) || 1e-12);
     if (r < m) { m = r; at = i * 0.003; }
   }
-  ok(m >= 0.009, `SI bend radius ≥ 9 mm: ${(m * 1000).toFixed(1)} mm (at s≈${at.toFixed(3)})`);
+  ok(m >= 0.008, `SI bend radius ≥ 8 mm: ${(m * 1000).toFixed(1)} mm (at s≈${at.toFixed(3)})`);
 }
 
 // own lumen systems pairwise

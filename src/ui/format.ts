@@ -3,7 +3,7 @@
  */
 import type { LabelDef, LayerId, Poi, PoiGroup, SystemId } from '../anatomy/types';
 import { POI_GROUP_NAMES, SYSTEM_NAMES } from '../anatomy/types';
-import type { QualityId, Region } from '../app/state';
+import type { AimTarget, QualityId, Region } from '../app/state';
 
 /** Russian layer names (UI + toasts). */
 export const LAYER_NAMES: Record<LayerId, string> = {
@@ -157,6 +157,8 @@ export interface WhereText {
   /** Full single-line context («Снаружи — рядом: Голова»). */
   line: string;
   label: LabelDef | null;
+  /** The text names the structure under the crosshair («в прицеле»), not the region. */
+  aimed?: boolean;
 }
 
 /**
@@ -187,12 +189,27 @@ export function isFarFromBody(dist: number, wasFar: boolean): boolean {
   return wasFar ? dist > FAR_FROM_BODY - FAR_HYSTERESIS : dist > FAR_FROM_BODY + FAR_HYSTERESIS;
 }
 
+/** Russian kicker of the aimed-structure wording («Снаружи — в прицеле:»). */
+export function aimKicker(where: Region['where']): string {
+  return `${where === 'cavity' ? 'Полость тела' : 'Снаружи'} — в прицеле:`;
+}
+
 /**
  * Context text for the region the observer is in.
  * @param far the observer is outside and far from the body: the nearest skin label is dropped.
+ * @param aim structure under the crosshair chosen by ui/aim.ts (outside / body cavity only). Far
+ *   from the body the overview stays unless the crosshair names something under the skin (x-ray,
+ *   skin hidden): the skin region under the crosshair is not the subject of a whole-body view.
  */
-export function describeRegion(region: Region, far = false): WhereText {
-  if (far && region.where === 'outside') {
+export function describeRegion(region: Region, far = false, aim: AimTarget | null = null): WhereText {
+  const aimed = aim?.label && (region.where === 'outside' || region.where === 'cavity') ? aim : null;
+  const overview = far && region.where === 'outside';
+  if (aimed && !(overview && (aimed.layer === 'body' || aimed.ring))) {
+    const kicker = aimKicker(region.where);
+    const title = aimed.label!.name?.trim() || 'Структура';
+    return { kicker, title, line: `${kicker} ${title}`, label: aimed.label, aimed: true };
+  }
+  if (overview) {
     return { kicker: 'Снаружи', title: 'Тело человека', line: 'Снаружи · Тело человека', label: null };
   }
   const label = region.label;

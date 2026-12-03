@@ -187,6 +187,37 @@ describe('cull: interval culling of SDF trees', () => {
     expect(v([0.0085, 0, 0.0095])).toBeGreaterThan(0);
   });
 
+  it('n-ary smooth unions with large blend radii: a far early child stays exact through the chain', () => {
+    // A smooth union folds its children one at a time; a child dropped (or culled) at margin M + k
+    // changes the running value only above M, but later children blending with that value carry
+    // the change down (regression: 0.1–0.4 mm stair seams on the cheek and the upper eyelid, where
+    // the head's unions blend with k ≈ 2 cm).
+    const r = rng(21);
+    const R = (a: number, b: number) => a + (b - a) * r();
+    const chains: SdfNode[] = [];
+    for (let t = 0; t < 24; t++) {
+      const k = R(0.01, 0.025);
+      const kids: SdfNode[] = [];
+      // a chain of blobs along x, spaced about one blend radius apart, in fold order far → near
+      for (let i = 0; i < 6; i++) {
+        const x = (5 - i) * R(0.6, 1.1) * k;
+        kids.push(i % 2
+          ? S.sphere([x, R(-0.004, 0.004), R(-0.004, 0.004)], R(0.004, 0.012))
+          : S.ellipsoid([x, R(-0.004, 0.004), R(-0.004, 0.004)], [R(0.004, 0.012), R(0.004, 0.012), R(0.004, 0.012)]));
+      }
+      chains.push(S.smooth(k, ...kids));
+    }
+    let bad = 0, compared = 0;
+    for (const n of chains) {
+      const root = C(n);
+      const res = check(root, 60, 5 + compared, [0.001, 0.006], [0.0003, 0.002], 0.03);
+      bad += res.bad;
+      compared += res.compared;
+    }
+    expect(compared).toBeGreaterThan(2000);
+    expect(bad).toBe(0);
+  });
+
   it('EMPTY / FULL are decided from bounds', () => {
     const s = C(S.sphere([0, 0, 0], 0.1));
     expect(cull(s, [0.5, 0.5, 0.5, 0.6, 0.6, 0.6], 0.01)).toBe(EMPTY);

@@ -1,14 +1,15 @@
 /**
  * Compile an authoring SdfNode tree into the evaluation form (CNode):
  *  - resolve tissue/label keys to numeric ids (outermost `tag` wins, otherwise leaf's own, otherwise default)
- *  - drop `tag` nodes
+ *  - drop `tag` nodes (a label-only tag leaves its marker `lo` on the top of the compiled subtree;
+ *    sdf/geometry.ts derives the geometry-only / material trees from it)
  *  - split long tubes into short leaves (better culling)
  *  - flatten nested unions with identical k and group large unions into a BVH
  *  - attach conservative bounding boxes to every node
  *  - re-express ellipsoids whose matrix is not a rotation (sheared / scaled frames) by their
  *    principal axes: the same solid, but a proper rotation, so bounds and distance estimates hold
  */
-import type { SdfNode, CNode, CPrim, COp, Box, V3, Tube, M3 } from './types';
+import type { SdfNode, CNode, CPrim, COp, Box, V3, Tube, M3, LabelOnly } from './types';
 import { isPrim, isCPrim, INF_BOX } from './types';
 import { boxUnion, boxInter, boxExpand, dist, m3orthoError, m3inverse, m3transpose, symEigen3 } from './math';
 
@@ -47,16 +48,24 @@ export function compile(root: SdfNode, res: Resolver, opts: CompileOptions = {})
     switch (n.op) {
       case 'tag': {
         // outermost override wins: only set if no override yet
-        return rec(n.ch, ovT ?? n.t, ovL ?? n.l, defT, defL);
+        const c = rec(n.ch, ovT ?? n.t, ovL ?? n.l, defT, defL);
+        // label-only: the compiled top of the subtree carries the marker ('tissue' wins over 'label'
+        // when nested: the stronger contract of the two). Compiled nodes are fresh objects, so
+        // marking does not leak into other subtrees.
+        if (n.lo) markLabelOnly(c, n.lo);
+        return c;
       }
       case 'union': {
         const k = n.k ?? 0;
         const kids: CNode[] = [];
         for (const c of n.ch) {
           const cc = rec(c, ovT, ovL, defT, defL);
-          // flatten nested unions with the same blend radius
-          if (!isCPrim(cc) && cc.op === 'union' && cc.k === k) kids.push(...cc.ch);
-          else kids.push(cc);
+          // flatten nested unions with the same blend radius (a label-only union passes its marker
+          // to its children: dropping them one by one equals dropping the union)
+          if (!isCPrim(cc) && cc.op === 'union' && cc.k === k) {
+            if (cc.lo) for (const g of cc.ch) markLabelOnly(g, cc.lo);
+            kids.push(...cc.ch);
+          } else kids.push(cc);
         }
         return makeUnion(kids, k, fanout);
       }
@@ -95,6 +104,11 @@ export function compile(root: SdfNode, res: Resolver, opts: CompileOptions = {})
     }
   }
   return rec(root, undefined, undefined, opts.defaultTissue, undefined);
+}
+
+/** Set the label-only marker of a compiled node ('tissue' is kept over 'label'). */
+function markLabelOnly(n: CNode, lo: LabelOnly): void {
+  if (n.lo !== 'tissue') n.lo = lo;
 }
 
 function makeUnion(kids: CNode[], k: number, fanout: number): CNode {

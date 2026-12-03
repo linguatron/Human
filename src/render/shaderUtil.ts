@@ -65,6 +65,81 @@ export const LIGHTS_PARS_SCALE_FREE: string = THREE.ShaderChunk.lights_pars_begi
 /** True when the attenuation patch could be applied to this three.js version. */
 export const LIGHT_PATCH_OK = LIGHTS_PARS_SCALE_FREE !== THREE.ShaderChunk.lights_pars_begin;
 
+// ───────────────────────── light sets (TS_LIGHTS) ─────────────────────────
+
+/**
+ * Light sets compiled into the tissue programs (define TS_LIGHTS). The scene's light set is constant
+ * (lights are faded by intensity, never added or removed), so three.js evaluates every light per
+ * fragment even at intensity 0: inside the body the two studio directional lights (full physical
+ * BRDF + clearcoat each), the hemisphere light and the studio environment (three cube lookups)
+ * contribute exactly nothing, outside the endoscope spot + fill point light likewise. Uniform
+ * branches do not help on Apple GPUs (measured: the compiler flattens them), compiled-out blocks do:
+ * −0.7…0.8 ms of 5.7–6.6 ms inside, −0.3 ms at the face (GPU timer, 1024×768, "medium").
+ *  ALL     every light (the outside ↔ inside crossfade),
+ *  STUDIO  hemisphere + directional + environment (outside: the lamp is off),
+ *  LAMP    point + spot + ambient (inside: the studio lights are off).
+ */
+export const LIGHT_SETS = { ALL: 0, STUDIO: 1, LAMP: 2 } as const;
+export type LightSet = (typeof LIGHT_SETS)[keyof typeof LIGHT_SETS];
+
+/**
+ * Light set the scene needs: chosen by Lighting.update (the lights a set drops are below 1e-3 of their
+ * full intensity) and applied by the tissue materials through `listeners` right away, i.e. before
+ * the frame is drawn (App updates the materials before the lights).
+ */
+export const LIGHT_SET: { value: LightSet; readonly listeners: Set<(s: LightSet) => void> } = {
+  value: LIGHT_SETS.ALL,
+  listeners: new Set(),
+};
+
+/** Publish the light set (notifies the materials when it changed). */
+export function setLightSet(s: LightSet): void {
+  if (s === LIGHT_SET.value) return;
+  LIGHT_SET.value = s;
+  for (const f of LIGHT_SET.listeners) f(s);
+}
+
+/** [original, patched] pairs of `lights_fragment_begin` / `lights_fragment_maps` (three r187). */
+const LIGHT_SET_EDITS: { chunk: 'lights_fragment_begin' | 'lights_fragment_maps'; from: string; to: string }[] = [
+  { chunk: 'lights_fragment_begin', from: '#if ( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', to: '#if ( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct ) && TS_LIGHTS != 1' },
+  { chunk: 'lights_fragment_begin', from: '#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )', to: '#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct ) && TS_LIGHTS != 1' },
+  { chunk: 'lights_fragment_begin', from: '#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )', to: '#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct ) && TS_LIGHTS != 2' },
+  { chunk: 'lights_fragment_begin', from: '#if ( NUM_HEMI_LIGHTS > 0 )', to: '#if ( NUM_HEMI_LIGHTS > 0 ) && TS_LIGHTS != 2' },
+  { chunk: 'lights_fragment_maps', from: '#if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )', to: '#if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM ) && TS_LIGHTS != 2' },
+  { chunk: 'lights_fragment_maps', from: '#if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )', to: '#if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular ) && TS_LIGHTS != 2' },
+];
+
+function lightSetChunk(chunk: 'lights_fragment_begin' | 'lights_fragment_maps'): string | null {
+  let src: string = THREE.ShaderChunk[chunk];
+  for (const e of LIGHT_SET_EDITS) {
+    if (e.chunk !== chunk) continue;
+    if (!src.includes(e.from)) return null;
+    src = src.replace(e.from, e.to);
+  }
+  return '#ifndef TS_LIGHTS\n#define TS_LIGHTS 0\n#endif\n' + src;
+}
+
+/** Light-set variants of the two chunks (null: this three.js version does not match; all lights then). */
+export const LIGHTS_BEGIN_SETS = lightSetChunk('lights_fragment_begin');
+export const LIGHTS_MAPS_SETS = lightSetChunk('lights_fragment_maps');
+
+const DIR_BLOCK = '#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )';
+const RE_DIRECT_CALL = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
+
+/**
+ * `lights_fragment_begin` (or a variant of it) with code wrapped around the RE_Direct call of the
+ * DIRECTIONAL light loop only (`directLight` holds the light inside the loop). Null when the pattern
+ * is not found (three.js update): callers keep the unwrapped chunk.
+ */
+export function wrapDirectionalDirect(chunk: string | null, before: string, after: string): string | null {
+  if (!chunk) return null;
+  const i = chunk.indexOf(DIR_BLOCK);
+  const j = i < 0 ? -1 : chunk.indexOf(RE_DIRECT_CALL, i);
+  const end = i < 0 ? -1 : chunk.indexOf('#pragma unroll_loop_end', i);
+  if (j < 0 || end < 0 || j > end) return null;
+  return chunk.slice(0, j) + `{\n${before}\n${RE_DIRECT_CALL}\n${after}\n}` + chunk.slice(j + RE_DIRECT_CALL.length);
+}
+
 // ───────────────────────── per-vertex logarithmic depth ─────────────────────────
 
 const VERTEX_LOG_DEPTH_PARS = /* glsl */ `

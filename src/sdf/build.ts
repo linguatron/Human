@@ -117,6 +117,17 @@ export const tag = (ch: SdfNode, t?: string, l?: string): SdfNode => {
   return n;
 };
 
+/**
+ * Mark a subtree as label-only (see LabelOnly in types.ts): a region-naming copy that changes the
+ * surface by at most a tiny epsilon — typically `tag(inter(regionClip, offset(base, ε)), t, l)` in a
+ * union with `base`. It is skipped by everything that only needs the surface (meshing distance passes,
+ * collisions: sdf/geometry.ts geometryOnly()) and kept by label queries (evalInfo).
+ * `tissue: true` when it may also change the tissue of the surface (then the mesher's material pass
+ * keeps it); by default it must keep the tissue of the surface it names, and meshing skips it entirely.
+ */
+export const labelOnly = (ch: SdfNode, o?: { tissue?: boolean }): SdfNode =>
+  ({ op: 'tag', ch, lo: o?.tissue ? 'tissue' : 'label' });
+
 // ───────── structural helpers ─────────
 
 /** Deep-clone a node applying a point transform (and matrix transform for oriented prims). */

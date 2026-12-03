@@ -15,12 +15,13 @@ import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { add, mul, frame } from '../../../sdf/math';
 import { rotate, X, Y, ellip } from './geom';
+import { HEAD } from '../../landmarks';
 
 const FLARE = (25 * Math.PI) / 180;
 const TILT = (15 * Math.PI) / 180;
 
 /** Plane anchor (just lateral of the canal opening) and template origin offset (mm). */
-const ANCHOR: V3 = [0.073, 1.628, -0.006];
+const ANCHOR: V3 = add(HEAD.earCanalEntryL, [0.002, 0.003, 0.002]);
 const U0 = -10.7, V0 = -1.5;
 
 const eu: V3 = [-Math.sin(FLARE), 0, Math.cos(FLARE)]; // in-plane anterior

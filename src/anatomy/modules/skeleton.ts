@@ -29,22 +29,22 @@ function pois(): Poi[] {
     },
     {
       id: 'skel_skull', name: 'Череп', group: 'skeleton',
-      pos: [0.20, 1.71, 0.36], look: [0, 1.63, 0.03], scale: 0.025, layers: { body: false, nervous: false },
+      pos: [0.20, 1.71, 0.36], look: [0, 1.638, 0.046], scale: 0.025, layers: { body: false, nervous: false },
       desc: 'Мозговой череп защищает головной мозг, лицевой — образует глазницы, носовую полость и челюсти.',
     },
     {
       id: 'skel_skull_base', name: 'Основание черепа снизу', group: 'skeleton',
-      pos: [0.10, 1.40, 0.16], look: [0, 1.60, -0.01], scale: 0.02, layers: { ...BONES_ONLY },
+      pos: [0.10, 1.40, 0.16], look: [-0.0225, 1.589, 0.0012], scale: 0.02, layers: { ...BONES_ONLY },
       desc: 'Снизу видны большое затылочное отверстие, мыщелки, сосцевидные отростки и костное нёбо.',
     },
     {
       id: 'skel_spine', name: 'Позвоночник', group: 'skeleton',
-      pos: [0.42, 1.28, -0.62], look: [0, 1.18, -0.06], scale: 0.05, layers: { ...BONES_ONLY },
+      pos: [0.42, 1.28, -0.62], look: [-0.014, 1.18, -0.06], scale: 0.05, layers: { ...BONES_ONLY },
       desc: '24 подвижных позвонка (7 шейных, 12 грудных, 5 поясничных), крестец и копчик; изгибы позвоночника работают как пружина.',
     },
     {
       id: 'skel_ribcage', name: 'Грудная клетка', group: 'skeleton',
-      pos: [0.32, 1.36, 0.72], look: [0, 1.27, 0.0], scale: 0.05, layers: { body: false },
+      pos: [0.32, 1.36, 0.72], look: [0, 1.286, 0.016], scale: 0.05, layers: { body: false },
       desc: '12 пар рёбер, грудина и грудной отдел позвоночника защищают сердце и лёгкие и участвуют в дыхании.',
     },
     {

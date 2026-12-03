@@ -19,7 +19,10 @@
  *  7. BatchEvaluator.mat at the final vertices → colour + roughness/wetness/bump + pattern id.
  *  8. Hull depth per vertex (`depth`, the aDepth attribute): signed distance to the body hull, exact
  *     within ±DEPTH_CAP — the hull culled with that margin per chunk, then per vertex block (a block
- *     that culls to EMPTY / FULL gets ±DEPTH_CAP without evaluation).
+ *     that culls to EMPTY / FULL gets ±DEPTH_CAP without evaluation). In the same pass the opening
+ *     attribute (`open`, aOpen): 2 + clamp(n · ĝ, −1, 1), ĝ = the unit hull gradient (outwards) from
+ *     three extra taps OPEN_EPS away (plane fit with the depth sample, vertices within the cap only),
+ *     n = the vertex normal; exactly 2 where the depth is at the cap or the gradient degenerate.
  *  9. Optional occlusion statistics (`occFields`): the hull maximum (taken from the depths when
  *     field 0 is the hull) and the minimum distance to each lumen system over the vertices, for the
  *     LOD manager's per-layer occlusion test.
@@ -53,6 +56,11 @@
  *
  * Positions are LOCAL to the node min corner (mesh.position = node min) — keeps float32 precision
  * at micrometre scales.
+ *
+ * Label-only subtrees (sdf/geometry.ts): every distance pass (sign grid, vertex refinement, normals,
+ * hull depth / aOpen, occlusion statistics, exposure, the thickening's hull) uses the geometry-only
+ * trees; the material pass uses materialTree() (only tissue-changing label copies kept). Meshes carry
+ * no labels, so pure label copies (the brain's gyri and lobes) cost nothing here.
  */
 import type { Box, CNode, COp } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
@@ -61,6 +69,7 @@ import { cull, EMPTY, FULL, type XSub } from './cull';
 import { DistEvaluator } from './evalDist';
 import { thickenTree } from './thicken';
 import { inflateThin } from './inflate';
+import { geometryOnly, materialTree } from '../sdf/geometry';
 
 export { thickenTree, inflateThin };
 import { IntList, QuadList, extractQuads, massPoints, resetCellVerts } from './surfaceNets';
@@ -87,6 +96,14 @@ export interface ChunkMeshData {
    * clamped to it. +DEPTH_CAP everywhere when the mesher has no hull.
    */
   depth: Float32Array;
+  /**
+   * Per vertex (aOpen): 2 + clamp(n · ĝ, −1, 1), n = the vertex normal, ĝ = the unit gradient of the
+   * body hull at the vertex (outwards, away from the body): 3 = facing out like the skin, 1 = facing
+   * into the body (the far wall of an opening seen from outside), 2 = sideways — and exactly 2 where
+   * the depth is at ±DEPTH_CAP (hull culled away), without a hull, or where the gradient is degenerate.
+   * The +2 offset tells a present attribute from WebGL's default 0.
+   */
+  open: Float32Array;
   /** Triangles sorted by face class. */
   index: Uint16Array | Uint32Array;
   /**
@@ -137,15 +154,19 @@ export interface MeshTiming {
   evals: number;
   /** …of which spent on vertex refinement. */
   evalsRefine: number;
-  /** Hull depth of the vertices: time (ms) and primitive evaluations. */
+  /** Hull depth (and aOpen) of the vertices: time (ms) and primitive evaluations. */
   depth: number;
   evalsDepth: number;
+  /** …of which spent on the aOpen gradient taps. */
+  evalsOpen: number;
+  /** Primitive evaluations of the material pass (BatchEvaluator.mat). */
+  evalsMat: number;
 }
 
 export function newTiming(): MeshTiming {
   return {
     prune: 0, grid: 0, nets: 0, refine: 0, build: 0, total: 0, samples: 0, blocks: 0, vertices: 0, triangles: 0,
-    evals: 0, evalsRefine: 0, depth: 0, evalsDepth: 0,
+    evals: 0, evalsRefine: 0, depth: 0, evalsDepth: 0, evalsOpen: 0, evalsMat: 0,
   };
 }
 
@@ -183,6 +204,15 @@ const CAP = 4096;
 export const OCC_CAP = 2;
 /** Hull depth (aDepth) is exact within ±DEPTH_CAP metres and clamped to it. */
 export const DEPTH_CAP = 0.05;
+/**
+ * Hull gradient tap distance for aOpen (m): fixed in world units, so every LOD level computes the same
+ * value at a point (no seams in the shading), small against the hull's curvature (≥ ~2 mm at the ear
+ * folds: < 3° of error) and far above float32 position rounding (~1e-7 m; the plane fit uses the
+ * rounded tap positions anyway).
+ */
+export const OPEN_EPS = 0.0002;
+/** aOpen value without a direction (no hull, depth at the cap, degenerate gradient). */
+export const OPEN_NONE = 2;
 /** Vertices farther than this many cells below the hull and from every lumen are interior. */
 export const EXPOSE_CELLS = 1.5;
 /**
@@ -245,6 +275,17 @@ export class ChunkMesher {
   private readonly T = new Float32Array(CAP);
   /** Vertex indices of a batch. */
   private readonly VI = new Int32Array(CAP);
+  /** aOpen: float32 sample positions / depths of a batch's vertices within the cap. */
+  private readonly CX = new Float32Array(OCC_BATCH);
+  private readonly CY = new Float32Array(OCC_BATCH);
+  private readonly CZ = new Float32Array(OCC_BATCH);
+  private readonly CD = new Float32Array(OCC_BATCH);
+  /** aOpen: one vertex's 4 taps (x, y, z, d — 4 each) for linearFit(). */
+  private readonly F4 = new Float32Array(16);
+  private readonly FX = this.F4.subarray(0, 4);
+  private readonly FY = this.F4.subarray(4, 8);
+  private readonly FZ = this.F4.subarray(8, 12);
+  private readonly FD = this.F4.subarray(12, 16);
   // surface nets scratch
   private readonly vertCells = new IntList(4096);
   private readonly quads = new QuadList(8192);
@@ -262,6 +303,10 @@ export class ChunkMesher {
   private groups: [Int32Array, Int32Array, Float64Array] | null = null;
   /** Union of the lumen systems (occFields 1…) for the exposure classification; null = off. */
   private readonly lumenAll: CNode | null;
+  /** Geometry-only body hull (thickening, depth, aOpen, occlusion field 0). */
+  private readonly hull: CNode | null;
+  /** Geometry-only occlusion fields. */
+  private readonly occFields: readonly CNode[];
 
   /** Rewritten trees per (root, cell size). */
   private readonly trees = new WeakMap<CNode, Map<number, MeshTrees>>();
@@ -276,17 +321,23 @@ export class ChunkMesher {
    * @param occFields    fields whose extremes over the vertices are reported in `mesh.occ` (the
    *                     LOD manager's occlusion test: the hull, then the lumen components). Optional.
    * @param exposure     sort faces into exposed / interior classes (needs the hull and occFields 1…).
+   * The hull and the fields are used for distances only: their label-only subtrees are dropped.
    */
   constructor(
     tissueChannels: Float32Array,
     private readonly tissuePatterns: Uint8Array,
     private readonly minThickness = 0,
-    private readonly hull: CNode | null = null,
+    hull: CNode | null = null,
     private readonly inflateCells = 0,
-    private readonly occFields: readonly CNode[] = [],
+    occFields: readonly CNode[] = [],
     exposure = false,
   ) {
     this.be = new BatchEvaluator(tissueChannels);
+    this.hull = hull ? geometryOnly(hull) : null;
+    // a field reduced to nothing is +∞ everywhere: a far-away point keeps every extreme at its cap
+    const FAR: CNode = { k: 'sphere', c: [1e6, 1e6, 1e6], r: 1, tid: 0, lid: 0, bb: [1e6 - 1, 1e6 - 1, 1e6 - 1, 1e6 + 1, 1e6 + 1, 1e6 + 1] };
+    occFields = occFields.map((f) => (f === hull ? this.hull : geometryOnly(f)) ?? FAR);
+    this.occFields = occFields;
     const lum = occFields.slice(1);
     this.lumenAll = !exposure || !hull || !lum.length ? null : lum.length === 1 ? lum[0] : {
       op: 'union', ch: lum, k: 0,
@@ -328,17 +379,23 @@ export class ChunkMesher {
     root: CNode | null, min: ArrayLike<number>, size: number, res: number, timing?: MeshTiming, growClip = 0,
   ): LayerMeshResult {
     const t0 = now();
-    if (!root) return { empty: true, mesh: null };
-    const e0 = this.de.primEvals;
+    // distances from the geometry-only tree, materials from the material tree (sdf/geometry.ts)
+    const geoRoot = root ? geometryOnly(root) : null;
+    if (!root || !geoRoot) return { empty: true, mesh: null };
+    const e0 = this.de.primEvals, m0 = this.be.primEvals;
     try {
-      return this.meshLayerImpl(root, min, size, res, t0, timing, growClip);
+      return this.meshLayerImpl(geoRoot, materialTree(root) ?? geoRoot, min, size, res, t0, timing, growClip);
     } finally {
-      if (timing) timing.evals += this.de.primEvals - e0;
+      if (timing) {
+        timing.evals += this.de.primEvals - e0;
+        timing.evalsMat += this.be.primEvals - m0;
+      }
     }
   }
 
   private meshLayerImpl(
-    root: CNode, min: ArrayLike<number>, size: number, res: number, t0: number, timing: MeshTiming | undefined, growClip: number,
+    root: CNode, matRoot: CNode, min: ArrayLike<number>, size: number, res: number, t0: number, timing: MeshTiming | undefined,
+    growClip: number,
   ): LayerMeshResult {
     res = Math.max(2, Math.floor(res));
     const N = res + 3;
@@ -414,10 +471,11 @@ export class ChunkMesher {
       const p = cull(geo, box, this.margin);
       if (p !== EMPTY && p !== FULL) geoTop = p;
     }
-    // materials come from the untouched tree: a thickened inner wall keeps its lining tissue
+    // materials come from the untouched tree: a thickened inner wall keeps its lining tissue (and
+    // tissue-changing label copies, which the geometry trees do not have, apply)
     let matTop: CNode = geoTop;
-    if (geo !== root) {
-      const p = cull(root, box, this.margin);
+    if (geo !== matRoot) {
+      const p = cull(matRoot, box, this.margin);
       if (p !== EMPTY && p !== FULL) matTop = p;
     }
     const e0 = this.de.primEvals;
@@ -431,13 +489,14 @@ export class ChunkMesher {
     const t5 = now();
     this.groups = null;
     const depth = new Float32Array(nv);
+    const open = new Float32Array(nv);
     const e1 = this.de.primEvals;
-    this.hullDepth(nv, bbox, depth);
+    this.hullDepth(nv, bbox, normal, depth, open, timing);
     const interior = this.lumenAll ? this.interiorVertices(nv, bbox, depth) : null;
     if (timing) timing.evalsDepth += this.de.primEvals - e1;
     const t6 = now();
     // 9. index buffer (sorted by index class), occlusion statistics
-    const mesh = this.build(nv, position, normal, color, mat, depth, bbox, sphere, interior);
+    const mesh = this.build(nv, position, normal, color, mat, depth, open, bbox, sphere, interior);
     if (this.occFields.length) mesh.occ = this.occStats(nv, bbox, depth);
     const t7 = now();
     if (timing) {
@@ -663,26 +722,33 @@ export class ChunkMesher {
 
   /**
    * Signed distance of every final vertex (this.P) to the hull, exact within ±DEPTH_CAP and clamped
-   * to it: the hull culled with that margin for the vertex bounds, then per OCC_GROUP³-cell vertex
-   * block (blocks provably beyond the cap are filled without evaluation).
+   * to it, and the opening attribute (ChunkMeshData.open): the hull culled with that margin for the
+   * vertex bounds (+ OPEN_EPS for the gradient taps), then per OCC_GROUP³-cell vertex block (blocks
+   * provably beyond the cap get ±DEPTH_CAP and OPEN_NONE without evaluation). Per batch the depths
+   * come first; only the vertices within the cap get the three gradient taps (+OPEN_EPS along x, y, z;
+   * the plane through them and the depth sample — at the float32 positions actually evaluated — gives
+   * the hull gradient).
    */
-  private hullDepth(nv: number, lbox: Float32Array, out: Float32Array): void {
-    const cap = DEPTH_CAP, h = this.hull;
-    if (!h) { out.fill(cap); return; }
+  private hullDepth(
+    nv: number, lbox: Float32Array, normal: Float32Array, out: Float32Array, open: Float32Array, timing?: MeshTiming,
+  ): void {
+    const cap = DEPTH_CAP, h = this.hull, e = OPEN_EPS;
+    if (!h) { out.fill(cap); open.fill(OPEN_NONE); return; }
     const mx = this.mx, my = this.my, mz = this.mz;
-    const t = cull(h, [mx + lbox[0], my + lbox[1], mz + lbox[2], mx + lbox[3], my + lbox[4], mz + lbox[5]], cap);
-    if (t === EMPTY || t === FULL) { out.fill(t === EMPTY ? cap : -cap); return; }
+    const t = cull(h, [mx + lbox[0] - e, my + lbox[1] - e, mz + lbox[2] - e, mx + lbox[3] + e, my + lbox[4] + e, mz + lbox[5] + e], cap);
+    if (t === EMPTY || t === FULL) { out.fill(t === EMPTY ? cap : -cap); open.fill(OPEN_NONE); return; }
     const [order, start, gb] = (this.groups ??= this.occGroups(nv));
-    const { X, Y, Z, D, P, de } = this;
+    const { X, Y, Z, D, P, de, VI, fit } = this;
+    const CX = this.CX, CY = this.CY, CZ = this.CZ, CD = this.CD, F4 = this.F4;
     const ng = start.length - 1;
     for (let g = 0; g < ng; g++) {
       const s0 = start[g], s1 = start[g + 1];
       if (s0 === s1) continue;
       const o6 = g * 6;
-      const gt = cull(t, [gb[o6], gb[o6 + 1], gb[o6 + 2], gb[o6 + 3], gb[o6 + 4], gb[o6 + 5]], cap);
+      const gt = cull(t, [gb[o6] - e, gb[o6 + 1] - e, gb[o6 + 2] - e, gb[o6 + 3] + e, gb[o6 + 4] + e, gb[o6 + 5] + e], cap);
       if (gt === EMPTY || gt === FULL) {
         const v = gt === EMPTY ? cap : -cap;
-        for (let s = s0; s < s1; s++) out[order[s]] = v;
+        for (let s = s0; s < s1; s++) { out[order[s]] = v; open[order[s]] = OPEN_NONE; }
         continue;
       }
       for (let s = s0; s < s1; s += OCC_BATCH) {
@@ -692,9 +758,46 @@ export class ChunkMesher {
           X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
         }
         de.dist(gt, X, Y, Z, n, D);
+        // depths; vertices within the cap keep their (float32) sample for the gradient fit
+        let m = 0;
         for (let j = 0; j < n; j++) {
-          const d = D[j];
-          out[order[s + j]] = d > cap ? cap : d < -cap ? -cap : d;
+          const d = D[j], v = order[s + j];
+          if (d >= cap || d <= -cap) {
+            out[v] = d > 0 ? cap : -cap;
+            open[v] = OPEN_NONE;
+            continue;
+          }
+          out[v] = d;
+          VI[m] = v; CX[m] = X[j]; CY[m] = Y[j]; CZ[m] = Z[j]; CD[m] = d;
+          m++;
+        }
+        if (!m) continue;
+        const e0 = de.primEvals;
+        for (let i = 0; i < m; i++) {
+          const q = i * 3, x = CX[i], y = CY[i], z = CZ[i];
+          X[q] = x + e; Y[q] = y; Z[q] = z;
+          X[q + 1] = x; Y[q + 1] = y + e; Z[q + 1] = z;
+          X[q + 2] = x; Y[q + 2] = y; Z[q + 2] = z + e;
+        }
+        de.dist(gt, X, Y, Z, m * 3, D);
+        if (timing) timing.evalsOpen += de.primEvals - e0;
+        for (let i = 0; i < m; i++) {
+          const q = i * 3, v = VI[i];
+          F4[0] = CX[i]; F4[4] = CY[i]; F4[8] = CZ[i]; F4[12] = CD[i];
+          for (let k = 0; k < 3; k++) {
+            F4[1 + k] = X[q + k]; F4[5 + k] = Y[q + k]; F4[9 + k] = Z[q + k]; F4[13 + k] = D[q + k];
+          }
+          let val = OPEN_NONE;
+          if (linearFit(this.FX, this.FY, this.FZ, this.FD, 0, CX[i], CY[i], CZ[i], fit)) {
+            const gl = Math.sqrt(fit.gx * fit.gx + fit.gy * fit.gy + fit.gz * fit.gz);
+            if (gl > 1e-6) {
+              const o = v * 3;
+              let c = (normal[o] * fit.gx + normal[o + 1] * fit.gy + normal[o + 2] * fit.gz) / gl;
+              c = c > 1 ? 1 : c < -1 ? -1 : c;
+              val = OPEN_NONE + c;
+            }
+          }
+          open[v] = val;
         }
       }
     }
@@ -834,7 +937,7 @@ export class ChunkMesher {
 
   private build(
     nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array, depth: Float32Array,
-    bbox: Float32Array, sphere: Float32Array, interior: Uint8Array | null,
+    open: Float32Array, bbox: Float32Array, sphere: Float32Array, interior: Uint8Array | null,
   ): ChunkMeshData {
     const q = this.quads, P = this.P;
     const nq = q.count, qv = q.v, qc = q.cls;
@@ -868,7 +971,7 @@ export class ChunkMesher {
       }
       cur[qc[i]] = w;
     }
-    return { vertexCount: nv, position, normal, color, mat, depth, index, classStart, bbox, sphere };
+    return { vertexCount: nv, position, normal, color, mat, depth, open, index, classStart, bbox, sphere };
   }
 }
 

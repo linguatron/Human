@@ -17,9 +17,9 @@ export const PHARYNX = {
   /**
    * Soft palate: centre, slope direction (front-top → back-bottom), radii [x, thickness, along].
    * It hangs from the posterior edge of the hard palate (≈ AIRWAY.nasalCavity floor, z ≈ 0.030)
-   * back and down at ≈ 45° to the uvula above the oropharynx (≈ 29 mm + 8.5 mm uvula).
+   * back and down at ≈ 50° to the uvula above the oropharynx (≈ 31 mm + 8.5 mm uvula).
    */
-  softPalate: { c: [0, 1.5728, 0.0203] as V3, dir: norm([0, -0.0205, -0.0195]) as V3, r: [0.0165, 0.0044, 0.0145] as V3 },
+  softPalate: { c: [0, 1.5743, 0.0203] as V3, dir: norm([0, -0.0240, -0.0200]) as V3, r: [0.0165, 0.0044, 0.0156] as V3 },
   uvula: { a: [0, 1.5630, 0.0118] as V3, b: [0, 1.5545, 0.0122] as V3, r: 0.0027 },
 };
 
