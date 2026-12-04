@@ -159,6 +159,30 @@ describe('cull: interval culling of SDF trees', () => {
     expect(kind(carve)).toBe('carve');
   });
 
+  it('thin carvings buried in bulk (grooves, a cistern open at one side) are carvings; hollowings stay hollowings', () => {
+    const kind = (n: CNode) => classifySub(n as Extract<CNode, { op: 'sub' }>);
+    const block = S.ellipsoid([0, 0, 0], [0.06, 0.05, 0.07]);
+    // sulcus-like grooves: thin channels cut into the surface, their surface almost all inside the bulk
+    const grooves = S.union(
+      S.capsule([-0.03, 0.045, -0.04], [0.03, 0.047, 0.03], 0.0012),
+      S.capsule([0.055, -0.02, -0.03], [0.056, 0.02, 0.03], 0.0012),
+      S.capsule([-0.05, 0.02, 0.04], [-0.02, 0.035, 0.05], 0.0012),
+    );
+    expect(kind(C(S.subtract(block, grooves, 0.001)))).toBe('carve');
+    // a cistern: a cavity under the surface that opens at one side (≈ 15 % of its surface outside)
+    expect(kind(C(S.subtract(block, S.ellipsoid([0, -0.045, 0.01], [0.0125, 0.0105, 0.0125]), 0.001)))).toBe('carve');
+    // a shallow wide depression (an axilla): carved, not a closed hollowing
+    expect(kind(C(S.subtract(block, S.ellipsoid([0.07, 0, 0], [0.025, 0.03, 0.03]), 0.004)))).toBe('carve');
+    // hollowings stay: a concentric shell (no offset node), a shell with a small window, a lumen pipe
+    expect(kind(C(S.subtract(block, S.ellipsoid([0, 0, 0], [0.058, 0.048, 0.068]))))).toBe('closed');
+    expect(kind(C(S.subtract(block, S.union(S.ellipsoid([0, 0, 0], [0.058, 0.048, 0.068]), S.cylinder([0, 0, 0.05], [0, 0, 0.09], 0.006)))))).toBe('open');
+    const tube = S.capsule([0, -0.05, 0], [0, 0.05, 0], 0.008);
+    expect(kind(C(S.subtract(tube, S.capsule([0, -0.049, 0], [0, 0.049, 0], 0.0065))))).toBe('closed');
+    // a void just under the surface (its cap faces out of a) and one buried deeper: hollowings
+    expect(kind(C(S.subtract(block, S.ellipsoid([0, -0.038, 0.01], [0.0125, 0.0105, 0.0125]), 0.001)))).toBe('closed');
+    expect(kind(C(S.subtract(block, S.ellipsoid([0, -0.034, 0.01], [0.0125, 0.0105, 0.0125]), 0.001)))).toBe('closed');
+  });
+
   it('open hollowings grow outwards (clipped by the hull), cull exactly, keep the cavity and opening', () => {
     // an eye-like 1 mm shell with a front opening, its front at the hull surface
     const eye = S.subtract(S.sphere([0, 0, 0], 0.012), S.union(S.sphere([0, 0, 0], 0.011), S.cylinder([0, 0, 0.008], [0, 0, 0.02], 0.004)));

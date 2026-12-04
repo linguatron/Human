@@ -96,6 +96,7 @@ import type { OccPanoResult } from './occlusionCore';
 import { SightMap } from './sight';
 import { CULLABLE, CULL_MARGIN, setBackfaceCulling } from './backfaces';
 import { QueryCuller } from './occlusionQuery';
+import { probeCracks, type CrackOptions, type CrackReport } from './crackProbe';
 
 export interface LodStats {
   nodes: number;
@@ -176,8 +177,21 @@ const LOS_VALID = 8;
 const LOS_GROW = 1.5;
 /** Rays travel at most this far (m; they also stop where they leave CLAMP_BOX). */
 const LOS_MAX_T = 5;
-/** Layers that must all be visible for the occlusion heuristics (walls of any of them may hide). */
+/**
+ * Layers that must all be visible for the occlusion heuristics (walls of any of them may hide). The
+ * muscles are not needed: they lie under the skin and form no lumen wall, so hiding them reveals
+ * nothing the model hides (see UNDER_SKIN).
+ */
 const OCCLUDERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous'];
+/**
+ * Layers wholly under the skin (≥ 5.8 mm, muscles/util.ts INSET) and outside every lumen (≥ CLEARANCE
+ * from the walls): while the camera is outside the opaque skin or in a lumen, with every layer of
+ * OCCLUDERS shown and no X-ray, nothing of them can be seen, so they are neither meshed nor drawn
+ * (syncUnderSkin; the per-chunk test of layerHidden() would keep them at coarse cells, where 1.5 cells
+ * of depth exceed the 5.8 mm). In the body cavity, with a layer of OCCLUDERS hidden or in X-ray they
+ * are a layer like any other.
+ */
+const UNDER_SKIN = (['muscles'] as LayerId[]).map((l) => LAYERS.indexOf(l)).filter((i) => i >= 0);
 /**
  * Triangle budget weight of hidden leaves: outside the view (frustum-culled, they cost memory only)
  * or out of sight (behind the walls of the camera's cavity: rejected by the depth test), so the
@@ -236,7 +250,16 @@ const RAY_SCORE = 600;
 /** Nodes up to this depth are meshed one request per layer: the heavy coarse chunks of several layers
  *  (0.5–1.3 s of worker time each in the abdomen) go to several workers in parallel. */
 const SPLIT_LAYERS_DEPTH = 2;
+/** The display balance stays off this long (ms) after a teleport's prefetch at most (see arriving()):
+ *  PREFETCH_MS and the Teleporter's hold cap. */
+const ARRIVE_MS = 3200;
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+/** The 26 neighbour offsets of an octree node (dx, dy, dz), in the order of o = 0…26 without 13. */
+const DIRS = new Int8Array(78);
+for (let o = 0, k = 0; o < 27; o++) {
+  if (o === 13) continue;
+  DIRS[k++] = (o % 3) - 1; DIRS[k++] = (((o / 3) | 0) % 3) - 1; DIRS[k++] = ((o / 9) | 0) - 1;
+}
 /**
  * X-ray: the thin layers (vessels, nerves) show through the skin, and solids thinner than a cell are
  * inflated to one cell (chunkMesher.ts): at the overview's coarse nodes (5.2 mm cells) the arm
@@ -281,6 +304,15 @@ interface Slot {
   /** Memo of covered(): frame stamp + value. */
   covFrame: number;
   covVal: boolean;
+  /** Frame stamp: the display walk reached this node in this layer (its region is shown at this
+   *  node's depth or finer; see balancedDown). */
+  rch: number;
+  /** Frame stamp: the display walk went past this node to its children in this layer. */
+  dn: number;
+  /** Memo of layerHidden(): valid for this occlusion set and chunk (both fixed between changes). */
+  hidOcc: OccSet | null;
+  hidChunk: ChunkMesh | null;
+  hidVal: boolean;
 }
 
 class LodNode {
@@ -310,6 +342,13 @@ class LodNode {
    *  cover) this frame: rayFrame = frame stamp (see rayPass). */
   rays = 0;
   rayFrame = -1;
+  /** The display balance waits for this node's children (a neighbour of theirs is shown finer):
+   *  frame stamp and the panorama rays of the nodes it holds back (see balancedDown, schedule). */
+  blkFrame = -1;
+  blkRays = 0;
+  /** Memo of LodManager.neighbours(): the 26 neighbour regions, valid for octree version nbTopo. */
+  nb: (LodNode | null)[] | null = null;
+  nbTopo = -1;
   /** Per (lumen system, layer): 0 = not tested, 1 = the layer may have an unresolved wall of the
    *  system in the node, 2 = not (static, see LodManager.lumenWallIn). */
   lumenNear: Uint8Array | null = null;
@@ -326,7 +365,10 @@ class LodNode {
     readonly size: number,
   ) {
     for (let i = 0; i < NL; i++)
-      this.slots.push({ empty: false, res: 0, chunk: null, est: 0, pending: 0, pendingRes: 0, sel: -1, held: -1, hid: -1, covFrame: -1, covVal: false });
+      this.slots.push({
+        empty: false, res: 0, chunk: null, est: 0, pending: 0, pendingRes: 0, sel: -1, held: -1, hid: -1, covFrame: -1, covVal: false,
+        rch: -1, dn: -1, hidOcc: null, hidChunk: null, hidVal: false,
+      });
     this.box = new THREE.Box3(
       new THREE.Vector3(min[0], min[1], min[2]),
       new THREE.Vector3(min[0] + size, min[1] + size, min[2] + size),
@@ -392,6 +434,8 @@ export interface BudgetGeometry {
 }
 /** Work cap (descendant boxes visited) of one recursive leaf prediction; beyond it, the closed form. */
 const PREDICT_WORK = 4096;
+/** Precision of LodManager's θ search (octaves). */
+const THETA_TOL = 1e-3;
 
 /**
  * Smallest threshold θ ≥ target (px) such that the octree adapted to θ is predicted to fit `budget`
@@ -411,6 +455,28 @@ export function budgetThreshold(
   target: number, budget: number, maxDepth: number, mergeHyst = MERGE_HYST,
   weight?: ArrayLike<number>, hardBudget = Infinity, geo?: BudgetGeometry,
 ): number {
+  const fits = budgetFits(err, tris, depth, count, budget, maxDepth, mergeHyst, weight, hardBudget, geo);
+  if (fits(target)) return target;
+  const lo0 = Math.log2(target), hiMax = lo0 + Math.log2(MAX_RELAX);
+  if (!fits(2 ** hiMax)) return 2 ** hiMax;
+  let lo = lo0, hi = hiMax;
+  for (let it = 0; it < 16; it++) {
+    const mid = (lo + hi) / 2;
+    if (!fits(2 ** mid)) lo = mid;
+    else hi = mid;
+  }
+  return 2 ** hi;
+}
+
+/**
+ * The budget test of budgetThreshold for one θ: does the octree adapted to θ fit (see there)?
+ * Shared by budgetThreshold and the warm-started search of LodManager.updateTheta.
+ */
+export function budgetFits(
+  err: ArrayLike<number>, tris: ArrayLike<number>, depth: ArrayLike<number>, count: number,
+  budget: number, maxDepth: number, mergeHyst = MERGE_HYST,
+  weight?: ArrayLike<number>, hardBudget = Infinity, geo?: BudgetGeometry,
+): (theta: number) => boolean {
   const stack: number[] = [];
   // predicted triangles of leaf i refined to θ, descendant by descendant (k ≥ 2 splits)
   const grow = (i: number, theta: number): number => {
@@ -435,7 +501,7 @@ export function budgetThreshold(
     }
     return total;
   };
-  const fits = (theta: number): boolean => {
+  return (theta: number): boolean => {
     let t = 0, raw = 0;
     const m = theta / mergeHyst;
     for (let i = 0; i < count; i++) {
@@ -452,19 +518,11 @@ export function budgetThreshold(
       }
       t += weight ? x * weight[i] : x;
       raw += x;
+      // (over already: the rest only adds)
+      if (t > budget || raw > hardBudget) return false;
     }
     return t <= budget && raw <= hardBudget;
   };
-  if (fits(target)) return target;
-  const lo0 = Math.log2(target), hiMax = lo0 + Math.log2(MAX_RELAX);
-  if (!fits(2 ** hiMax)) return 2 ** hiMax;
-  let lo = lo0, hi = hiMax;
-  for (let it = 0; it < 16; it++) {
-    const mid = (lo + hi) / 2;
-    if (!fits(2 ** mid)) lo = mid;
-    else hi = mid;
-  }
-  return 2 ** hi;
 }
 
 /**
@@ -506,6 +564,13 @@ export class LodManager {
   private readonly nodes = new Map<number, LodNode>();
 
   private readonly visible: boolean[] = LAYERS.map(() => true);
+  /** Layer visibility as the app asked for it (visible[] also hides UNDER_SKIN layers, see syncUnderSkin). */
+  private readonly wanted: boolean[] = LAYERS.map(() => true);
+  /** syncUnderSkin(): camera position, layer / X-ray key and frame of the last test, and its answer. */
+  private readonly usPos: V3 = [NaN, NaN, NaN];
+  private usKey = '';
+  private usFrame = -100;
+  private usHide = false;
   private visibleIdx: number[] = LAYERS.map((_, i) => i);
 
   private readonly requests = new Map<number, RequestRec>();
@@ -555,11 +620,17 @@ export class LodManager {
   /** SDF evaluations of the camera probe, families merged by trim() (diagnostics). */
   probeEvals = 0;
   trimmed = 0;
+  /** Splits forced by the 2:1 balance (diagnostics). */
+  balanced = 0;
   /** Visible layer set as a string (cache key). */
   private visKey = LAYERS.map((_, i) => i).join(',');
 
   // arrival (see "Arrival"): the teleport target the LOD follows before the camera gets there
   private lead: { pos: THREE.Vector3; look: THREE.Vector3; scale: number; t0: number } | null = null;
+  /** End of the current teleport arrival (ms, see arriving()); 0 once it reported complete. */
+  private arriveUntil = 0;
+  /** Splits made during an arrival without the 2:1 balance (see rebalance). */
+  private unbalanced = false;
   private readonly leadCam = new THREE.PerspectiveCamera();
   private leadHull = 1;
   /** The LOD follows `lead` this frame (no merges; the display ignores the lead's occlusion). */
@@ -611,10 +682,19 @@ export class LodManager {
   /** Worker time of the last panorama (ms). */
   private losPanoMs = 0;
 
+  /** LOD frame stamp (advances on full updates only, see stillFrame) and the frame counter. */
   private frame = 0;
+  private tick = 0;
+  /** Still frames: the last full update changed nothing; its inputs; tree / result changes. */
+  private quiet = false;
+  private readonly stillSig = new Float64Array(40);
+  private mutations = 0;
+  /** Octree topology version (splits and merges; see neighbours). */
+  private topo = 0;
   private shown: ChunkMesh[] = [];
-  private shownNodes: LodNode[] = [];
-  private shownLayers: number[] = [];
+  private shownSpare: ChunkMesh[] = [];
+  private readonly shownNodes: LodNode[] = [];
+  private readonly shownLayers: number[] = [];
   private selHash = 0;
   private lastSelHash = NaN;
   private skirtsDirty = true;
@@ -633,7 +713,6 @@ export class LodManager {
   private readonly cam = new THREE.Vector3();
   private readonly frustum = new THREE.Frustum();
   private readonly projScreen = new THREE.Matrix4();
-  private readonly viewBox = new THREE.Box3();
 
   constructor(opts: LodOptions) {
     this.scene = opts.scene;
@@ -750,7 +829,36 @@ export class LodManager {
 
   setLayerVisible(layer: LayerId, on: boolean): void {
     const i = LAYER_INDEX[layer];
-    if (i === undefined || this.visible[i] === on) return;
+    if (i === undefined) return;
+    this.wanted[i] = on;
+    this.applyVisible(i, on && !(this.usHide && UNDER_SKIN.includes(i)));
+  }
+
+  /**
+   * UNDER_SKIN layers are hidden while the camera is outside the opaque skin or in a lumen (every layer
+   * of OCCLUDERS shown, no X-ray). Re-tested after a move of half the observer size (as the occlusion
+   * model), a change of layers or X-ray, or every 30 frames.
+   */
+  private syncUnderSkin(state: AppState): void {
+    if (!UNDER_SKIN.length) return;
+    const A = this.anatomy, c = this.cam;
+    const key = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('') + (state.xray ? 'x' : '');
+    const eff = this.view.eps / EPS_SCALE;
+    const moved = Math.hypot(c.x - this.usPos[0], c.y - this.usPos[1], c.z - this.usPos[2]) > Math.max(0.5 * eff, 1e-6);
+    if (key === this.usKey && !moved && this.frame - this.usFrame < 30) return;
+    this.usKey = key;
+    this.usFrame = this.frame;
+    this.usPos[0] = c.x; this.usPos[1] = c.y; this.usPos[2] = c.z;
+    let hide = false;
+    if (A.hull && !state.xray && key === '11111') {
+      hide = evalD(A.hullGeo ?? A.hull, c.x, c.y, c.z) > 0 || A.lumenSystems.some((s) => evalD(s.root, c.x, c.y, c.z) < 0);
+    }
+    this.usHide = hide;
+    for (const i of UNDER_SKIN) this.applyVisible(i, this.wanted[i] && !hide);
+  }
+
+  private applyVisible(i: number, on: boolean): void {
+    if (this.visible[i] === on) return;
     this.visible[i] = on;
     this.visibleIdx = LAYERS.map((_, k) => k).filter((k) => this.visible[k]);
     this.visKey = this.visibleIdx.join(',');
@@ -770,8 +878,14 @@ export class LodManager {
     if (![pos[0], pos[1], pos[2], look[0], look[1], look[2]].every(Number.isFinite)) return;
     const s = Number.isFinite(scale) && scale > 0 ? scale : 0.25;
     this.lead = { pos: new THREE.Vector3(pos[0], pos[1], pos[2]), look: new THREE.Vector3(look[0], look[1], look[2]), scale: s, t0: now() };
+    this.arriveUntil = this.lead.t0 + ARRIVE_MS;
     const A = this.anatomy, hull = A.hullGeo ?? A.hull;
     this.leadHull = hull ? evalD(hull, pos[0], pos[1], pos[2]) : 1;
+    // the old view's requests waiting in the workers' queues give way to the destination's (the one
+    // each worker is meshing finishes; its result is kept); what is still needed is asked again
+    if (this.pool && this.requests.size) this.pool.cancel([...this.requests.keys()]);
+    this.backlog = [];
+    this.backlogPos = 0;
   }
 
   /**
@@ -786,12 +900,12 @@ export class LodManager {
     if (camPos && Math.hypot(camPos.x - this.eye.x, camPos.y - this.eye.y, camPos.z - this.eye.z) > 1e-7 + 1e-6 * this.eff()) return 0;
     // what the camera sees (the panorama of the walls around it), or else every shown chunk
     const share = this.coarseShare();
-    if (share >= 0) {
-      if (share <= READY_SHARE) return 1;
-      return Math.max(0, Math.min(0.95, 1 - share / Math.max(this.sharePeak, share)));
-    }
-    if (this.coarse === 0) return 1;
-    return Math.max(0, Math.min(0.95, 1 - this.coarse / Math.max(this.coarsePeak, 1)));
+    let p: number;
+    if (share >= 0) p = share <= READY_SHARE ? 1 : Math.max(0, Math.min(0.95, 1 - share / Math.max(this.sharePeak, share)));
+    else p = this.coarse === 0 ? 1 : Math.max(0, Math.min(0.95, 1 - this.coarse / Math.max(this.coarsePeak, 1)));
+    // (the view fades in now: the display balance holds back refinements again)
+    if (p >= 1) this.arriveUntil = 0;
+    return p;
   }
 
   /**
@@ -817,19 +931,24 @@ export class LodManager {
       this.share = -1;
     }
     const sm = this.sight;
-    if (!sm || this.prefetching || !this.occ) return -1;
-    const e = this.eye, c = sm.c;
+    if (!sm || !this.occ) return -1;
+    // (while prefetching: the panorama and the view of the teleport target — the requests that
+    // complete the destination's walls come first already during the fade-out)
+    const e = this.prefetching ? this.cam : this.eye, c = sm.c;
     if (Math.hypot(c[0] - e.x, c[1] - e.y, c[2] - e.z) > 2 * this.eff()) return -1;
+    const fr = this.prefetching ? this.frustum : this.eyeFrustum;
     const p = this.hitP, v = this.hitV, lim = readyErr * this.theta, maxDepth = this.quality.maxDepth, f = this.frame;
     let seen = 0, bad = 0;
     for (let t = 0, n = sm.texels; t < n; t++) {
       if (!Number.isFinite(sm.hit(t, p))) continue;
-      if (!this.eyeFrustum.containsPoint(v.set(p[0], p[1], p[2]))) continue;
+      if (!fr.containsPoint(v.set(p[0], p[1], p[2]))) continue;
       seen++;
       const nd = this.shownAt(p);
       if (!nd) continue;
       if (nd.err > lim && nd.depth < maxDepth && (!nd.children || nd.kidErr > this.theta)) bad++;
-      if (mark && nd.children) {
+      // (a family completes the view only where its parent is too coarse — not one split for the
+      // 2:1 balance or speculatively whose parent already is fine enough here)
+      if (mark && nd.children && nd.err > this.theta) {
         if (nd.rayFrame !== f) { nd.rayFrame = f; nd.rays = 0; }
         nd.rays++;
       }
@@ -886,13 +1005,13 @@ export class LodManager {
   /** Per frame: choose nodes to show for this camera, schedule meshing, swap finished meshes. */
   update(camera: THREE.PerspectiveCamera, state: AppState): void {
     if (this.disposed || !this.tops.length) return;
-    this.frame++;
+    this.tick++;
     if (state.xray !== this.xray) {
       // the thin layers change resolution: their meshes stay until the new ones arrive
       this.xray = state.xray;
       this.skirtsDirty = true;
     }
-    this.processResults();
+    const applied = this.processResults();
 
     camera.updateMatrixWorld();
     this.eye.setFromMatrixPosition(camera.matrixWorld);
@@ -928,7 +1047,17 @@ export class LodManager {
       this.view.eps = Math.max(1e-7, EPS_SCALE * effEye);
     }
 
+    // a still frame (see "Still frames"): the walk would decide exactly as last time
+    const still = this.stillFrame(applied, effEye);
+    if (still) {
+      this.quickFrame(effEye);
+      return;
+    }
+    this.frame++;
+    const theta0 = this.theta, mut0 = this.mutations, sel0 = this.lastSelHash, occ0 = this.occ, cull0 = this.culling;
+
     this.updateOcclusion(state);
+    this.syncUnderSkin(state);
     // (the display of the old view stays as it was while prefetching)
     if (!this.prefetching && this.drawInterior !== !this.occ) {
       this.drawInterior = !this.occ;
@@ -944,7 +1073,7 @@ export class LodManager {
     this.culler.enabled = this.tuning.queries;
     // nearest possible occluder: the visible solids are at least this far (lower bound, see probeCamera)
     const wall = Math.max(this.probeSolid, 0.05 * effEye);
-    this.culler.beginFrame(this.frame, this.eye, effEye, wall);
+    this.culler.beginFrame(this.tick, this.eye, effEye, wall);
     const q = this.quality;
     const hyst = INSIDE_HYST * this.eff() * (this.inside ? 1 : -1);
     this.inside = (this.lead ? this.leadHull : this.probeHull) < hyst;
@@ -980,6 +1109,53 @@ export class LodManager {
     setBackfaceCulling(this.materials.layers, cull);
     this.updateSkirts();
     this.schedule();
+    this.checkReady();
+    // nothing moved in the tree and its display: the next frame with the same inputs may be still
+    this.quiet = !jumped && this.theta === theta0 && this.mutations === mut0 && this.lastSelHash === sel0 &&
+      this.occ === occ0 && this.culling === cull0 && !this.skirtsDirty;
+  }
+
+  /**
+   * Still frames: when the LOD inputs are exactly those of the last full update — the camera (pose,
+   * projection, viewport, observer size), the visible layers, X-ray, quality and tunables, the line-
+   * of-sight panorama and the openings search — no result arrived, nothing is being prefetched, and
+   * that update changed nothing (θ, the tree, the selection, the occlusion set), the walk over the tree
+   * would take every decision as before: the frame only runs the per-frame part of the display (the
+   * hardware occlusion queries of the shown chunks). The LOD frame stamp does not advance, so every
+   * per-frame memo of the last update stays valid. (A camera that stands still at a point of
+   * interest: −60…−80 % of the LOD's main-thread time.)
+   */
+  private stillFrame(applied: number, effEye: number): boolean {
+    const g = this.stillSig, t = this.tuning, e = this.projScreen.elements;
+    // (not while the openings search runs in time slices of the updates: no occlusion worker)
+    let same = this.quiet && applied === 0 && !this.lead && !this.prefetching && !this.skirtsDirty && !(this.cav && !this.cav.ready) &&
+      !(this.unbalanced && !this.arriving());
+    let k = 0;
+    const put = (v: number): void => {
+      if (g[k] !== v) { g[k] = v; same = false; }
+      k++;
+    };
+    for (let i = 0; i < 16; i++) put(e[i]);
+    put(this.eye.x); put(this.eye.y); put(this.eye.z);
+    put(this.view.pxPerRad); put(effEye); put(this.sightVer); put(this.cav?.ready ? 1 : 0); put(this.visibleIdx.length);
+    put(t.outViewErr); put(t.outViewInside); put(t.los ? 1 : 0); put(t.losErr); put(t.hiddenTriW); put(t.hardBudget);
+    put(t.insideRelax); put(t.cullBack ? 1 : 0); put(t.queries ? 1 : 0); put(this.quality.pixelError); put(this.res);
+    return same;
+  }
+
+  /** The per-frame part of the display on a still frame: the occlusion queries of the shown chunks. */
+  private quickFrame(effEye: number): void {
+    this.culler.enabled = this.tuning.queries;
+    this.culler.beginFrame(this.tick, this.eye, effEye, Math.max(this.probeSolid, 0.05 * effEye));
+    for (let i = 0; i < this.shown.length; i++) {
+      const c = this.shown[i], n = this.shownNodes[i];
+      const mat = this.materials.layers[c.layer];
+      if (c.mesh.material !== mat) c.mesh.material = mat;
+      c.mesh.visible = !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res);
+    }
+    this.culler.endFrame();
+    setBackfaceCulling(this.materials.layers, this.culling);
+    this.updateSkirts();
     this.checkReady();
   }
 
@@ -1064,6 +1240,17 @@ export class LodManager {
     };
   }
 
+  /**
+   * Diagnostics: LOD cracks in the current frame (crackProbe.ts), e.g. with MSAA output (the
+   * temporal output would blend the two clear colours):
+   * `app.lod.cracks(app.renderer, app.camera, (x, y, z) => app.runtime.free(x, y, z), { hide: [backdrop] })`.
+   */
+  cracks(
+    renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, free: (x: number, y: number, z: number) => number, opts?: CrackOptions,
+  ): CrackReport {
+    return probeCracks(renderer, this.scene, camera, free, opts);
+  }
+
   /** Diagnostics for A/B measurements in the console (`app.lod.debug()`). */
   debug(): Record<string, number | boolean> {
     return {
@@ -1073,6 +1260,7 @@ export class LodManager {
       qActive: this.culler.active, qCandidates: this.culler.stats.candidates, qCulled: this.culler.stats.culled,
       qCulledTris: this.culler.stats.culledTris, qIssued: this.culler.stats.issued, qPending: this.culler.stats.pending,
       prefetching: this.prefetching, coarse: this.coarse, coarseShare: this.share, probeEvals: this.probeEvals, trimmed: this.trimmed,
+      balanced: this.balanced,
     };
   }
 
@@ -1173,7 +1361,7 @@ export class LodManager {
       // not while prefetching a teleport (the old view stays as it is until the jump). (A node of a
       // speculative split may merge before its own mesh arrived: the nearest ancestor with a mesh
       // shows instead, see covered().)
-      if ((deepEnough || err < this.theta / MERGE_HYST || this.allEmpty(n)) && !this.prefetching) this.collapse(n);
+      if (!this.prefetching && (this.allEmpty(n) || ((deepEnough || err < this.theta / MERGE_HYST) && this.canCollapse(n)))) this.collapse(n);
     } else if (!deepEnough && err > this.theta && (liveSurface || (live && this.speculate(n, err)))) {
       this.candidates.push(n);
     }
@@ -1217,7 +1405,16 @@ export class LodManager {
   private layerHidden(n: LodNode, s: Slot, L: number): boolean {
     const ch = s.chunk;
     if (!ch || !ch.occ) return false;
-    const st = ch.occ, m = OCC_CELLS * (n.size / ch.res), occ = this.occ!;
+    // (memo: the answer depends on the chunk and the occlusion set only — a new set is a new object)
+    const occ = this.occ!;
+    if (s.hidOcc === occ && s.hidChunk === ch) return s.hidVal;
+    s.hidOcc = occ;
+    s.hidChunk = ch;
+    return (s.hidVal = this.layerHiddenNow(n, ch, L, occ));
+  }
+
+  private layerHiddenNow(n: LodNode, ch: ChunkMesh, L: number, occ: OccSet): boolean {
+    const st = ch.occ!, m = OCC_CELLS * (n.size / ch.res);
     if (occ.hull && !(st[0] < -m)) return false;
     for (const i of occ.systems) if (!(st[1 + i] > m)) return false;
     // the vertex distances cannot see a cavity the chunk's cells do not resolve (a narrow lumen deep
@@ -1306,6 +1503,12 @@ export class LodManager {
 
   /** Split candidates by decreasing error while the estimated triangle count stays within budget. */
   private refine(): void {
+    // the balance deferred during a teleport arrival (see balance) catches up once the view is shown
+    const arriving = this.arriving();
+    if (this.unbalanced && !arriving) {
+      this.unbalanced = false;
+      this.rebalance();
+    }
     const cand = this.candidates;
     if (!cand.length) return;
     cand.sort((a, b) => b.err - a.err);
@@ -1316,18 +1519,13 @@ export class LodManager {
       const t = this.tris(n, n.held), w = this.triWeight(n, n.held);
       // children ≈ 4× the parent's triangles; a node with no estimate yet is always allowed
       if ((this.estTris + 3 * t * w > budget || this.estRaw + 3 * t > this.tuning.hardBudget * budget) && t > 0) continue;
+      if (!n.alive || n.children) continue; // (split already by a neighbour's balance)
       this.estTris += 3 * t * w;
       this.estRaw += 3 * t;
-      this.split(n);
-      n.kidErr = 0;
+      if (arriving) this.unbalanced = true;
+      else this.balance(n);
+      this.splitNow(n);
       for (const ch of n.children!) {
-        // provisional error, view and sight until the next visit
-        const e = this.viewError(ch);
-        ch.los = n.los && (!this.sight || !this.occ || !this.tuning.los || e <= this.losMin || this.lineOfSight(ch));
-        ch.err = ch.los ? e : e * this.tuning.losErr;
-        if (ch.err > n.kidErr) n.kidErr = ch.err;
-        ch.held = ch.childHeld = n.childHeld;
-        this.collectNeeds(ch, n.childHeld);
         // still far too coarse: split now as well (speculative, see SPEC_SPLIT); children are never
         // coarser than their parent, so the list stays sorted after i
         if (ch.depth < maxDepth && this.speculate(ch, ch.err) && this.liveLayer(ch, n.childHeld)) {
@@ -1338,6 +1536,155 @@ export class LodManager {
         }
       }
     }
+  }
+
+  /** Split a leaf and give its children their provisional error, view, sight and requests. */
+  private splitNow(n: LodNode): void {
+    this.split(n);
+    n.kidErr = 0;
+    for (const ch of n.children!) {
+      // provisional error, view and sight until the next visit
+      const e = this.viewError(ch);
+      ch.los = n.los && (!this.sight || !this.occ || !this.tuning.los || e <= this.losMin || this.lineOfSight(ch));
+      ch.err = ch.los ? e : e * this.tuning.losErr;
+      if (ch.err > n.kidErr) n.kidErr = ch.err;
+      ch.held = ch.childHeld = n.childHeld;
+      this.collectNeeds(ch, n.childHeld);
+    }
+  }
+
+  // ───────────────────────── 2:1 balance ─────────────────────────
+  //
+  // Neighbouring nodes differ by at most one level, in the octree and in what is shown: a seam between
+  // a chunk and one two or more levels coarser opened into a crack during fast flight (the coarse
+  // chunk's surface — thickened walls, smoothed folds — lies off the fine one by up to two of its
+  // cells, more than the skirts' one-cell overlap covers). The tree is kept balanced (a split first
+  // splits the coarser neighbours, a merge waits while a neighbour has children of its children next
+  // to the node), and the display follows (balancedDown): a node's children replace it only where
+  // every visible neighbour is shown at least at its depth — while a neighbour's meshes are still
+  // missing, the finer side waits one level coarser (no pop: it only delays a refinement; the missing
+  // neighbour families are requested first). Behind the black screen of a teleport arrival neither
+  // waits: the splits of the arrival are balanced once the view is shown (rebalance) and the display
+  // keeps what it shows (the view is complete as soon as without the balance; the neighbours follow
+  // right after).
+
+  /** The node at n's depth across offset (dx, dy, dz), or the deepest existing node containing that
+   *  position; null outside the grid. */
+  private across(n: LodNode, dx: number, dy: number, dz: number): LodNode | null {
+    let d = n.depth, x = n.ix + dx, y = n.iy + dy, z = n.iz + dz;
+    if (x < 0 || y < 0 || z < 0 || x >= this.dims[0] << d || y >= this.dims[1] << d || z >= this.dims[2] << d) return null;
+    for (;;) {
+      const m = this.nodes.get(((d * K + x) * K + y) * K + z);
+      if (m) return m;
+      if (d === 0) return null;
+      d--; x >>= 1; y >>= 1; z >>= 1;
+    }
+  }
+
+  /** Before n splits: every neighbour region exists at n's depth (coarser leaves are split first). */
+  private balance(n: LodNode): void {
+    const maxDepth = this.quality.maxDepth;
+    for (let o = 0; o < 27; o++) {
+      if (o === 13) continue;
+      const dx = (o % 3) - 1, dy = (((o / 3) | 0) % 3) - 1, dz = ((o / 9) | 0) - 1;
+      for (let m = this.across(n, dx, dy, dz); m && m.depth < n.depth && !m.children && m.depth < maxDepth; m = this.across(n, dx, dy, dz)) {
+        this.balance(m);
+        const t = this.tris(m, m.held), w = this.triWeight(m, m.held);
+        this.estTris += 3 * t * w;
+        this.estRaw += 3 * t;
+        this.splitNow(m);
+        this.balanced++;
+      }
+    }
+  }
+
+  /**
+   * After a teleport arrival: every split node gets the neighbours a balanced split gives it (the
+   * arrival refines the target's view only — balancing it on the way meshed the neighbour families
+   * too, heavy coarse chunks in the abdomen, and held the view black up to the 1.5 s cap).
+   */
+  private rebalance(): void {
+    const inner: LodNode[] = [];
+    for (const n of this.nodes.values()) if (n.children && n.alive) inner.push(n);
+    // coarse first: a balance split of a coarse node makes the finer ones' neighbours exist
+    inner.sort((a, b) => a.depth - b.depth);
+    for (const n of inner) if (n.alive && n.children) this.balance(n);
+  }
+
+  /** n may merge: no neighbour has grandchildren next to it (they would sit two levels finer). */
+  private canCollapse(n: LodNode): boolean {
+    const d = n.depth;
+    for (let o = 0; o < 27; o++) {
+      if (o === 13) continue;
+      const dx = (o % 3) - 1, dy = (((o / 3) | 0) % 3) - 1, dz = ((o / 9) | 0) - 1;
+      const x = n.ix + dx, y = n.iy + dy, z = n.iz + dz;
+      if (x < 0 || y < 0 || z < 0) continue;
+      const m = this.nodes.get(((d * K + x) * K + y) * K + z);
+      if (!m?.children) continue;
+      for (let c = 0; c < 8; c++) {
+        // children of m facing n: on the side of n along every axis it is offset on
+        const cx = c & 1, cy = (c >> 1) & 1, cz = (c >> 2) & 1;
+        if ((dx > 0 && cx) || (dx < 0 && !cx) || (dy > 0 && cy) || (dy < 0 && !cy) || (dz > 0 && cz) || (dz < 0 && !cz)) continue;
+        if (m.children[c].children) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Display balance: may n's children show layer L instead of n? Yes unless a neighbour region in
+   * view and in sight that shows L is shown coarser than n (not reached by the display walk this
+   * frame or the last — the walk visits the octree depth-first, so some neighbours are decided
+   * later). Without a result of its own n cannot stay (no holes): its children show.
+   * The node that shows the neighbour's region instead (its nearest ancestor reached by the walk) is
+   * marked: completing its children's cover releases n, so schedule() requests them first — with the
+   * urgency of n's own rays.
+   * Two exceptions keep the children: n showed them last frame already (the balance only holds back
+   * refinements, it never takes one back: no popping; its blockers are marked all the same, so the
+   * neighbours follow first), and a teleport arrival behind the black screen (see arriving(): the
+   * neighbour families of the deep target are heavy coarse chunks — waiting for them held the view
+   * black up to the 1.5 s cap; they come after the view, see rayPass).
+   */
+  private balancedDown(n: LodNode, L: number): boolean {
+    if (!n.inView || !n.los || !hasResult(n.slots[L]) || this.arriving()) return true;
+    const f = this.frame, d = n.depth;
+    const free = n.slots[L].dn >= f - 1;
+    const nb = this.neighbours(n);
+    for (let k = 0; k < 26; k++) {
+      const m = nb[k];
+      if (!m || !m.inView || !m.los) continue;
+      const s = m.slots[L];
+      if (s.empty || s.hid === f || s.held === f) continue;
+      if (m.depth < d) {
+        if (!free) return false;
+        continue;
+      }
+      if (s.rch < f - 1) {
+        let a = m.up;
+        while (a && a.slots[L].rch < f - 1) a = a.up;
+        if (a) {
+          const r = n.rayFrame >= f - 1 ? n.rays : 0;
+          if (a.blkFrame !== f) { a.blkFrame = f; a.blkRays = r; } else if (r > a.blkRays) a.blkRays = r;
+        }
+        if (!free) return false;
+      }
+    }
+    return true;
+  }
+
+  /** The 26 neighbour regions of n (see across), memoised until the octree changes: one lookup per
+   *  node for all layers and frames. */
+  private neighbours(n: LodNode): (LodNode | null)[] {
+    if (n.nbTopo === this.topo && n.nb) return n.nb;
+    const nb = (n.nb ??= new Array<LodNode | null>(26));
+    for (let k = 0; k < 26; k++) nb[k] = this.across(n, DIRS[3 * k], DIRS[3 * k + 1], DIRS[3 * k + 2]);
+    n.nbTopo = this.topo;
+    return nb;
+  }
+
+  /** A teleport arrival is under way: from prefetch() until arrivalProgress() reports 1 (bounded). */
+  private arriving(): boolean {
+    return this.lead !== null || now() < this.arriveUntil;
   }
 
   /**
@@ -1354,7 +1701,7 @@ export class LodManager {
     const cand = this.trimCand.sort((a, b) => a.err - b.err);
     for (const n of cand) {
       if (this.estTris <= q.triBudget && this.estRaw <= this.tuning.hardBudget * q.triBudget) break;
-      if (!n.children || !n.alive) continue;
+      if (!n.children || !n.alive || !this.canCollapse(n)) continue;
       let t = 0, tw = 0;
       for (const ch of n.children) {
         const x = this.tris(ch, n.childHeld);
@@ -1370,16 +1717,41 @@ export class LodManager {
     }
   }
 
-  /** Raise θ when the octree refined to the target error would not fit the triangle budget. */
+  /**
+   * Raise θ when the octree refined to the target error would not fit the triangle budget: the
+   * smallest fitting θ (budgetThreshold's answer, to THETA_TOL octaves), searched from last frame's θ —
+   * it rises at once (respect the budget) and falls gently (≤ 7 % per frame: no oscillation after a
+   * merge wave), so the search only needs the bracket around it (≈ 10 budget passes instead of 18).
+   */
   private updateTheta(): void {
     const q = this.quality;
     const c = this.camArr;
     c[0] = this.cam.x; c[1] = this.cam.y; c[2] = this.cam.z;
-    const want = budgetThreshold(this.leafErr, this.leafTris, this.leafDepth, this.leafN, this.target, q.triBudget, q.maxDepth,
+    const fits = budgetFits(this.leafErr, this.leafTris, this.leafDepth, this.leafN, q.triBudget, q.maxDepth,
       MERGE_HYST, this.leafW, this.tuning.hardBudget * q.triBudget,
       { min: this.leafMin, size: this.leafSize, cam: c, view: this.view, res: this.res });
-    // rise at once (respect the budget), fall gently (no oscillation after a merge wave)
-    this.theta = want >= this.theta ? want : Math.max(want, this.theta * 0.93);
+    const target = this.target, prev = this.theta, max = target * MAX_RELAX, fall = prev * 0.93;
+    let want: number;
+    if (fits(target)) want = target;
+    else if (fall > target && fall < max && fits(fall)) want = fall; // (the answer is ≤ fall: fall gently)
+    else {
+      // bracket [lo, hi] in octaves: lo does not fit, hi fits (or is the cap)
+      let lo = Math.log2(Math.max(target, fall < max ? fall : target)), hi = Math.log2(max);
+      if (prev > 2 ** lo && prev < max) {
+        if (fits(prev)) hi = Math.log2(prev);
+        else lo = Math.log2(prev);
+      }
+      if (hi === Math.log2(max) && !fits(max)) want = max;
+      else {
+        while (hi - lo > THETA_TOL) {
+          const mid = (lo + hi) / 2;
+          if (fits(2 ** mid)) hi = mid;
+          else lo = mid;
+        }
+        want = 2 ** hi;
+      }
+    }
+    this.theta = want >= prev ? want : Math.max(want, fall);
   }
 
   /** Triangles of a node over the visible, not held layers (estimate while results are missing). */
@@ -1402,10 +1774,14 @@ export class LodManager {
 
   /** The node box, grown by half its size, intersects the view frustum. */
   private nearView(n: LodNode): boolean {
-    const b = this.viewBox, s = n.size * 0.5, m = n.min;
-    b.min.set(m[0] - s, m[1] - s, m[2] - s);
-    b.max.set(m[0] + n.size + s, m[1] + n.size + s, m[2] + n.size + s);
-    return this.frustum.intersectsBox(b);
+    // (Frustum.intersectsBox inlined: per plane the box corner farthest along its normal)
+    const g = n.size * 0.5, m = n.min, e = n.size + g, P = this.frustum.planes;
+    const x0 = m[0] - g, y0 = m[1] - g, z0 = m[2] - g, x1 = m[0] + e, y1 = m[1] + e, z1 = m[2] + e;
+    for (let i = 0; i < 6; i++) {
+      const p = P[i], q = p.normal;
+      if (q.x * (q.x > 0 ? x1 : x0) + q.y * (q.y > 0 ? y1 : y0) + q.z * (q.z > 0 ? z1 : z0) + p.constant < 0) return false;
+    }
+    return true;
   }
 
   /** Every visible layer is known to be empty here (unknown counts as non-empty). */
@@ -1415,6 +1791,8 @@ export class LodManager {
   }
 
   private split(n: LodNode): void {
+    this.mutations++;
+    this.topo++;
     const kids: LodNode[] = [];
     for (let oz = 0; oz < 2; oz++)
       for (let oy = 0; oy < 2; oy++)
@@ -1439,6 +1817,8 @@ export class LodManager {
 
   private collapse(n: LodNode): void {
     if (!n.children) return;
+    this.mutations++;
+    this.topo++;
     const cancel: number[] = [];
     for (const c of n.children) this.release(c, cancel);
     n.children = null;
@@ -1450,6 +1830,7 @@ export class LodManager {
     if (n.children) for (const c of n.children) this.release(c, cancel);
     n.children = null;
     n.alive = false;
+    n.nb = null; // (no chains of dead nodes through the neighbour memos)
     this.nodes.delete(n.key);
     for (let L = 0; L < NL; L++) {
       const s = n.slots[L];
@@ -1478,6 +1859,7 @@ export class LodManager {
   }
 
   private assign(n: LodNode, L: number, res: number, empty: boolean, chunk: ChunkMesh | null): void {
+    this.mutations++;
     const s = n.slots[L];
     if (empty) {
       chunk?.dispose();
@@ -1502,6 +1884,7 @@ export class LodManager {
 
   /** Mark (node, layer) and its whole subtree empty. */
   private setEmpty(n: LodNode, L: number, res: number): void {
+    this.mutations++;
     const s = n.slots[L];
     if (s.chunk) {
       s.chunk.dispose();
@@ -1625,30 +2008,43 @@ export class LodManager {
     return ok;
   }
 
-  private selectRec(n: LodNode, L: number, out: ChunkMesh[]): void {
-    if (n.children && this.covered(n, L)) {
-      for (const c of n.children) this.selectRec(c, L, out);
-      return;
+  /**
+   * Choose what shows each layer in `mask` (bit L = layer L) in the subtree of n: the layers whose
+   * children cover n go down, the others are shown here. One walk for all layers.
+   */
+  private selectRec(n: LodNode, mask: number, out: ChunkMesh[]): void {
+    let down = 0;
+    const f = this.frame, ch = n.children;
+    for (let L = 0; L < NL; L++) {
+      const b = 1 << L;
+      if (!(mask & b)) continue;
+      const s = n.slots[L];
+      s.rch = f;
+      if (ch && this.covered(n, L) && this.balancedDown(n, L)) { down |= b; s.dn = f; continue; }
+      // a hidden surface is not drawn at all (it is behind the skin / the walls of the camera's cavity;
+      // while prefetching, hidden from the lead pose, not from the camera: drawn)
+      if (!hasResult(s) || (s.hid === f && !this.prefetching)) continue;
+      s.sel = f;
+      this.selHash = (Math.imul(this.selHash, 31) + ((n.key % 1000000007) | 0) + L * 7 + s.res) | 0;
+      if (s.chunk) {
+        out.push(s.chunk);
+        this.shownNodes.push(n);
+        this.shownLayers.push(L);
+      }
     }
-    const s = n.slots[L];
-    // a hidden surface is not drawn at all (it is behind the skin / the walls of the camera's cavity;
-    // while prefetching, hidden from the lead pose, not from the camera: drawn)
-    if (!hasResult(s) || (s.hid === this.frame && !this.prefetching)) return;
-    s.sel = this.frame;
-    this.selHash = (Math.imul(this.selHash, 31) + ((n.key % 1000000007) | 0) + L * 7 + s.res) | 0;
-    if (s.chunk) {
-      out.push(s.chunk);
-      this.shownNodes.push(n);
-      this.shownLayers.push(L);
-    }
+    if (down) for (const c of ch!) this.selectRec(c, down, out);
   }
 
   private select(): void {
-    const out: ChunkMesh[] = [];
-    this.shownNodes = [];
-    this.shownLayers = [];
+    // (two lists alternate: the previous frame's is needed below to take what left the scene out)
+    const out = this.shownSpare;
+    out.length = 0;
+    this.shownNodes.length = 0;
+    this.shownLayers.length = 0;
     this.selHash = 17;
-    for (const L of this.visibleIdx) for (const t of this.tops) this.selectRec(t, L, out);
+    let mask = 0;
+    for (const L of this.visibleIdx) mask |= 1 << L;
+    for (const t of this.tops) this.selectRec(t, mask, out);
     const f = this.frame;
     // arrival: shown chunks in view and in sight that are much coarser than wanted
     const lim = READY_ERR * this.theta, maxDepth = this.quality.maxDepth;
@@ -1667,17 +2063,41 @@ export class LodManager {
         this.group.add(c.mesh);
         c.inScene = true;
       }
-      // hidden behind the depth drawn last frames (hardware occlusion queries): kept, not drawn
-      c.mesh.visible = this.culler.test(c, this.eyeFrustum, n.size / c.res);
+      // hidden behind the depth drawn last frames (hardware occlusion queries): kept, not drawn.
+      // A node well outside the view (its box grown by half its size misses the frustum) holds no
+      // chunk in it: frustum-culled by three.js, no query (the LOD frustum is the camera's unless
+      // prefetching)
+      c.mesh.visible = !this.prefetching && !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res);
     }
     this.coarse = coarse;
     this.coarsePeak = Math.max(this.coarsePeak, coarse);
     this.culler.endFrame();
-    for (const c of this.shown)
-      if (c.shownFrame !== f && c.inScene) {
-        this.group.remove(c.mesh);
-        c.inScene = false;
+    // chunks no longer shown leave the scene (many at once: one pass over the group's children)
+    let gone = 0;
+    for (const c of this.shown) if (c.shownFrame !== f && c.inScene) gone++;
+    if (gone > 8) {
+      const rm = new Set<THREE.Object3D>();
+      for (const c of this.shown)
+        if (c.shownFrame !== f && c.inScene) {
+          rm.add(c.mesh);
+          c.inScene = false;
+        }
+      const kids = this.group.children;
+      let w = 0;
+      for (let i = 0; i < kids.length; i++) {
+        const o = kids[i];
+        if (rm.has(o)) { o.parent = null; continue; }
+        kids[w++] = o;
       }
+      kids.length = w;
+    } else if (gone) {
+      for (const c of this.shown)
+        if (c.shownFrame !== f && c.inScene) {
+          this.group.remove(c.mesh);
+          c.inScene = false;
+        }
+    }
+    this.shownSpare = this.shown;
     this.shown = out;
     if (this.selHash !== this.lastSelHash) {
       this.lastSelHash = this.selHash;
@@ -1769,14 +2189,17 @@ export class LodManager {
   private schedule(): void {
     const needs = this.needs;
     // the walls in view: the missing children of a node that shows them coarse while split come
-    // first, by the rays they cover (the family replaces its parent on screen as soon as it is done)
-    if (this.shareFrame !== this.frame) this.rayPass(READY_ERR, true);
+    // first, by the rays they cover (the family replaces its parent on screen as soon as it is done;
+    // nothing to order without needs — arrivalProgress runs the pass itself when asked)
+    if (needs.length && this.shareFrame !== this.frame) this.rayPass(READY_ERR, true);
     const f = this.frame;
     for (const nd of needs) {
       const up = nd.node.up;
-      if (up && up.rayFrame === f && nd.node.slots.some((s, L) => this.visible[L] && s.res === 0 && !s.empty)) {
-        nd.score = Math.min(nd.score, RAY_SCORE - Math.min(up.rays, RAY_SCORE - 1));
-      }
+      if (!up || (up.rayFrame !== f && up.blkFrame !== f)) continue;
+      if (!nd.node.slots.some((s, L) => this.visible[L] && s.res === 0 && !s.empty)) continue;
+      // (a family the display balance waits for: as urgent as the rays it holds back)
+      const rays = Math.max(up.rayFrame === f ? up.rays : 0, up.blkFrame === f ? up.blkRays : 0);
+      nd.score = Math.min(nd.score, RAY_SCORE - Math.min(rays, RAY_SCORE - 1));
     }
     needs.sort((a, b) => a.score - b.score);
     this.backlog = needs.slice();
@@ -1840,9 +2263,10 @@ export class LodManager {
     }
   }
 
-  private processResults(): void {
+  /** Turn worker results into meshes (per-frame budget); returns how many requests were answered. */
+  private processResults(): number {
     const t0 = performance.now();
-    let bytes = 0, i = 0;
+    let bytes = 0, i = 0, answered = 0;
     const q = this.results;
     for (; i < q.length; i++) {
       if (bytes > UPLOAD_BYTES || performance.now() - t0 > UPLOAD_MS) break;
@@ -1850,6 +2274,7 @@ export class LodManager {
       const req = this.requests.get(r.id);
       if (!req) continue;
       this.requests.delete(r.id);
+      answered++;
       const n = req.node;
       for (const L of req.layers) {
         const s = n.slots[L];
@@ -1877,6 +2302,7 @@ export class LodManager {
       }
     }
     if (i) q.splice(0, i);
+    return answered + (q.length ? 1 : 0);
   }
 
   private checkReady(): void {

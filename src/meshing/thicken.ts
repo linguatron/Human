@@ -16,10 +16,19 @@
  *    stays open and nothing sticks out of the skin;
  *  - carvings (b mostly outside a: eyelid slits, foramina, notches) stay exact — thickening would
  *    fill or rim them; so do the lumen trees themselves (subtractions inside a cavity);
+ *  - thin carvings whose surface lies almost entirely inside a (the brain's sulci, the chiasmatic
+ *    cistern, the median groove of the tongue, the axilla) are carvings too: the solid around them is
+ *    bulk, not a wall. What tells them from a hollowing is the shape of b's buried surface: a
+ *    hollowing's cavity is concentric with a (moving out of b through the wall leads out of a, so
+ *    ∇a·∇b ≈ +1 on b's surface inside a), while a groove's walls stand across a's surface and its
+ *    floor faces into a (∇a·∇b ≤ 0). The 'open' rule would grow the base outwards by T around every
+ *    mouth (raised rims, +30 % vertices along the sulci at 1.3 mm cells), the 'closed' one would
+ *    make the carving shallower by T and leave a buried void;
  *  - shells are widened to T.
  *
  * Classification samples a coarse grid over a's and b's common bounding box once per subtraction
- * node (cached), so it runs once per worker per layer.
+ * node (cached), so it runs once per worker per layer; hollowing verdicts are then checked on b's
+ * surface (grid samples projected onto it by Newton steps, see concentric()).
  */
 import type { Box, CNode, COp } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
@@ -40,6 +49,23 @@ const CLOSED_FRAC = 0.005;
 const OPEN_FRAC = 0.25;
 /** Classification grid (samples per axis). */
 const GRID = 10;
+/**
+ * Concentricity test of hollowing verdicts (see concentric()): a hollowing needs at least
+ * ALIGN_MIN_PTS projected points of b's surface inside a and within ALIGN_NEAR grid steps of a's
+ * surface, and ∇a·∇b > ALIGN_COS at a fraction ALIGN_FRAC of them.
+ */
+const ALIGN_COS = 0.5;
+const ALIGN_FRAC = 0.5;
+const ALIGN_MIN_PTS = 8;
+/** Grid samples within this many steps of b's surface are projected onto it (≥ √3/2: every surface
+ *  point of b has one within reach). */
+const ALIGN_BAND = 0.9;
+/** Newton steps of the projection; tap distance (grid steps); on-surface tolerance (grid steps). */
+const ALIGN_STEPS = 3;
+const ALIGN_EPS = 0.05;
+const ALIGN_TOL = 0.02;
+/** Only points of b's surface within this many grid steps below a's surface count. */
+const ALIGN_NEAR = 1.5;
 
 const KIND = new WeakMap<object, SubKind>();
 /** The same subtraction compiled into several layers: share the verdict by structure. */
@@ -102,11 +128,84 @@ export function classifySub(o: Extract<COp, { op: 'sub' }>): SubKind {
         const f = out / near;
         kind = f < CLOSED_FRAC ? 'closed' : f < OPEN_FRAC ? 'open' : 'carve';
       }
+      // a hollowing must be concentric with a (thin carvings buried in bulk are carvings)
+      // (no say without enough of b's surface near a's: a void buried deep in a keeps its verdict)
+      if (kind !== 'carve' && ta !== FULL && concentric(ta, tb, X, Y, Z, DB, cnt, h) === false) kind = 'carve';
     }
   }
   KIND.set(o, kind);
   KIND_BY_SHAPE.set(shape, kind);
   return kind;
+}
+
+// tetrahedral tap directions (plane fit: value and gradient from 4 taps)
+const TX = [1, -1, -1, 1], TY = [-1, -1, 1, 1], TZ = [-1, 1, -1, 1];
+
+/**
+ * Value and gradient of `t` at m points (4 tetrahedral taps at ±e): v[i], g[3i..3i+2].
+ * Exact for linear fields; t is a culled tree, exact within its margin (2 grid steps) of the surface.
+ */
+function fit4(t: CNode, PX: Float64Array, PY: Float64Array, PZ: Float64Array, m: number, e: number, v: Float64Array, g: Float64Array): void {
+  const n = 4 * m;
+  const X = new Float32Array(n), Y = new Float32Array(n), Z = new Float32Array(n), D = new Float32Array(n);
+  for (let i = 0; i < m; i++)
+    for (let k = 0; k < 4; k++) {
+      X[4 * i + k] = PX[i] + TX[k] * e; Y[4 * i + k] = PY[i] + TY[k] * e; Z[4 * i + k] = PZ[i] + TZ[k] * e;
+    }
+  de.dist(t, X, Y, Z, n, D);
+  const s = 1 / (4 * e);
+  for (let i = 0; i < m; i++) {
+    const a = D[4 * i], b = D[4 * i + 1], c = D[4 * i + 2], d = D[4 * i + 3];
+    v[i] = (a + b + c + d) / 4;
+    g[3 * i] = (a - b - c + d) * s;
+    g[3 * i + 1] = (-a - b + c + d) * s;
+    g[3 * i + 2] = (-a + b - c + d) * s;
+  }
+}
+
+/**
+ * Is the carved surface concentric with a, as in a hollowing? Grid samples near b's surface are
+ * projected onto it (Newton steps); at the projected points inside a and within ALIGN_NEAR grid
+ * steps of a's surface (where a thin wall can stand), the unit gradients of a and b point the same
+ * way (∇a·∇b > ALIGN_COS) at ≥ ALIGN_FRAC of them. A groove's walls stand across a's surface (≈ 0)
+ * and its floor faces into a (≈ −1); a cavity's wall faces out of a (≈ +1). Null (no verdict) with
+ * fewer than ALIGN_MIN_PTS such points — a void buried deep in a, b's surface outside a.
+ */
+function concentric(
+  ta: CNode, tb: CNode, X: Float32Array, Y: Float32Array, Z: Float32Array, DB: Float32Array, cnt: number, h: number,
+): boolean | null {
+  let m = 0;
+  for (let q = 0; q < cnt; q++) if (Math.abs(DB[q]) < ALIGN_BAND * h) m++;
+  if (m < ALIGN_MIN_PTS) return null;
+  const PX = new Float64Array(m), PY = new Float64Array(m), PZ = new Float64Array(m);
+  for (let q = 0, j = 0; q < cnt; q++) if (Math.abs(DB[q]) < ALIGN_BAND * h) { PX[j] = X[q]; PY[j] = Y[q]; PZ[j] = Z[q]; j++; }
+  const e = ALIGN_EPS * h;
+  const vb = new Float64Array(m), gb = new Float64Array(3 * m), va = new Float64Array(m), ga = new Float64Array(3 * m);
+  for (let it = 0; it < ALIGN_STEPS; it++) {
+    fit4(tb, PX, PY, PZ, m, e, vb, gb);
+    for (let j = 0; j < m; j++) {
+      const gx = gb[3 * j], gy = gb[3 * j + 1], gz = gb[3 * j + 2], l2 = gx * gx + gy * gy + gz * gz;
+      if (!(l2 > 1e-6)) continue;
+      const s = vb[j] / l2;
+      PX[j] -= s * gx; PY[j] -= s * gy; PZ[j] -= s * gz;
+    }
+  }
+  fit4(tb, PX, PY, PZ, m, e, vb, gb);
+  fit4(ta, PX, PY, PZ, m, e, va, ga);
+  let inside = 0, aligned = 0;
+  for (let j = 0; j < m; j++) {
+    // on b's surface, inside (or on) a
+    // (only where a thin wall can stand between b and a's surface: within ALIGN_NEAR steps of it —
+    // the deep floor of a cavity open at one side faces anywhere, its rim decides)
+    if (!(Math.abs(vb[j]) <= ALIGN_TOL * h) || va[j] > ALIGN_TOL * h || va[j] < -ALIGN_NEAR * h) continue;
+    const bx = gb[3 * j], by = gb[3 * j + 1], bz = gb[3 * j + 2];
+    const ax = ga[3 * j], ay = ga[3 * j + 1], az = ga[3 * j + 2];
+    const lb = Math.hypot(bx, by, bz), la = Math.hypot(ax, ay, az);
+    if (!(lb > 1e-3 && la > 1e-3)) continue;
+    inside++;
+    if (bx * ax + by * ay + bz * az > ALIGN_COS * lb * la) aligned++;
+  }
+  return inside < ALIGN_MIN_PTS ? null : aligned >= ALIGN_FRAC * inside;
 }
 
 const grow = (b: Box, e: number): Box => [b[0] - e, b[1] - e, b[2] - e, b[3] + e, b[4] + e, b[5] + e];

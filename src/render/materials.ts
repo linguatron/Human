@@ -29,7 +29,7 @@ import type { LayerId } from '../anatomy/types';
 import { LAYERS } from '../anatomy/types';
 import { hexToLinear } from '../anatomy/tissues';
 import type { AppState } from '../app/state';
-import { GRAD_N, gradientTable, splitCoord } from './precision';
+import { bakeNoiseSlice, NOISE_SIZE, splitCoord } from './precision';
 import { patchTissueShader } from './tissueShader';
 import { LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
 import { CAVITY, updateCavity } from './cavity';
@@ -47,22 +47,24 @@ interface SharedUniforms {
   uTsTime: U<number>;
   uTsScale: U<number>;
   uTsBackTint: U<THREE.Color>;
-  /** Lattice gradients of the relief noise (precision.ts gradientTable). */
-  uTsGrad: U<THREE.Data3DTexture>;
+  /** Baked relief noise (precision.ts bakeNoiseSlice). */
+  uTsNoise: U<THREE.DataTexture>;
 }
 
-/** The relief noise's gradient table as a 3D texture (texelFetch only: no filtering, no mipmaps). */
-export function createGradientTexture(): THREE.Data3DTexture {
-  const t = new THREE.Data3DTexture(gradientTable(), GRAD_N, GRAD_N, GRAD_N);
-  t.format = THREE.RGBAFormat;
-  t.type = THREE.UnsignedByteType;
+/**
+ * The baked relief noise (precision.ts bakeNoiseSlice) as a 2D texture: REPEAT (tileable), bilinear,
+ * mipmapped (the shader picks the level from the band's texels per pixel).
+ */
+export function createNoiseTexture(): THREE.DataTexture {
+  const t = new THREE.DataTexture(bakeNoiseSlice(), NOISE_SIZE, NOISE_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.colorSpace = THREE.NoColorSpace;
-  t.minFilter = THREE.NearestFilter;
-  t.magFilter = THREE.NearestFilter;
-  t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
-  t.generateMipmaps = false;
-  t.unpackAlignment = 1;
-  t.name = 'tissue:gradients';
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.generateMipmaps = true;
+  t.flipY = false;
+  t.unpackAlignment = 4;
+  t.name = 'tissue:noise';
   t.needsUpdate = true;
   return t;
 }
@@ -115,7 +117,7 @@ export class TissueMaterials {
       uTsScale: { value: 0.25 },
       // a darker, redder variant of the subcutis colour for the inside of cut tissue
       uTsBackTint: { value: new THREE.Color(bc[0] * 0.55, bc[1] * 0.22, bc[2] * 0.18) },
-      uTsGrad: { value: createGradientTexture() },
+      uTsNoise: { value: createNoiseTexture() },
     };
 
     const layers = {} as Record<LayerId, THREE.Material>;
@@ -205,7 +207,7 @@ export class TissueMaterials {
       }
     };
     const variant = glass ? 'glass' : xray ? 'body' : 'solid';
-    m.customProgramCacheKey = () => `tissue-v4|${variant}|${m.defines?.TS_BANDS}|${m.defines?.TS_LIGHTS}`;
+    m.customProgramCacheKey = () => `tissue-v5|${variant}|${m.defines?.TS_BANDS}|${m.defines?.TS_LIGHTS}`;
     return m;
   }
 
@@ -329,7 +331,7 @@ export class TissueMaterials {
     LIGHT_SET.listeners.delete(this.onLightSet);
     for (const m of Object.values(this.layers)) m.dispose();
     this.glassDepth.dispose();
-    this.shared.uTsGrad.value.dispose();
+    this.shared.uTsNoise.value.dispose();
     const d = this.dummy?.children[0] as THREE.Mesh | undefined;
     d?.geometry.dispose();
     this.dummy = null;

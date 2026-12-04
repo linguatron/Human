@@ -1,6 +1,8 @@
 /**
  * Thoracic organs of the respiratory module: lungs (right: 3 lobes, left: 2 lobes with the cardiac
- * notch), the diaphragm (two domes + central tendon with the caval, oesophageal and aortic openings).
+ * notch), the diaphragm (two domes + central tendon with the caval, oesophageal and aortic openings;
+ * at the periphery it lies against the chest wall down to its costal origin, a rounded rim with slips
+ * along the costal arch — see diaphragmRim()).
  *
  * Each lung is the pleural cavity of the chest (one ellipsoid ≥ 15 mm inside the skin: ribs,
  * intercostal muscles, fat) on its side of the midline, minus
@@ -12,10 +14,10 @@
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { norm, catmullRom } from '../../../sdf/math';
+import { norm, catmullRom, len } from '../../../sdf/math';
 import { AIRWAY, CLEARANCE, LUNGS, TORSO, VERTEBRAE, VESSELS, mx } from '../../landmarks';
 import { ESOPHAGUS } from '../digestive/layout';
-import { dot, probe, add, sub, mul } from './util';
+import { dot, probe, add, sub, mul, cross } from './util';
 import { ribPath, cartilagePath } from '../skeleton/thorax';
 import { PULM_MEDIASTINAL, NECK_BASE, AURICLES, MEDIASTINAL_THIN, vesselCaps, heartReplica } from './neighbors';
 import { IVC_IN, SVC_IN } from '../cardio/heart';
@@ -34,16 +36,6 @@ export function torsoSection(y: number): { hw: number; front: number; back: numb
     }
   }
   return s[s.length - 1];
-}
-
-/**
- * Inside of the lower rib cage / costal margin (bounds the diaphragm sheet): one tall ellipsoid
- * fitted to the TORSO sections at y ≈ 1.06…1.20, inset by `inset`.
- */
-function lowerChest(inset: number): SdfNode {
-  const s = torsoSection(1.13);
-  const zc = (s.front + s.back) / 2, hd = (s.front - s.back) / 2;
-  return S.ellipsoid([0, 1.13, zc], [s.hw - inset, 0.20, hd - inset]);
 }
 
 // ───────────────────────── diaphragm ─────────────────────────
@@ -80,7 +72,9 @@ const DOMES = {
  * cardio module's heart (cradle: epicardial fat and vessels, pericardium between them). The IVC
  * pierces the tendon at ≈ 1.20 (right of the midline, ≈ 1–2 cm below its entry into the right atrium), the oesophagus
  * passes the muscular hiatus at ≈ 1.185 and the aorta goes behind the median arcuate ligament at
- * ≈ 1.155 (see crura()).
+ * ≈ 1.155 (see crura()). At the periphery it is clipped by the chest wall (chestWall()): where the
+ * domes reach out beyond it the sheet lies against the wall (zone of apposition) down to its costal
+ * origin, so the abdominal organs trimmed to it hug the wall there too.
  * Also used by the digestive module to trim the liver, stomach neighbours and spleen.
  */
 export function domeBody(): SdfNode {
@@ -98,7 +92,7 @@ export function domeBodyNoCradle(): SdfNode {
   const top = (d: { x: number; z: number; r: V3 }, y: number) => S.ellipsoid([d.x, y - d.r[1], d.z], d.r);
   const domes = S.smooth(0.020, top(D.right, yR), top(D.left, yL), top(D.tendon, yC));
   const base = S.smooth(0.022, ...D.base.map((b) => S.ellipsoid(b.c, b.r)));
-  return S.smooth(0.015, domes, base);
+  return S.smoothInter(0.008, S.smooth(0.015, domes, base), chestWall());
 }
 
 /**
@@ -170,16 +164,255 @@ function posteriorKeepOut(): SdfNode {
   return S.union(...parts);
 }
 
+// ───────────────────────── costal origin ─────────────────────────
+
+/**
+ * Inner surface of the lower thoracic wall = mid-surface of the diaphragm where it lies against the
+ * wall (the zone of apposition) down to its costal origin: a rounded box (the costal arch is flat
+ * in front and square at the corners, the back rounded like the old sheet); the sheet stays ≥ 5 mm
+ * inside the costal cartilages 7–10 and the 10th rib, ≈ 7 mm behind the xiphoid process and ≈ 1 mm
+ * inside the 11th rib at the sides, its back at the posterior wall of the old sheet (the 12th rib is
+ * carved out of the sheet, posteriorKeepOut()).
+ * It clips domeBody(), so the liver and the spleen, which reached out to the ribs, are trimmed
+ * DIAPHRAGM_GAP inside the sheet there too.
+ */
+const WALL = {
+  // front face z = 0.0865, back z = −0.110 (the back of the old sheet), sides x = ±0.122
+  box: { c: [0, 1.15, -0.01175] as V3, h: [0.122, 0.25, 0.09825] as V3, round: 0.085 },
+};
+function chestWallRaw(): SdfNode {
+  return S.box(WALL.box.c, WALL.box.h, { round: WALL.box.round });
+}
+/**
+ * The same wall grown by `grow` (exact: a rounded box): the diaphragm stays ≤ 1 mm outside it (its
+ * rim and its zone of apposition), so other modules keep clear of the sheet with
+ * diaphragmWall(1 mm + their clearance).
+ */
+export function diaphragmWall(grow = 0): SdfNode {
+  return S.offset(chestWallRaw(), grow);
+}
+function chestWall(): SdfNode {
+  // below the costal origin (≥ 1.108 everywhere) the abdominal wall bounds the organs, not this one
+  return S.smooth(0.010, chestWallRaw(), S.plane([0, 1, 0], 1.075));
+}
+
+/** Axis of the azimuth φ used for the costal origin (φ = 0 in front, +90° = left mid-axillary line). */
+const AXIS_Z = -0.010;
+const dirAt = (phi: number): V3 => [Math.sin((phi * Math.PI) / 180), 0, Math.cos((phi * Math.PI) / 180)];
+
+/**
+ * Costal origin. The muscular slips arise from the inner surfaces of the xiphoid process (pars
+ * sternalis), the costal cartilages 7–10 and the ribs 11–12 (pars costalis), interdigitating with the
+ * slips of the transversus abdominis below them. Along the costal arch the edge of the sheet is a
+ * rounded rim (≈ 3.6–4.6 mm thick, the sheet thickening towards it over ≈ 1 cm) whose lowest point
+ * stays `clear` above the lower border of the arch: the abdominal wall begins there (the muscles
+ * module keeps its muscles clear of diaphragmWall()). In front, where the arch rises to the
+ * sternum and the heart lies right behind the cartilages, the sheet ends where its anterior part
+ * meets the wall, just below and behind the tip of the xiphoid process. Slips: between the slips the
+ * rim rises by `drop` (the transversus slips interdigitate there), at each slip it is a little thicker.
+ * Coarse meshing: the edge is a cut ACROSS the sheet (horizontal where the sheet lies against the
+ * wall, underRim()) under the rounded rim, so 5–10 mm cells resolve it cleanly (the old sheet ended
+ * where the domes grazed the chest-wall ellipsoid: a long thin wedge that broke into a fringe at
+ * coarse cells).
+ */
+const COSTAL = {
+  /** the costal rim ends at the 12th rib (costalMax, degrees); the lumbocostal part continues it below
+   * the 12th rib (lateral and medial arcuate ligaments over the quadratus lumborum and the psoas, ≈ L1)
+   * to phiMax beside the spine, where the crura take over */
+  costalMax: 126, phiMax: 178, lumbarY: 1.110,
+  step: 4, clear: 0.0015, rr: 0.0018, rrSlip: 0.0005, drop: 0.0030,
+  /** slips: centres (degrees) on the cartilages 8, 9, 10, the 11th rib (two) and the 12th rib */
+  slips: [37, 47, 59, 77, 99, 122], slipHalf: [4.5, 5, 7, 9, 10, 6],
+  /** in front the sheet ends this far below the junction of the anterior part with the wall */
+  frontDrop: 0.0010, rimIn: 0.0010,
+  /**
+   * Cut-away region under the rim (the sheet lying against the wall below it, see underRim()): a
+   * tube of radius cutR1 touching the rim from below and one of radius cutR2 from cutTop2 below it
+   * down to the bottom planes.
+   */
+  cutR1: 0.008, cutR2: 0.025, cutTop2: 0.010,
+};
+
+/**
+ * Lower border of the costal arch above azimuth φ (left side φ > 0): lowest point of the ribs /
+ * cartilages 7–12 crossing that azimuth (centreline − radius), Infinity where none does (in front).
+ */
+let ARCH: { pts: V3[]; r: number }[] | null = null;
+function archLow(phi: number): number {
+  if (!ARCH) {
+    ARCH = [];
+    for (let n = 7; n <= 12; n++) for (const sd of [1, -1] as const) {
+      ARCH.push({ pts: catmullRom([...ribPath(n, sd), ...cartilagePath(n, sd).slice(1)], 10), r: n <= 10 ? 0.0042 : 0.0039 });
+    }
+  }
+  const a = (phi * Math.PI) / 180;
+  let low = Infinity;
+  for (const c of ARCH) {
+    for (let i = 1; i < c.pts.length; i++) {
+      const p = c.pts[i - 1], q = c.pts[i];
+      if (Math.hypot(p[0], p[2] - AXIS_Z) < 0.06) continue;
+      const ap = Math.atan2(p[0], p[2] - AXIS_Z), aq = Math.atan2(q[0], q[2] - AXIS_Z);
+      if ((ap - a) * (aq - a) > 0 || Math.abs(ap - aq) > 1) continue;
+      const t = Math.abs(aq - ap) < 1e-12 ? 0 : (a - ap) / (aq - ap);
+      low = Math.min(low, p[1] + (q[1] - p[1]) * t - c.r);
+    }
+  }
+  return low;
+}
+
+/** Slip weight (0…1) at azimuth |φ|: cos² bumps around the slip centres. */
+function slipW(phi: number): number {
+  let w = 0;
+  COSTAL.slips.forEach((c, i) => {
+    const u = Math.abs(phi - c) / COSTAL.slipHalf[i];
+    if (u < 1) w = Math.max(w, Math.cos((u * Math.PI) / 2) ** 2);
+  });
+  return w;
+}
+
+/**
+ * Rim of the costal origin, from the right 12th rib round the front to the left one: points on the
+ * mid-surface of the sheet (domeBody) every COSTAL.step degrees and the rim radius at each. Along
+ * the arch the rim centre keeps clear + its radius above the lower border of the arch (a smooth
+ * curve over a ±6° running maximum of that bound, so the free ends of the 11th and 12th ribs, which
+ * hang lower than the rib above, are bridged by a gentle slope), and rises by DROP between the slips;
+ * in front it follows the junction of the anterior part with the wall. Memoised (pure geometry).
+ */
+let RIM: { pts: V3[]; r: number[] } | null = null;
+export function diaphragmRim(): { pts: V3[]; r: number[] } {
+  if (RIM) return RIM;
+  const C = COSTAL;
+  const body = probe(domeBody());
+  const wall = probe(chestWall());
+  const at = (phi: number, y: number, r: number): V3 => { const d = dirAt(phi); return [d[0] * r, y, AXIS_Z + d[2] * r]; };
+  /** The wall (convex) along the horizontal ray at height y and azimuth φ: radius of the crossing. */
+  const wallR = (phi: number, y: number): number => {
+    let lo = 0, hi = 0.25;
+    for (let k = 0; k < 24; k++) { const m = (lo + hi) / 2; if (wall(at(phi, y, m)) < 0) lo = m; else hi = m; }
+    return (lo + hi) / 2;
+  };
+  /** Outermost crossing of the sheet body (inside the wall) along that ray, or −1. */
+  const bodyR = (phi: number, y: number): number => {
+    let r = wallR(phi, y) + 0.001;
+    while (r > 0.03 && body(at(phi, y, r)) > 0) r -= 0.001;
+    if (r <= 0.03) return -1;
+    let lo = r, hi = r + 0.001;
+    for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2; if (body(at(phi, y, m)) < 0) lo = m; else hi = m; }
+    return (lo + hi) / 2;
+  };
+  // lower bound of the rim centre along the arch (1° grid, mirror-symmetric skeleton), running max, mean
+  const lb: number[] = [];
+  for (let k = 0; k <= C.costalMax + 12; k++) lb.push(archLow(k) + C.clear + C.rr + C.rrSlip);
+  const mx = lb.map((_, k) => Math.max(...lb.slice(Math.max(0, k - 6), k + 7)));
+  const costal = (ap: number) => {
+    const k = Math.round(Math.min(ap, C.costalMax)), w = mx.slice(Math.max(0, k - 6), k + 7);
+    return w.reduce((a, b) => a + b, 0) / w.length;
+  };
+  // behind the 12th rib: a smooth descent to the lateral arcuate ligament
+  const base = (ap: number) => {
+    if (ap <= C.costalMax) return costal(ap);
+    const u = Math.min(1, (ap - C.costalMax) / (C.phiMax - C.costalMax)), e = u * u * (3 - 2 * u);
+    return costal(C.costalMax) + (C.lumbarY - costal(C.costalMax)) * e;
+  };
+  const pts: V3[] = [], r: number[] = [];
+  for (let phi = -C.phiMax; phi <= C.phiMax + 1e-9; phi += C.step) {
+    const ap = Math.abs(phi), w = slipW(ap), d = dirAt(phi);
+    // the slips (and the dips between them) fade out behind the costal part
+    const dipW = Math.max(0, Math.min(1, (C.costalMax + 8 - ap) / 8));
+    // front: the anterior part meets the wall (the sheet body reaches the wall at this height: a
+    // point 3 mm inside the wall is inside it — not a sliver left by the cradle of the heart)
+    // (searched down from the costal height: where the body already reaches the wall there, the
+    // costal height holds). Only in front: behind the mid-axillary line the sheet may stay a few mm
+    // inside the rounded wall, and the rim keeps the costal height (above the 11th and 12th ribs).
+    const yc = Math.min(base(ap), 1.26);
+    const reaches = (y: number) => body(at(phi, y, wallR(phi, y) - 0.003)) < 0;
+    let yj = yc;
+    if (ap < 60 && !reaches(yc)) {
+      while (yj > 1.10 && !reaches(yj)) yj -= 0.002;
+      let lo = yj, hi = Math.min(yc, yj + 0.002);
+      for (let k = 0; k < 4; k++) { const m = (lo + hi) / 2; if (reaches(m)) lo = m; else hi = m; }
+      yj = Math.min(lo, yc - 1e-6);
+    }
+    const y = (yj < yc ? yj - C.frontDrop : yc) + (C.drop * (1 - w) - (ap < 36 ? C.drop : 0)) * dipW;
+    // (rimIn inside the mid-surface of the sheet: the rim bulges inwards, its outer side stays
+    // within the sheet's outer face lying against the wall)
+    const rb = Math.max(bodyR(phi, y), 0) - C.rimIn;
+    pts.push([d[0] * rb, y, AXIS_Z + d[2] * rb]);
+    r.push(C.rr + C.rrSlip * w);
+  }
+  RIM = { pts, r };
+  return RIM;
+}
+
+/**
+ * Centreline of a tube of radius R hanging under the rim polyline P, `top` below it: each point moved
+ * down the wall, perpendicular to the rim, by top + R, and further down until it keeps top + R from
+ * the whole polyline — a ball rolling under the rim (optionally shifted `out` outwards). (Where the rim bends down more sharply than R,
+ * along the costal arch or over a slip, the plain offset folds back and its tube would eat into the
+ * sheet above the rim; the rolling ball leaves a stub under such a bend instead, < 1 mm for cutR1,
+ * inside the rim.)
+ */
+function hangBelow(P: V3[], R: number, top: number, out = 0): V3[] {
+  const segD = (q: V3, a: V3, b: V3) => {
+    const ab = sub(b, a), aq = sub(q, a);
+    const t = Math.max(0, Math.min(1, dot(ab, aq) / Math.max(dot(ab, ab), 1e-18)));
+    return len(sub(aq, mul(ab, t)));
+  };
+  const dmin = (q: V3) => {
+    let d = Infinity;
+    for (let j = 1; j < P.length; j++) d = Math.min(d, segD(q, P[j - 1], P[j]));
+    return d;
+  };
+  return P.map((p, i) => {
+    const t = norm(sub(P[Math.min(P.length - 1, i + 1)], P[Math.max(0, i - 1)]));
+    const n = norm([p[0], 0, p[2] - AXIS_Z]);
+    let u = norm(cross(t, n));
+    if (u[1] > 0) u = mul(u, -1);
+    const o = mul(n, out);
+    let k = top + R;
+    while (k < top + 4 * R && dmin(add(add(p, mul(u, k)), o)) < top + R - 1e-5) k += 0.0002;
+    return add(add(p, mul(u, k)), o);
+  });
+}
+
+/**
+ * Region cut away under the rim (polyline P: the rim tube's own centreline): two tubes hanging under
+ * it (hangBelow). Their surfaces cross the sheet lying against the wall at the rim (never run along
+ * it), and pass well below the anterior part, which runs nearly level behind the rim in front
+ * (within 2.5 mm). Unlike a cut built from planes, their field is a true distance on both sides, so
+ * the blend of the rim after the cut forms no fins or notches.
+ */
+function underRim(P: V3[]): SdfNode {
+  const C = COSTAL;
+  return S.union(
+    S.tube(hangBelow(P, C.cutR1, 0), C.cutR1),
+    // (the lower one shifted outwards: behind, the sheet below the rim slopes out to the wall)
+    S.tube(hangBelow(P, C.cutR2, C.cutTop2, C.cutR2 * 0.3), C.cutR2),
+  );
+}
+
 export function diaphragm(): SdfNode {
+  const rim = diaphragmRim();
+  // below the rim the sheet (lying against the wall) is cut away: the cut crosses the sheet at the
+  // rim (never runs along it, which would leave a fringe at coarse cells); the bottom planes below it
+  // (along the polyline of the rim tube's own centreline, so cut and rim share their kinks)
+  const under = underRim(catmullRom(rim.pts, 2));
   const sheet = S.inter(
     S.shell(domeBody(), 0.0015),
-    // only where it spans the trunk (attached to the ribs / costal margin)
-    lowerChest(0.010),
-    // below the domes the ellipsoids' lower halves are discarded
-    S.plane([0, -1, 0], -1.060),
+    S.plane([0, -1, 0], -1.090),
+    // in front of the spine the sheet ends higher (the costal origin is above the abdominal wall)
+    S.plane(norm([0, -1, 0.8]), dot(norm([0, -1, 0.8]), [0, 1.060, -0.020])),
+  );
+  // rounded rim along the costal origin: the sheet thickens towards it over ≈ 1 cm; where the sheet
+  // lies against the wall it stays flat against it (≤ 1 mm outside: the blend thickens it inwards
+  // only, clear of the ribs)
+  const rimTube = S.tube(rim.pts, rim.r, { smooth: 2 });
+  const edge = S.inter(
+    S.smooth(0.0090, S.subtract(sheet, under), rimTube),
+    S.offset(chestWallRaw(), 0.0010),
   );
   return S.tag(S.union(
-    S.subtract(sheet, S.union(diaphragmOpenings(0.0045), spineColumn(0.0285, 16, 21), posteriorKeepOut()), 0.002),
+    S.subtract(edge, S.union(diaphragmOpenings(0.0045), spineColumn(0.0285, 16, 21), posteriorKeepOut()), 0.002),
     S.subtract(crura(), S.union(diaphragmOpenings(CLEARANCE + 0.0005), spineColumn(0.0270, 16, 21)), 0.0015),
   ), 'diaphragm', 'resp_diaphragm');
 }

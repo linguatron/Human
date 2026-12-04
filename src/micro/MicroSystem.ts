@@ -22,7 +22,7 @@ import type { V3 } from '../sdf/types';
 import {
   MICRO_MAX_SCALE, PATCH_CELLS, PROTO_INDEX, PROTOS, scaleVisibility, surfaceProtoFor, type ProtoDef,
 } from './catalog';
-import { fitPatch, placeOnPatch, SurfaceProbe, type InstanceSet, type ProbeHit } from './surface';
+import { fitPatch, placeOnPatch, SurfaceProbe, type InstanceSet, type ProbeHit, type ProtoExtent } from './surface';
 import { BloodField } from './blood';
 import { buildMicroGeometry } from './geometries';
 import { createMicroMaterial } from './microMaterials';
@@ -155,6 +155,7 @@ export class MicroSystem {
   private readonly matClosed = createMicroMaterial(false);
   private readonly matOpen = createMicroMaterial(true);
   private readonly geoms = new Map<number, THREE.BufferGeometry>();
+  private readonly extents = new Map<number, ProtoExtent>();
   private readonly cells = new Map<string, CellRec>();
   private readonly seeds = new Map<string, Seed>();
   private readonly heap = new Heap();
@@ -435,23 +436,49 @@ export class MicroSystem {
     }
     const patch = fitPatch(this.probe, hit, 0.6 * C);
     const layer = hit.layer;
-    const snap = patch.complex ? (x: number, y: number, z: number) => this.probe.dist(layer, x, y, z) : undefined;
-    const inst = placeOnPatch(def, p, patch, [ix * PATCH_CELLS, iy * PATCH_CELLS, iz * PATCH_CELLS], PATCH_CELLS, snap);
+    // every instance is checked against the true surface (surface.ts placeOnPatch), on the layer's tree
+    // culled to this cell grown by the reach of the checks: the snap (< 2 spacings), the underside, the
+    // lateral points and the edge test (2.25 sizes); exact up to the snap window and the edge drop
+    const ext = this.extent(p);
+    const sMax = def.size * Math.max(def.scale[0], def.scale[1]);
+    const pad = 2 * def.spacing + (2.5 + def.embed + ext.below + ext.reach) * sMax;
+    const h = C / 2 + pad;
+    const dist = this.probe.localDist(layer, [cx - h, cy - h, cz - h, cx + h, cy + h, cz + h], 1.25 * Math.max(2 * def.spacing, 0.5 * sMax));
+    const inst = placeOnPatch(def, p, patch, [ix * PATCH_CELLS, iy * PATCH_CELLS, iz * PATCH_CELLS], PATCH_CELLS, dist, ext);
     if (inst.n > 0) { rec.state = 1; rec.inst = inst; }
     return rec;
   }
 
   // ───────────────────────────── instances ─────────────────────────────
 
+  /** Geometry of a prototype (built once). */
+  private geometry(p: number): THREE.BufferGeometry {
+    let geo = this.geoms.get(p);
+    if (!geo) {
+      geo = buildMicroGeometry(this.protos[p].def.key);
+      this.geoms.set(p, geo);
+    }
+    return geo;
+  }
+
+  /** Extent of a prototype's geometry below and around its origin (units of size; cached). */
+  private extent(p: number): ProtoExtent {
+    let e = this.extents.get(p);
+    if (!e) {
+      const g = this.geometry(p);
+      if (!g.boundingBox) g.computeBoundingBox();
+      const b = g.boundingBox!;
+      e = { below: Math.max(0, -b.min.y), reach: Math.max(-b.min.x, b.max.x, -b.min.z, b.max.z, 0) };
+      this.extents.set(p, e);
+    }
+    return e;
+  }
+
   private ensureMesh(p: number, need: number): boolean {
     const rt = this.protos[p];
     if (rt.mesh && rt.cap >= need) return true;
     const cap = Math.max(need, 64);
-    let geo = this.geoms.get(p);
-    if (!geo) {
-      geo = buildMicroGeometry(rt.def.key);
-      this.geoms.set(p, geo);
-    }
+    const geo = this.geometry(p);
     if (rt.mesh) {
       this.scene.remove(rt.mesh);
       rt.mesh.dispose();

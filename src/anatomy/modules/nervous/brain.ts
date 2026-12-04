@@ -825,12 +825,9 @@ function baseStructures(): SdfNode {
 /** Whole brain (solid, nervous layer). Ventricles are carved by the csf lumen automatically. */
 export function brain(): SdfNode {
   const left = cortexL();
-  // the sulci are an exact carving at every level of detail: the (zero) offset keeps the mesher's
-  // wall thickening out (meshing/thicken.ts leaves offsets — lumen walls — exact). Its classifier
-  // takes the grooves for a partly open hollowing (their surface lies inside the cortex but for the
-  // mouths) and grows the cortex outwards along every sulcus by two cells: raised rims on both sides of
-  // each groove at coarse levels of detail (+30 % vertices at 1.3 mm cells).
-  const cerebrum = S.offset(S.subtract(S.union(left, S.mirrorX(left), midline()), sulci(), SULCUS_K), 0);
+  // the sulci are an exact carving at every level of detail: the mesher's wall thickening tells a
+  // groove buried in the cortex from a hollowing (meshing/thicken.ts classifySub) and leaves it exact
+  const cerebrum = S.subtract(S.union(left, S.mirrorX(left), midline()), sulci(), SULCUS_K);
   // basal (chiasmatic) cistern around the chiasm / pituitary stalk, open to the base of the brain:
   // exposes the optic pathway from below; its roof (tuber cinereum, lamina terminalis) stays ≥ 1.5 mm
   // thick under the recesses of the third ventricle

@@ -13,6 +13,7 @@ export const LAYER_NAMES: Record<LayerId, string> = {
   vessels: 'Сосуды',
   nervous: 'Нервная система',
   glass: 'Прозрачные структуры',
+  muscles: 'Мышцы',
 };
 
 /** One-line explanation of what each layer contains. */
@@ -23,6 +24,7 @@ export const LAYER_HINTS: Record<LayerId, string> = {
   vessels: 'Аорта, полые вены, артерии и вены',
   nervous: 'Головной и спинной мозг, нервы',
   glass: 'Роговица, хрусталик, перепонки, клапаны',
+  muscles: 'Скелетные мышцы, сухожилия, апоневрозы',
 };
 
 /** Short captions for the quality presets. */

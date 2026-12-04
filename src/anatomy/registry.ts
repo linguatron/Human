@@ -2,7 +2,8 @@
  * Assembles anatomy modules into compiled render/collision layers.
  *
  *   body     = (skinShell ∪ walls[body]) − allLumens,   skinShell = hull − inset(hull, SKIN_T)
- *   L        = (solids[L] ∪ walls[L]) − allLumens        for skeleton / organs / vessels / nervous
+ *   L        = (solids[L] ∪ walls[L]) − allLumens        for skeleton / organs / vessels / nervous / muscles
+ *              ∪ solids that keep clear of the lumens (SolidPart.outsideLumens: not carved)
  *   glass    = ∪ membranes                                (not carved, not solid)
  *   wall(s)  = tag(offset(s.node, s.wall), s.wallTissue) [∩ hull if clipToHull]
  */
@@ -167,13 +168,15 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   // ── gather parts ──
   const hullParts: SdfNode[] = [];
   const systems: (LumenSystem & { module: string })[] = [];
-  const solids: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [] };
+  const solids: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [], muscles: [] };
+  /** Solids that keep clear of every lumen (SolidPart.outsideLumens): not carved by allLumens. */
+  const lumenFree: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [], muscles: [] };
   const pois: Poi[] = [];
   const paths: (PathDef & { module: string })[] = [];
   for (const { mod, out } of outputs) {
     hullParts.push(...(out.hull ?? []));
     for (const s of out.lumens ?? []) systems.push({ ...s, module: mod.id });
-    for (const p of out.solids ?? []) solids[p.layer].push(p.node);
+    for (const p of out.solids ?? []) (p.outsideLumens ? lumenFree : solids)[p.layer].push(p.node);
     solids.glass.push(...(out.membranes ?? []));
     pois.push(...(out.pois ?? []));
     for (const p of out.paths ?? []) paths.push({ ...p, module: mod.id });
@@ -192,9 +195,11 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     if (id === 'glass') return parts.length ? S.union(...parts) : null;
     if (id === 'body' && hull) parts.push(S.subtract(hull, S.tag(S.offset(hull, -SKIN_T), 'subcutis')));
     for (const s of systems) if (s.wallLayer === id) parts.push(wallOf(s));
-    if (!parts.length) return null;
-    const u = parts.length === 1 ? parts[0] : S.union(...parts);
-    return lumenAll ? S.subtract(u, lumenAll) : u;
+    const free = lumenFree[id];
+    if (!parts.length && !free.length) return null;
+    const u = parts.length === 1 ? parts[0] : parts.length ? S.union(...parts) : null;
+    const carved = u && lumenAll ? S.subtract(u, lumenAll) : u;
+    return free.length ? S.union(...(carved ? [carved] : []), ...free) : carved;
   };
 
   const comp = (n: SdfNode | null) => (n ? compile(n, resolver, { defaultTissue: 'default' }) : null);

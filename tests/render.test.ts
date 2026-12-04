@@ -5,7 +5,8 @@ import { patchTissueShader } from '../src/render/tissueShader';
 import * as TS from '../src/render/tissueShader';
 import { LIGHT_PATCH_OK, LIGHTS_PARS_SCALE_FREE, LIGHT_SOFT, ChunkPatcher } from '../src/render/shaderUtil';
 import { Lighting, LIGHT } from '../src/render/lighting';
-import { bandNoise, bandWeights2, bandWeights3, CAM_HI_GRID, detailLevel, noised, splitCoord } from '../src/render/precision';
+import { bakeNoiseSlice, bandNoise, bandNoiseBaked, bandWeights2, bandWeights3, CAM_HI_GRID, detailLevel, noised, NOISE_G, NOISE_P, NOISE_R, NOISE_SIZE, NOISE_Z, sampleSlice, splitCoord, triplanarWeights, TRI_DROP } from '../src/render/precision';
+import { BRAIN_TISSUES } from '../src/anatomy/modules/nervous/brain';
 import { TISSUES, PATTERNS } from '../src/anatomy/tissues';
 import { PATTERN_MAX_FEATURE, TISSUE_FRAG_PARS } from '../src/render/tissueShader';
 import type { Anatomy } from '../src/anatomy/registry';
@@ -1164,5 +1165,133 @@ describe('back-light occlusion by the head (rim light on inner contours)', () =>
     const prep = TS.TISSUE_FRAG_BACK_PREP;
     expect(prep.indexOf('#if TS_LIGHTS != 2')).toBeLessThan(prep.indexOf('uTsHeadR'));
     for (const k of ['uTsHeadC', 'uTsHeadR', 'uTsBack', 'uTsBackF'] as const) expect(sh.uniforms[k]).toBe(CAVITY_UNIFORMS[k]);
+  });
+});
+
+describe('baked relief noise (iteration 5: relief cost)', () => {
+  it('the baked slice holds the analytic noise at its texel centres (8-bit) and repeats with the period', () => {
+    const t = bakeNoiseSlice();
+    expect(t.length).toBe(NOISE_SIZE * NOISE_SIZE * 4);
+    expect(bakeNoiseSlice()).toBe(t);
+    for (const [i, j] of [[0, 0], [5, 17], [NOISE_SIZE - 1, 3], [200, NOISE_SIZE - 1], [311, 97]]) {
+      const x = (i + 0.5) / NOISE_R, y = (j + 0.5) / NOISE_R;
+      const n = noised(Math.floor(x), Math.floor(y), 0, x % 1, y % 1, NOISE_Z);
+      const o = (j * NOISE_SIZE + i) * 4;
+      expect(t[o] / 255 * 2 - 1).toBeCloseTo(n[0], 2);
+      expect((t[o + 1] / 255 * 2 - 1) * NOISE_G).toBeCloseTo(n[1], 1);
+      expect((t[o + 2] / 255 * 2 - 1) * NOISE_G).toBeCloseTo(n[2], 1);
+    }
+    // bilinear reconstruction between texels: a few % of the noise's rms
+    let ev = 0, eg = 0, mv = 0, mg = 0;
+    for (let k = 0; k < 4000; k++) {
+      const x = ((k * 0.6180339) % 1) * NOISE_P, y = ((k * 0.4142136) % 1) * NOISE_P;
+      const n = noised(Math.floor(x), Math.floor(y), 0, x % 1, y % 1, NOISE_Z);
+      const s = sampleSlice(x / NOISE_P, y / NOISE_P);
+      ev += (s[0] - n[0]) ** 2; mv += n[0] ** 2;
+      eg += (s[1] - n[1]) ** 2 + (s[2] - n[2]) ** 2; mg += n[1] ** 2 + n[2] ** 2;
+    }
+    expect(Math.sqrt(ev / mv)).toBeLessThan(0.05);
+    expect(Math.sqrt(eg / mg)).toBeLessThan(0.08);
+    // tileable: continuous across the wrap
+    const a = sampleSlice(1 - 1e-7, 0.3), b = sampleSlice(1e-7, 0.3);
+    expect(a[0]).toBeCloseTo(b[0], 4);
+  });
+
+  it('the slice has the statistics of the 3D noise (rms, gradient rms, pore threshold share)', () => {
+    let v3 = 0, g3 = 0, p3 = 0, v2 = 0, g2 = 0, p2 = 0;
+    const N = 6000;
+    for (let k = 0; k < N; k++) {
+      const x = ((k * 0.7548777) % 1) * 64, y = ((k * 0.5698403) % 1) * 64, z = ((k * 0.3247179) % 1) * 64;
+      const a = noised(Math.floor(x), Math.floor(y), Math.floor(z), x % 1, y % 1, z % 1);
+      v3 += a[0] ** 2; g3 += (a[1] ** 2 + a[2] ** 2) / 2; if (1.5 * a[0] > 0.6) p3++;
+      const s = sampleSlice(x / NOISE_P, y / NOISE_P);
+      v2 += s[0] ** 2; g2 += (s[1] ** 2 + s[2] ** 2) / 2; if (1.5 * s[0] > 0.6) p2++;
+    }
+    expect(Math.sqrt(v2 / v3)).toBeGreaterThan(0.93);
+    expect(Math.sqrt(v2 / v3)).toBeLessThan(1.07);
+    expect(Math.sqrt(g2 / g3)).toBeGreaterThan(0.93);
+    expect(Math.sqrt(g2 / g3)).toBeLessThan(1.07);
+    expect(p2 / N).toBeGreaterThan(0.6 * p3 / N);
+    expect(p2 / N).toBeLessThan(1.6 * p3 / N);
+  });
+
+  it('triplanar weights: |n|⁴, small ones dropped, Σw² = 1', () => {
+    const w = triplanarWeights([0, 0, 1]);
+    expect(w).toEqual([0, 0, 1]);
+    const d = Math.SQRT1_2;
+    const w2 = triplanarWeights([d, 0, d]);
+    expect(w2[0]).toBeCloseTo(d, 6);
+    expect(w2[2]).toBeCloseTo(d, 6);
+    expect(w2[1]).toBe(0);
+    const n = [0.3, 0.5, Math.sqrt(1 - 0.34)];
+    const w3 = triplanarWeights(n);
+    expect(Math.hypot(...w3)).toBeCloseTo(1, 9);
+    expect(w3[0]).toBe(0); // 0.3⁴ share < TRI_DROP
+    expect(TRI_DROP).toBeGreaterThan(0);
+  });
+
+  it('world-anchored at micrometre frequencies in float32 (baked lookup, exact lattice)', () => {
+    const P = [0.0131234567, 1.6087654321, 0.1043219876];
+    const cams = [[0.0131, 1.6088, 0.1043], [0.0161, 1.6061, 0.1012], [0.0131, 1.6088, 0.1043 - 0.004]];
+    const w = triplanarWeights([0.48, 0.6, 0.64]);
+    const vals = cams.map((c) => {
+      const hl = c.map(splitCoord);
+      const hi = hl.map((x) => x[0]);
+      const rel = P.map((p, i) => Math.fround(p - c[i]));
+      const local = rel.map((r, i) => Math.fround(hl[i][1]) + r);
+      return bandNoiseBaked(21, [0, -2, 0], hi, local, w, true);
+    });
+    const ref = bandNoiseBaked(21, [0, -2, 0], [0, 0, 0], P, w, false);
+    for (const v of vals) for (let i = 0; i < 4; i++) expect(v[i]).toBeCloseTo(ref[i], 2);
+    // stretched axis: the y derivative is scaled by 2^-2
+    const g = bandNoiseBaked(10, [0, -2, 0], [0, 0, 0], [0.1, 0.2, 0.3], [0, 0, 1]);
+    const g0 = bandNoiseBaked(10, [0, 0, 0], [0, 0, 0], [0.1, 0.2 * 4, 0.3], [0, 0, 1]);
+    expect(g[0]).toBeCloseTo(g0[0], 9);
+    expect(g[2]).toBeCloseTo(g0[2] / 4, 9);
+    expect(g[3]).toBe(0); // no component along the projection axis
+  });
+
+  it('the shader: triplanar weights from the unbumped world normal, one textureLod per projection', () => {
+    expect(TISSUE_FRAG_PARS).toContain('vec4 tsBand( float lvl, ivec3 ax, vec3 local, vec3 tw, float lod )');
+    expect((TISSUE_FRAG_PARS.match(/tsSlice\(/g) ?? []).length).toBe(4); // definition + 3 projections
+    expect(TS.TISSUE_FRAG_NORMAL).toContain('vec3 tsTw = ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz;');
+    expect(TS.TISSUE_FRAG_NORMAL).toContain('float tsLod = max( log2( tsPx * exp2( tsLvl ) * TS_NOISE_R ) - 1.0, 0.0 );');
+    expect(TS.TISSUE_FRAG_NORMAL).not.toContain('texelFetch');
+  });
+});
+
+describe('sulcal clefts (brain base)', () => {
+  it('only the matte brain_sulcus cortex qualifies; darkened towards grazing view, before the cavity term', () => {
+    const brain = TISSUES.filter((t) => t.pattern === PATTERNS.brain);
+    const cleft = [...brain, ...BRAIN_TISSUES].filter((t) => t.rough >= TS.CLEFT_ROUGH);
+    expect(cleft.map((t) => t.key)).toEqual(['brain_sulcus']);
+    for (const t of TISSUES) if (t.pattern !== PATTERNS.brain) continue; else expect(t.rough < TS.CLEFT_ROUGH - 0.05).toBe(true);
+    const sh = physicalShader();
+    patchTissueShader(sh, {});
+    const f = sh.fragmentShader;
+    expect(f).toContain('float tsCleft = vTsPatB.x * smoothstep(');
+    expect(f.indexOf('tsCleft')).toBeLessThan(f.indexOf('#include <opaque_fragment>'));
+    expect(f.indexOf('tsCleft')).toBeGreaterThan(f.indexOf('#include <lights_fragment_end>'));
+  });
+});
+
+describe('auto-exposure: floating instances (red cells) in a large lumen', () => {
+  it('near distances in view count as the nearest wall only where they are much nearer than the wall', () => {
+    const s = 1.2e-5;
+    const wall = 0.0097; // the aorta wall, ~800 observer sizes away
+    // red cells 2 observer sizes in front of the lens: the lamp exposes for them
+    expect(Lighting.exposureDistance(wall, 2 * s, s)).toBeCloseTo(2 * s, 12);
+    expect(Lighting.exposureFor(Lighting.exposureDistance(wall, 2 * s, s), s)).toBeLessThan(Lighting.exposureFor(wall, s) / 10);
+    // nothing in view nearer than the wall (tissue views: p10 ≥ wall), or not measured: unchanged
+    for (const near of [wall, 1.5 * wall, 0.6 * wall, null, undefined, 0]) expect(Lighting.exposureDistance(wall, near, s)).toBe(wall);
+    expect(Lighting.exposureDistance(10, 2 * s, s)).toBe(10);
+    // continuous blend between the two ratios, never nearer than exposureMinWall
+    let prev = 0;
+    for (let r = 0.2; r <= 0.55; r += 0.01) {
+      const d = Lighting.exposureDistance(wall, r * wall, s);
+      expect(d).toBeGreaterThanOrEqual(prev);
+      prev = d;
+    }
+    expect(Lighting.exposureDistance(wall, 0.01 * s, s)).toBeCloseTo(LIGHT.exposureMinWall * s, 12);
   });
 });

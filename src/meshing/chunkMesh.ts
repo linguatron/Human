@@ -16,9 +16,14 @@
  *   aOpen     float 2 + clamp(n · ĝ, −1, 1): n = the vertex normal, ĝ = the unit gradient of the body
  *                   hull at the vertex (outwards, away from the body). 3 = facing out like the skin,
  *                   1 = facing into the body (e.g. the floor of a nostril seen from outside), 2 =
- *                   sideways; exactly 2 where aDepth is at ±DEPTH_CAP, without a hull, or where the
- *                   gradient is degenerate. The +2 offset lets the shader tell a missing attribute
- *                   (WebGL default 0) from a present one: aOpen < 0.5 = "absent". The same value at a
+ *                   sideways; exactly 2 where aDepth is at ±DEPTH_CAP, without a hull, where the
+ *                   gradient is degenerate, and where the renderer cannot use it (chunkMesher.ts
+ *                   OPEN_SURFACE): on and outside the hull (aDepth > −2 µm: the orientation term is
+ *                   faded in with the depth below the hull) and on vertices used only by interior
+ *                   faces (drawn only without the occlusion model: behind the opaque skin, or with
+ *                   the skin hidden / in X-ray, when the hull term is off). The +2 offset lets the
+ *                   shader tell a missing attribute (WebGL default 0) from a present one: aOpen <
+ *                   0.5 = "absent". The same value at a
  *                   point on every LOD level (fixed tap distance, chunkMesher.ts OPEN_EPS).
  * Index: Uint16 (≤ 65535 vertices) or Uint32; the core faces first, then the skirt classes in use
  * (see setClasses). Chunks of the glass layer draw their skirts too (LodManager noSkirts: watertight

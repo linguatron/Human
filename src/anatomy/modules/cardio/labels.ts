@@ -3,7 +3,17 @@
  * Texts describe real adult anatomy (the model itself is stylised and simplified).
  * Style: desc 2–4 sentences, facts 1–3 full sentences ending with a period.
  */
-import type { LabelDef } from '../../types';
+import type { LabelDef, TissueDef } from '../../types';
+import { PATTERNS } from '../../tissues';
+
+/**
+ * Tissues of the module. The atrioventricular leaflets are thin fibrous sheets (glass membranes, so
+ * the flight paths pass through them): pale yellowish-white, rougher than the semilunar cusps so the
+ * membrane renders less transparent (glass opacity follows roughness), with a fine radial fibre relief.
+ */
+export const CARDIO_TISSUES: TissueDef[] = [
+  { key: 'cardio_leaflet', name: 'Створка клапана', color: '#ead8c3', rough: 0.45, wet: 0.65, bump: 0.18, pattern: PATTERNS.fibers },
+];
 
 const L = (key: string, name: string, desc: string, facts: string[]): LabelDef => ({ key, name, system: 'cardiovascular', desc, facts });
 

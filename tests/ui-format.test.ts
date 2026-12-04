@@ -213,7 +213,7 @@ describe('teleport search', () => {
       .toEqual(['Включит рентген', 'Покажет: Скелет', 'Скроет: Кожа и полости']);
     expect(poiEffects(P('y', 'y', 'outside'))).toEqual([]);
     // relative to the current view: only real changes
-    const all = { body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true };
+    const all = { body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true, muscles: true };
     const full = { ...P('z', 'z', 'outside'), xray: false, layers: { ...all, body: false } };
     expect(poiEffects(full, { layers: all, xray: false })).toEqual(['Скроет: Кожа и полости']);
     expect(poiEffects(full, { layers: { ...all, body: false }, xray: true })).toEqual(['Выключит рентген']);

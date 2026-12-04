@@ -7,11 +7,11 @@ import { MODULES } from '../anatomy/modules';
 import { buildAnatomy, type Anatomy } from '../anatomy/registry';
 import { AnatomyRuntime } from '../anatomy/runtime';
 import type { LayerId, Poi } from '../anatomy/types';
-import { LAYERS } from '../anatomy/types';
+import { LAYERS, layerShown } from '../anatomy/types';
 import { AppState, QUALITY, type QualityId, type Region } from './state';
 import { Probe, type ProbeAnswer, type ProbeQuery } from './probe';
 import { AimSelector, sameAim } from '../ui/aim';
-import { createRenderer, pixelRatioFor } from '../render/renderer';
+import { createRenderer, getActiveOutput, pixelRatioFor } from '../render/renderer';
 import { TissueMaterials } from '../render/materials';
 import { Lighting } from '../render/lighting';
 import { LodManager } from '../meshing/LodManager';
@@ -22,6 +22,9 @@ import { assignHotkeys, BUILTIN_POIS } from '../data/pois';
 import { LAYER_NAMES } from '../ui/format';
 import { isTyping } from '../ui/dom';
 import { TourSession } from '../tours/session';
+import { Narration } from '../tours/narration';
+import { QuizSession, MODE_NAMES } from '../quiz/session';
+import type { MoveInput } from '../controls/FlightModel';
 
 /** «Где я» / «в прицеле» probe period (s) and main-thread slice while the probe worker starts (ms). */
 const PROBE_PERIOD = 0.15;
@@ -42,7 +45,12 @@ export class App {
   ui!: UI;
   /** Guided tours, bookmarks and view links (src/tours). */
   tours!: TourSession;
+  /** Quizzes (src/quiz). */
+  quiz!: QuizSession;
+  /** «Озвучка» of the structure card and the teleport points (src/tours/narration.ts). */
+  narration!: Narration;
   pois: Poi[] = [];
+  private readonly moveTmp: MoveInput = { forward: 0, right: 0, up: 0, sprint: false };
 
   private readonly timer = new THREE.Timer();
   private fpsAcc = 0;
@@ -83,6 +91,24 @@ export class App {
     this.controls = new FlyControls(this.camera, canvas, this.runtime, this.state);
     this.micro = new MicroSystem(this.scene, this.runtime, this.state);
     this.tours = new TourSession(this);
+    this.narration = new Narration(this.tours.player.narrator, {
+      enabled: () => this.state.narration,
+      touring: () => this.tours.player.active,
+    });
+    this.quiz = new QuizSession({
+      state: this.state,
+      anatomy: this.anatomy,
+      pois: this.pois,
+      hudLabel: () => this.ui.hudLabel(),
+      teleportQuiet: (p) => this.teleport({ id: 'quiz', name: '', group: 'outside', ...p }, true),
+      teleporting: () => this.controls.teleporter.busy,
+      position: () => { const c = this.camera.position; return [c.x, c.y, c.z]; },
+      unlock: () => this.controls.unlock(),
+      interruptTour: () => this.tours.interrupt(),
+      toast: (m) => this.ui.toast(m),
+      onChange: (v) => { this.ui.setQuiz(v); this.ui.setQuizMask(this.quiz.hudMasked); },
+      onResults: (r) => { this.ui.setQuizMask(false); this.ui.showQuizResults(r); },
+    });
     this.ui = new UI(uiRoot, this.state, this.anatomy, this.actions());
     // teleport arrival: the LOD meshes the destination from the start of the fade-out, and the view
     // fades in once it is complete there (at most Teleporter.holdMax later)
@@ -91,7 +117,7 @@ export class App {
       progress: () => this.lod.arrivalProgress(this.camera.position),
     };
 
-    for (const l of LAYERS) this.lod.setLayerVisible(l, this.state.layers[l]);
+    for (const l of LAYERS) this.lod.setLayerVisible(l, layerShown(this.state, l));
     this.materials.setXray(this.state.xray);
     this.state.on((key) => this.onStateChange(key));
 
@@ -131,20 +157,83 @@ export class App {
       setCollision: (on) => this.state.set('collision', on),
       setAutoScale: (on) => this.state.set('autoScale', on),
       setHeadlamp: (on) => this.state.set('headlamp', on),
+      setNarration: (on) => this.tours.actions().setTourVoice(on),
+      narrationAvailable: () => this.tours.player.narrator.available,
       resume: () => this.controls.lock(),
       ...this.tours.actions(),
+      // a guided tour and a quiz round exclude each other
+      startTour: (id) => { this.dropQuiz(); this.tours.actions().startTour(id); },
+      ...this.quizActions(),
+      cardShown: (label) => this.narration.card(label),
     };
   }
 
-  teleport(poi: Poi): void {
+  /** The quiz part of the UI actions. */
+  private quizActions(): Pick<UIActions, 'quizTopics' | 'quizPreparing' | 'quizPrepare' | 'quizRoundSize' | 'startQuiz' |
+    'quizRunning' | 'quizChoose' | 'quizHint' | 'quizShow' | 'quizSkip' | 'quizNext' | 'quizReturn' | 'quizStop' | 'quizGo'> {
+    const q = this.quiz;
+    return {
+      quizTopics: () => q.topics(),
+      quizPreparing: () => q.surveyState === 'running',
+      // the bank is surveyed in a worker; then the topic counts fill in, one topic per task
+      quizPrepare: (cb) => q.prepare(() => { cb(); this.ui.refreshQuiz(); q.warm(() => this.ui.refreshQuiz()); }),
+      quizRoundSize: (t, m) => q.roundSize(t, m),
+      startQuiz: (t, m) => { if (!q.start(t, m)) this.ui.toast('Для этой темы пока нет вопросов'); },
+      quizRunning: () => {
+        const v = q.view();
+        return v ? `вопрос ${v.index + 1} из ${v.count} · ${v.topic.name} · ${MODE_NAMES[v.mode]}` : null;
+      },
+      quizChoose: (i) => q.choose(i),
+      quizHint: () => q.hint(),
+      quizShow: () => q.show(),
+      quizSkip: () => q.skip(),
+      quizNext: () => q.next(),
+      quizReturn: () => q.returnToView(),
+      quizStop: () => q.stop(),
+      // review after a round: fly to the structure (its name as the toast, its description read aloud)
+      quizGo: (v) => {
+        this.tours.interrupt();
+        const l = this.anatomy.labels.find((x) => x?.key === v.key);
+        this.teleport({
+          id: 'quiz-review', name: l?.name ?? 'Квиз: повторение', desc: l?.desc, group: 'outside',
+          pos: v.pos, look: v.look, scale: v.scale, layers: v.layers, xray: v.xray,
+        });
+      },
+    };
+  }
+
+  /** A tour starts while a quiz round runs: the round is dropped. */
+  private dropQuiz(): void {
+    if (!this.quiz.active) return;
+    this.quiz.abandon();
+    this.ui.setQuizMask(false);
+    this.ui.toast('Квиз прерван');
+  }
+
+  /**
+   * Fade-teleport to a point. `quiet`: no arrival toast and no narration (quiz views — the name
+   * would give the answer away).
+   */
+  teleport(poi: Poi, quiet = false): void {
     // layer / x-ray changes are applied at full black (onJump) so nothing pops in visibly
     const onJump = () => {
       if (poi.layers) for (const [l, on] of Object.entries(poi.layers)) this.state.setLayer(l as LayerId, !!on);
       if (poi.xray !== undefined) this.state.set('xray', poi.xray);
+      // a cut: the TAA history of the old view must not bleed into the new one
+      getActiveOutput()?.resetHistory();
     };
+    // «Озвучка»: a new teleport silences the last description; the new one is read on arrival
+    this.narration.stop();
+    const seq = ++this.teleportSeq;
     void this.controls.teleport({ pos: poi.pos, look: poi.look, scale: poi.scale }, (a, p) => this.ui.setFade(a, p), onJump)
-      .then(() => this.ui.toast(poi.name));
+      .then(() => {
+        if (quiet) return;
+        this.ui.toast(poi.name);
+        if (seq === this.teleportSeq && poi.id !== 'tour') this.narration.poi(poi);
+      });
   }
+
+  private teleportSeq = 0;
 
   /** A probe answer: region («где я») and the structure under the crosshair («в прицеле»). */
   private onProbe(a: ProbeAnswer, q: ProbeQuery): void {
@@ -179,13 +268,16 @@ export class App {
         this.ui.toast(`Детализация: ${s.quality.name}`);
         break;
       case 'layers':
-        for (const l of LAYERS) this.lod.setLayerVisible(l, s.layers[l]);
+        for (const l of LAYERS) this.lod.setLayerVisible(l, layerShown(s, l));
         break;
       case 'xray':
+        // (X-ray hides the muscles: types.ts XRAY_HIDES)
+        for (const l of LAYERS) this.lod.setLayerVisible(l, layerShown(s, l));
         this.materials.setXray(s.xray);
         break;
     }
-    if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp'].includes(key)) s.save();
+    if (key === 'narration' && !s.narration) this.narration.stop();
+    if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp', 'narration'].includes(key)) s.save();
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -197,6 +289,8 @@ export class App {
     const s = this.state;
     const qi = QUALITY.indexOf(s.quality);
     if (this.ui.modalOpen && /^(Digit[1-9]|KeyR|Backspace)$/.test(e.code)) return;
+    // a quiz question: 1–4 answer, → goes on (before the teleport hotkeys and the tour keys)
+    if (!this.ui.modalOpen && !e.shiftKey && this.quiz.key(e.code)) { e.preventDefault(); return; }
     switch (e.code) {
       case 'KeyT': case 'Tab': e.preventDefault(); this.controls.unlock(); this.ui.toggleTeleport(); return;
       case 'KeyI': this.ui.toggleInfo(); return;
@@ -210,6 +304,8 @@ export class App {
       case 'Backspace': e.preventDefault(); this.tours.interrupt(); void this.controls.back((a, p) => this.ui.setFade(a, p)); return;
       // guided tours, bookmarks, view links (src/tours/session.ts)
       case 'KeyG': this.controls.unlock(); this.ui.toggleTours(); return;
+      // quizzes (src/quiz/session.ts)
+      case 'KeyK': this.controls.unlock(); this.ui.toggleQuiz(); return;
       case 'KeyB': this.controls.unlock(); this.ui.toggleBookmarks(); return;
       case 'KeyL': this.tours.copyLink(); return;
       case 'KeyP': case 'ArrowRight': case 'BracketLeft': case 'BracketRight': if (this.tours.tourKey(e.code)) e.preventDefault(); return;
@@ -250,6 +346,12 @@ export class App {
     if (this.ui.modalOpen && this.controls.locked) this.controls.unlock();
     this.controls.update(dt);
     this.tours.update(dt);
+    this.quiz.update(dt);
+    // «Озвучка» stops when the user flies on (a movement key while flying)
+    if (this.narration.reading && this.controls.locked && !this.controls.pilot) {
+      const mv = this.controls.input.move(this.moveTmp);
+      if (mv.forward || mv.right || mv.up) this.narration.stop();
+    }
     const p = this.camera.position;
 
     // «где я» + «в прицеле» (throttled; answered by the probe worker, or in main-thread time slices

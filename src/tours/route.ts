@@ -7,6 +7,7 @@ import type { LabelDef, PathDef, Poi } from '../anatomy/types';
 import type { V3 } from '../sdf/types';
 import type { TourAnchor, TourDef, TourStop } from '../data/tours';
 import { PathSpline } from './spline';
+import { DEFAULT_PILOT, boostedTime } from './autopilot';
 
 export interface RouteContext {
   paths: readonly PathDef[];
@@ -230,13 +231,21 @@ export class RouteResolver {
       for (const st of leg.stops) t += dwell(st.text);
       if (leg.kind === 'view') { t += 0.5; continue; }
       if (!leg.continuous) t += 0.5;
-      if (!free) { t += (leg.s1 - leg.s0) / (cruise * leg.speed * 0.004); continue; }
-      const n = Math.max(8, Math.min(120, Math.ceil((leg.s1 - leg.s0) / 0.002)));
-      const ds = (leg.s1 - leg.s0) / n;
-      for (let i = 0; i < n; i++) {
-        const p = leg.spline.pointAt(leg.s0 + (i + 0.5) * ds);
-        const scale = Math.min(maxScale, Math.max(1e-4, autoFill * free(p[0], p[1], p[2])));
-        t += ds / (cruise * leg.speed * scale);
+      const base = cruise * leg.speed;
+      if (!free) { t += boostedTime((leg.s1 - leg.s0) / (base * 0.004), base, DEFAULT_PILOT); continue; }
+      // stretch by stretch between the halts (a long one flies faster, see autopilot stretchBoost)
+      const halts = [leg.s0, ...leg.stops.map((s) => s.s).filter((s) => s > leg.s0 && s < leg.s1), leg.s1];
+      for (let h = 1; h < halts.length; h++) {
+        const a = halts[h - 1], b = halts[h];
+        const n = Math.max(4, Math.min(120, Math.ceil((b - a) / 0.002)));
+        const ds = (b - a) / n;
+        let tau = 0;
+        for (let i = 0; i < n; i++) {
+          const p = leg.spline.pointAt(a + (i + 0.5) * ds);
+          const scale = Math.min(maxScale, Math.max(1e-4, autoFill * free(p[0], p[1], p[2])));
+          tau += ds / (base * scale);
+        }
+        t += boostedTime(tau, base, DEFAULT_PILOT);
       }
     }
     return t;

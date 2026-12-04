@@ -111,12 +111,19 @@ export const respiratoryModule: AnatomyModule = {
     const pois: Poi[] = [
       {
         id: 'nose_entry', name: 'Вход в нос (левая ноздря)', group: 'respiratory',
-        pos: add(HEAD.nostrilL, mul(HEAD.nostrilDir, 0.014)), look: add(HEAD.nostrilL, mul(NOSE.inward, 0.012)), scale: 0.002,
-        desc: 'Перед левой ноздрёй. Летите вперёд и вверх — в преддверие носа и дальше по нижнему носовому ходу к глотке.',
+        // level with the naris, 17 mm in front of it, looking ≈ 20° up into it: W (a level flight)
+        // enters the naris, glides up the back wall of the vestibule over the nasal sill and on through
+        // the inferior meatus above the lower floor of the cavity (nose.ts floorDip) to the nasopharynx.
+        // (Looking down at that wall instead, W zooms into it: FlightModel gliding rule.)
+        pos: [HEAD.nostrilL[0], HEAD.nostrilL[1] + 0.0006, HEAD.nostrilL[2] + 0.0170],
+        look: [HEAD.nostrilL[0] - 0.0002, HEAD.nostrilL[1] + 0.0086, HEAD.nostrilL[2] - 0.0055], scale: 0.002,
+        desc: 'Перед левой ноздрёй, на её уровне. Смотрите в ноздрю и летите вперёд (W): через преддверие носа и порог носа — в носовую полость и дальше над её дном, под нижней носовой раковиной, к хоанам и носоглотке.',
       },
       {
         id: 'resp_nasal_cavity', name: 'Носовая полость', group: 'respiratory',
-        pos: [0.0082, 1.6066, 0.0835], look: [0.0070, 1.6060, 0.0400], scale: 0.0012, // ≥ ~1/4 of the free space: the headlamp scales with the observer
+        // in the common meatus beside the septum, in front of the conchae: the middle and inferior conchae
+        // with the meatuses under them on the right, the septum on the left, the choanae far ahead
+        pos: [0.0050, 1.6075, 0.0905], look: [0.0095, 1.6030, 0.0400], scale: 0.0012, // ≥ ~1/4 of the free space: the headlamp scales with the observer
         desc: 'Левая половина носовой полости, вид назад, к хоанам. Слева — гладкая носовая перегородка, справа — носовые раковины и носовые ходы под ними.',
       },
       {

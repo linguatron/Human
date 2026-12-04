@@ -12,16 +12,18 @@
  * Light sets (define TS_LIGHTS, shaderUtil.ts): lights that are off are compiled out. Directional
  * lights from behind the view are occluded by a head proxy outside the body (cavity.ts CAVITY.back*).
  *
- * Procedural relief: world-anchored 3D gradient noise (analytic derivatives; lattice gradients from
- * a periodic 64³ table, precision.ts gradientTable — cheaper than hashing every corner) evaluated in
- * 2–3 octave bands whose frequency follows the distance to the camera
+ * Procedural relief: world-anchored 3D gradient noise, baked into a tileable 2D slice with value and
+ * gradient (precision.ts bakeNoiseSlice: same noise, same statistics) and sampled in three
+ * axis-aligned projections blended by the surface normal (1–3 filtered fetches per noise instead of
+ * 8 gradient fetches + ~180 ALU), evaluated in 2–3 octave bands whose frequency follows the distance
+ * to the camera
  * (features ≈ distance / uTsDetail), blended with a Hann window so detail keeps appearing as
  * the observer approaches without visible band switching. Bands below ~1.5 px per feature are
  * faded out (anti-aliasing, also handles grazing angles). See precision.ts for the hi/lo camera
  * split that keeps the lattice exact at micrometre scale.
  */
 import { bindLightUniforms, ChunkPatcher, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect } from './shaderUtil';
-import { BAND_SKIP, GRAD_N } from './precision';
+import { BAND_SKIP, NOISE_G, NOISE_P, NOISE_R, TRI_DROP, TRI_OFFSETS } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 
 export interface TissueShaderOptions {
@@ -119,60 +121,39 @@ uniform vec4 uTsBackF;
 // window weights below .x are skipped, between .x and .y faded (see BAND_SKIP in precision.ts)
 const vec2 TS_WFADE = vec2( ${BAND_SKIP[0].toFixed(3)}, ${BAND_SKIP[1].toFixed(3)} );
 
-// lattice gradients: periodic table of TS_GRAD_N^3 points (precision.ts gradientTable), x2 - 1
-uniform sampler3D uTsGrad;
-#define TS_GRAD_MASK ${GRAD_N - 1}
-#define tsGrad( x, y, z ) ( texelFetch( uTsGrad, ivec3( x, y, z ), 0 ).xyz * 2.0 - 1.0 )
+// baked relief noise: a tileable 2D slice of the 3D gradient noise (precision.ts bakeNoiseSlice),
+// rgb = value, d/du, d/dv (encoded), REPEAT, mipmapped; sampled in three axis-aligned projections
+uniform sampler2D uTsNoise;
+#define TS_NOISE_MASK ${NOISE_P - 1}
+const float TS_NOISE_INV_P = ${(1 / NOISE_P).toFixed(8)};
+const float TS_NOISE_G = ${NOISE_G.toFixed(1)};
+const float TS_NOISE_R = ${NOISE_R.toFixed(1)};
 
-// 3D gradient noise with analytic derivatives (after I. Quilez, MIT). Returns (value, d/dq).
-vec4 tsNoised( ivec3 i, vec3 f ) {
-  vec3 u = f * f * f * ( f * ( f * 6.0 - 15.0 ) + 10.0 );
-  vec3 du = 30.0 * f * f * ( f * ( f - 2.0 ) + 1.0 );
-  ivec3 i0 = i & TS_GRAD_MASK;
-  ivec3 i1 = ( i + 1 ) & TS_GRAD_MASK;
-  vec3 ga = tsGrad( i0.x, i0.y, i0.z );
-  vec3 gb = tsGrad( i1.x, i0.y, i0.z );
-  vec3 gc = tsGrad( i0.x, i1.y, i0.z );
-  vec3 gd = tsGrad( i1.x, i1.y, i0.z );
-  vec3 ge = tsGrad( i0.x, i0.y, i1.z );
-  vec3 gf = tsGrad( i1.x, i0.y, i1.z );
-  vec3 gg = tsGrad( i0.x, i1.y, i1.z );
-  vec3 gh = tsGrad( i1.x, i1.y, i1.z );
-  float va = dot( ga, f );
-  float vb = dot( gb, f - vec3( 1.0, 0.0, 0.0 ) );
-  float vc = dot( gc, f - vec3( 0.0, 1.0, 0.0 ) );
-  float vd = dot( gd, f - vec3( 1.0, 1.0, 0.0 ) );
-  float ve = dot( ge, f - vec3( 0.0, 0.0, 1.0 ) );
-  float vf = dot( gf, f - vec3( 1.0, 0.0, 1.0 ) );
-  float vg = dot( gg, f - vec3( 0.0, 1.0, 1.0 ) );
-  float vh = dot( gh, f - vec3( 1.0, 1.0, 1.0 ) );
-  float k1 = vb - va;
-  float k2 = vc - va;
-  float k3 = ve - va;
-  float k4 = va - vb - vc + vd;
-  float k5 = va - vc - ve + vg;
-  float k6 = va - vb - ve + vf;
-  float k7 = - va + vb + vc - vd + ve - vf - vg + vh;
-  float v = va + u.x * k1 + u.y * k2 + u.z * k3 + u.x * u.y * k4 + u.y * u.z * k5 + u.z * u.x * k6 + u.x * u.y * u.z * k7;
-  vec3 d = ga + u.x * ( gb - ga ) + u.y * ( gc - ga ) + u.z * ( ge - ga )
-    + u.x * u.y * ( ga - gb - gc + gd ) + u.y * u.z * ( ga - gc - ge + gg ) + u.z * u.x * ( ga - gb - ge + gf )
-    + u.x * u.y * u.z * ( - ga + gb + gc - gd + ge - gf - gg + gh )
-    + du * ( vec3( k1, k2, k3 ) + u.yzx * vec3( k4, k5, k6 ) + u.zxy * vec3( k6, k4, k5 ) + u.yzx * u.zxy * k7 );
-  return vec4( v, d );
+vec3 tsSlice( vec2 uv, float lod ) {
+  vec3 s = textureLod( uTsNoise, uv, lod ).xyz * 2.0 - 1.0;
+  return vec3( s.x, s.yz * TS_NOISE_G );
 }
 
 // Noise of octave band 'lvl' (integer-valued; frequency 2^lvl cycles/m, times 2^ax per axis) at
-// world point uTsCamHi + local. Exact lattice for any magnitude of the camera position.
-// Returns (value, gradient in units of the band's main frequency).
-vec4 tsBand( float lvl, ivec3 ax, vec3 local ) {
+// world point uTsCamHi + local: exact lattice cell (integer, masked to the period) + fraction for
+// any magnitude of the camera position; triplanar lookup with weights tw (sum of tw^2 = 1, see
+// TISSUE_FRAG_NORMAL) at mip level lod. Returns (value, gradient in units of the band's main
+// frequency); the gradient has no component along the projection axis (it is projected onto the
+// surface afterwards anyway).
+vec4 tsBand( float lvl, ivec3 ax, vec3 local, vec3 tw, float lod ) {
   ivec3 e = ivec3( int( lvl ) ) + ax;
   vec3 fr = intBitsToFloat( ( e + 127 ) << 23 );
   vec3 A = uTsCamHi * fr;
   vec3 Ai = floor( A );
   vec3 q = ( A - Ai ) + local * fr;
   vec3 qi = floor( q );
-  vec4 n = tsNoised( ivec3( Ai ) + ivec3( qi ), q - qi );
-  return vec4( n.x, n.yzw * intBitsToFloat( ( ax + 127 ) << 23 ) );
+  vec3 p = ( vec3( ( ivec3( Ai ) + ivec3( qi ) ) & TS_NOISE_MASK ) + ( q - qi ) ) * TS_NOISE_INV_P;
+  vec3 sc = intBitsToFloat( ( ax + 127 ) << 23 );
+  vec4 r = vec4( 0.0 );
+  if ( tw.x > 0.0 ) { vec3 s = tsSlice( p.yz + vec2( ${TRI_OFFSETS[0][0].toFixed(2)}, ${TRI_OFFSETS[0][1].toFixed(2)} ), lod ); r += tw.x * vec4( s.x, 0.0, s.y * sc.y, s.z * sc.z ); }
+  if ( tw.y > 0.0 ) { vec3 s = tsSlice( p.zx + vec2( ${TRI_OFFSETS[1][0].toFixed(2)}, ${TRI_OFFSETS[1][1].toFixed(2)} ), lod ); r += tw.y * vec4( s.x, s.z * sc.x, 0.0, s.y * sc.z ); }
+  if ( tw.z > 0.0 ) { vec3 s = tsSlice( p.xy + vec2( ${TRI_OFFSETS[2][0].toFixed(2)}, ${TRI_OFFSETS[2][1].toFixed(2)} ), lod ); r += tw.z * vec4( s.x, s.y * sc.x, s.z * sc.y, 0.0 ); }
+  return r;
 }
 
 // (1 - |n|)^p : ridge along the zero set of the noise. Returns (h, dh).
@@ -313,6 +294,13 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
   // skin seen from 3 m); finer bands show the pattern, self-similar down to cell scale.
   float tsLmax = dot( vTsPatA, TS_LMAX_A ) + dot( vTsPatB, TS_LMAX_B ) + wSmooth * TS_LMAX_SMOOTH;
 
+  // triplanar weights of the baked noise from the world-space (unbumped) normal: |n|^4, small
+  // ones dropped (no fetch), variance-preserving (sum of w^2 = 1: blend zones keep the contrast)
+  vec3 tsTw = ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz;
+  tsTw *= tsTw; tsTw *= tsTw;
+  tsTw = max( tsTw / max( tsTw.x + tsTw.y + tsTw.z, 1e-12 ) - ${TRI_DROP.toFixed(3)}, 0.0 );
+  tsTw *= inversesqrt( max( dot( tsTw, tsTw ), 1e-12 ) );
+
   float tsLvl0 = log2( uTsDetail / tsDist ) + 0.5;
   float tsLf = floor( tsLvl0 );
   float tsLfr = tsLvl0 - tsLf;
@@ -338,8 +326,11 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
       tsW *= smoothstep( 2.0, 5.0, exp2( - tsLvl ) / tsPx );
       if ( tsW < 1e-3 ) continue;
       float tsEnv = smoothstep( tsLmax - 1.25, tsLmax + 0.5, tsLvl );
+      // mip level of the baked noise: texels per pixel at this band (biased sharp; the band is faded
+      // out before its features get smaller than ~2 px anyway)
+      float tsLod = max( log2( tsPx * exp2( tsLvl ) * TS_NOISE_R ) - 1.0, 0.0 );
       if ( wIso > 1e-3 ) {
-        vec4 tsN = tsBand( tsLvl, ivec3( 0 ), tsLocal ) * 1.5;
+        vec4 tsN = tsBand( tsLvl, ivec3( 0 ), tsLocal, tsTw, tsLod ) * 1.5;
         vec4 tsS = vec4( 0.0 );
         if ( tsEnv > 1e-3 ) {
           tsS += wSmooth * 0.22 * tsN;
@@ -347,8 +338,8 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
           if ( wSkin > 1e-3 ) {
             // furrows along two directions (noise stretched 4x along Y / along X) -> rhomboid
             // network of the skin surface, pores at the noise peaks
-            vec4 tsA = tsBand( tsLvl, ivec3( 0, - 2, 0 ), tsLocal ) * 1.5;
-            vec4 tsB = tsBand( tsLvl, ivec3( - 2, 0, 0 ), tsLocal ) * 1.5;
+            vec4 tsA = tsBand( tsLvl, ivec3( 0, - 2, 0 ), tsLocal, tsTw, tsLod ) * 1.5;
+            vec4 tsB = tsBand( tsLvl, ivec3( - 2, 0, 0 ), tsLocal, tsTw, tsLod ) * 1.5;
             tsS += wSkin * ( - 0.13 * tsRidge( tsA, 10.0 ) - 0.13 * tsRidge( tsB, 10.0 ) - 0.45 * tsStep( tsN, 0.6, 0.95 ) + 0.06 * tsN );
           }
           // mucosa: soft rounded folds
@@ -376,7 +367,7 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
       }
       if ( wFib > 1e-3 ) {
         // fibres / striation: noise stretched 8x along world Y
-        vec4 tsN = tsBand( tsLvl, ivec3( 0, - 3, 0 ), tsLocal ) * 1.5;
+        vec4 tsN = tsBand( tsLvl, ivec3( 0, - 3, 0 ), tsLocal, tsTw, tsLod ) * 1.5;
         float tsF = wFib * mix( 0.06, 0.38, tsEnv );
         tsH += tsW * wFib * 0.38 * tsEnv * tsN.x;
         tsG += tsW * tsF * tsN.yzw;
@@ -408,8 +399,31 @@ export const TISSUE_FRAG_MATERIAL = /* glsl */ `
 #endif
 `;
 
+/**
+ * Sulcal clefts. The walls of a sulcus face each other across ≈ 1 mm ('brain_sulcus' cortex: the
+ * brain pattern with a matte, dry surface — roughness ≥ CLEFT_ROUGH, no other brain tissue is that
+ * rough). Seen edge-on — the long flat walls of the stem of the lateral sulcus from below — the
+ * opposite wall hides the studio lights and the environment, but the shader lit them as an open
+ * surface: a grey-blue band (Fresnel reflection of the cool rim light and environment at grazing
+ * angles). The light reaching such a wall falls off towards grazing view, so the cleft reads dark.
+ * Before opaque_fragment.
+ */
+export const CLEFT_ROUGH = 0.8;
+export const TISSUE_FRAG_CLEFT = /* glsl */ `
+#ifndef TISSUE_GLASS
+{
+  float tsCleft = vTsPatB.x * smoothstep( ${(CLEFT_ROUGH - 0.05).toFixed(2)}, ${(CLEFT_ROUGH + 0.05).toFixed(2)}, vTsMat.x );
+  if ( tsCleft > 0.0 ) {
+    float tsNv = abs( dot( nonPerturbedNormal, geometryViewDir ) );
+    outgoingLight *= 1.0 - tsCleft * 0.85 * ( 1.0 - smoothstep( 0.06, 0.6, tsNv ) );
+  }
+}
+#endif
+`;
+
 /** Cavity occlusion, X-ray (body) and glass alpha. Before opaque_fragment. */
 export const TISSUE_FRAG_ALPHA = /* glsl */ `
+${TISSUE_FRAG_CLEFT}
 ${CAVITY_FRAG_APPLY}
 #ifdef TISSUE_XRAY
 {

@@ -50,6 +50,7 @@ function scene(): Anatomy {
     layers: {
       body: layer('body', body), skeleton: layer('skeleton', skeleton), organs: layer('organs', organs),
       vessels: layer('vessels', null), nervous: layer('nervous', null), glass: layer('glass', glass, false),
+      muscles: layer('muscles', null),
     },
     hull: C(hullN), lumens: C(mouth), lumenSystems: [], tissues: [], tissueChannels: new Float32Array(0),
     tissuePatterns: new Uint8Array(0), labels: LABELS, pois: [], paths: [], footprints: [], warnings: [],

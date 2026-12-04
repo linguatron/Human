@@ -6,13 +6,13 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import {
   aaForQuality, decodeDepthTexel, DEPTH_GRID_H, DEPTH_GRID_W, DEPTH_LOG_MIN, DEPTH_LOG_RANGE, DEPTH_METER_FRAG,
-  FrameOutput, FXAA_FRAG,
+  FrameOutput, FXAA_FRAG, TAA, TAA_FRAG, TAA_JITTER,
 } from '../src/render/output';
 import { installOutput } from '../src/render/renderer';
 import { depthStats, ExposureMeter, METER, meterPush } from '../src/render/exposureMeter';
 import { bindLightUniforms, LIGHT_REACH, LIGHT_SOFT, LIGHTS_PARS_SCALE_FREE } from '../src/render/shaderUtil';
 import { Lighting, LIGHT } from '../src/render/lighting';
-import { GRAD_N, gradientTable, noised, pcg3d } from '../src/render/precision';
+import { bakeNoiseSlice, GRAD_N, gradientTable, noised, NOISE_P, NOISE_SIZE, pcg3d } from '../src/render/precision';
 import { TISSUE_FRAG_PARS } from '../src/render/tissueShader';
 import { TissueMaterials } from '../src/render/materials';
 import { createMicroMaterial } from '../src/micro/microMaterials';
@@ -39,8 +39,8 @@ function fakeRenderer(w = 640, h = 480) {
 }
 
 describe('frame output: anti-aliasing paths', () => {
-  it('FXAA for «Низкое»/«Среднее», 4× MSAA for «Высокое»/«Ультра»', () => {
-    expect(QUALITY.map((q) => aaForQuality(q.id))).toEqual(['fxaa', 'fxaa', 'msaa', 'msaa']);
+  it('TAA for «Низкое»/«Среднее», 4× MSAA for «Высокое»/«Ультра»', () => {
+    expect(QUALITY.map((q) => aaForQuality(q.id))).toEqual(['taa', 'taa', 'msaa', 'msaa']);
   });
 
   it('a scene into the canvas: scene target → depth meter → output pass → onOutput (both paths)', () => {
@@ -334,6 +334,122 @@ describe('lamp reach in large cavities', () => {
   });
 });
 
+describe('frame output: temporal anti-aliasing', () => {
+  const scene = () => { const s = new THREE.Scene(); s.name = 'scene'; return s; };
+  const camera = () => {
+    const c = new THREE.PerspectiveCamera(70, 4 / 3, 1e-4, 60);
+    c.position.set(0.1, 1.5, 0.4);
+    c.updateMatrixWorld();
+    return c;
+  };
+
+  it('jitter: 8 Halton (2, 3) positions inside the pixel, mean ≈ 0, all distinct', () => {
+    expect(TAA_JITTER.length).toBe(8);
+    for (const [x, y] of TAA_JITTER) {
+      expect(Math.abs(x)).toBeLessThan(0.5);
+      expect(Math.abs(y)).toBeLessThan(0.5);
+    }
+    const mx = TAA_JITTER.reduce((a, j) => a + j[0], 0) / 8, my = TAA_JITTER.reduce((a, j) => a + j[1], 0) / 8;
+    expect(Math.abs(mx)).toBeLessThan(0.07);
+    expect(Math.abs(my)).toBeLessThan(0.07);
+    expect(new Set(TAA_JITTER.map((j) => j.join())).size).toBe(8);
+  });
+
+  it('scene (jittered) → depth meter → resolve into the history → copy; the camera keeps its plain projection', () => {
+    const { r, ev } = fakeRenderer();
+    const out = installOutput(r, (render) => new FrameOutput(r, render));
+    out.setMode('taa');
+    const cam = camera();
+    const plain = cam.projectionMatrix.clone();
+    // the scene pass sees a projection shifted by less than a pixel
+    const seen: THREE.Matrix4[] = [];
+    const orig = (out as unknown as { renderFn: (s: THREE.Object3D, c: THREE.Camera) => void }).renderFn;
+    (out as unknown as { renderFn: (s: THREE.Object3D, c: THREE.Camera) => void }).renderFn = (s, c) => {
+      if (s.name === 'scene') seen.push((c as THREE.PerspectiveCamera).projectionMatrix.clone());
+      orig(s, c);
+    };
+    for (let i = 0; i < 3; i++) r.render(scene(), cam);
+    const renders = ev.filter((e) => e[0].startsWith('render:')).map((e) => e[0]);
+    expect(renders.slice(0, 4)).toEqual(['render:scene', 'render:output:depth-meter', 'render:output:taa', 'render:output:copy']);
+    expect(cam.projectionMatrix.equals(plain)).toBe(true);
+    expect(seen.length).toBe(3);
+    for (let i = 0; i < 3; i++) {
+      const e = seen[i].elements, p = plain.elements;
+      expect(e[8] - p[8]).toBeCloseTo((2 * TAA_JITTER[i][0]) / 640, 12);
+      expect(e[9] - p[9]).toBeCloseTo((2 * TAA_JITTER[i][1]) / 480, 12);
+      expect(e[0]).toBe(p[0]);
+    }
+    // ping-pong half-float history targets, the resolve reads one and writes the other
+    const taa = ev.filter((e) => e[0] === 'render:output:taa').map((e) => e[1] as THREE.WebGLRenderTarget);
+    expect(taa[0]).not.toBe(taa[1]);
+    expect(taa[0]).toBe(taa[2]);
+    expect(taa[0].texture.type).toBe(THREE.HalfFloatType);
+    expect(out.taaFrames).toBe(3);
+    out.dispose();
+  });
+
+  it('the history restarts on a cut (large turn), after resetHistory and when the size changes', () => {
+    let w = 320;
+    const { r } = fakeRenderer();
+    (r as unknown as { getDrawingBufferSize: (v: THREE.Vector2) => THREE.Vector2 }).getDrawingBufferSize = (v) => v.set(w, 200);
+    const out = installOutput(r, (render) => new FrameOutput(r, render));
+    out.setMode('taa');
+    const cam = camera();
+    r.render(scene(), cam);
+    r.render(scene(), cam);
+    expect(out.taaFrames).toBe(2);
+    // a slow turn keeps it
+    cam.rotateY(0.05); cam.updateMatrixWorld();
+    r.render(scene(), cam);
+    expect(out.taaFrames).toBe(3);
+    // a cut (teleport-like turn) restarts it
+    cam.rotateY(TAA.maxTurn * 1.5); cam.updateMatrixWorld();
+    r.render(scene(), cam);
+    expect(out.taaFrames).toBe(1);
+    out.resetHistory();
+    r.render(scene(), cam);
+    expect(out.taaFrames).toBe(1);
+    r.render(scene(), cam);
+    w = 400;
+    r.render(scene(), cam);
+    expect(out.taaFrames).toBe(1);
+    out.dispose();
+  });
+
+  it('falls back to FXAA without renderable half-float targets; other paths release the history', () => {
+    const { r, ev } = fakeRenderer();
+    (r as unknown as { extensions: { has(n: string): boolean } }).extensions = { has: () => false };
+    const out = installOutput(r, (render) => new FrameOutput(r, render));
+    out.setMode('taa');
+    r.render(scene(), camera());
+    expect(ev.filter((e) => e[0].startsWith('render:')).map((e) => e[0])).toEqual(['render:scene', 'render:output:depth-meter', 'render:output:fxaa']);
+    out.dispose();
+
+    const f2 = fakeRenderer();
+    const out2 = installOutput(f2.r, (render) => new FrameOutput(f2.r, render));
+    out2.setMode('taa');
+    f2.r.render(scene(), camera());
+    const hist = f2.ev.find((e) => e[0] === 'render:output:taa')![1] as THREE.WebGLRenderTarget;
+    let disposed = 0;
+    hist.addEventListener('dispose', () => disposed++);
+    out2.setMode('msaa');
+    f2.r.render(scene(), camera());
+    expect(disposed).toBe(1);
+    out2.dispose();
+  });
+
+  it('the resolve shader: reprojection from depth, disocclusion test, variance clipping, history depth out', () => {
+    expect(TAA_FRAG).toContain('uRel * vec4( vp, 1.0 )');
+    expect(TAA_FRAG).toContain('uPrevProj * pv');
+    expect(TAA_FRAG).toContain('dPrev >= dExp - uDepthTol - spread');
+    expect(TAA_FRAG).toContain('taaYCoCg');
+    expect(TAA_FRAG).toContain('gl_FragColor = vec4( taaRgb( res ), dNow );');
+    expect(/[^\x00-\x7f]/.test(TAA_FRAG)).toBe(false);
+    expect(TAA.alpha).toBeGreaterThan(0.05);
+    expect(TAA.alpha).toBeLessThan(0.2);
+  });
+});
+
 describe('relief noise: gradient table', () => {
   it('holds the PCG3D gradients of one period quantised to 8 bits; the shader fetches it with a mask', () => {
     const t = gradientTable();
@@ -352,13 +468,18 @@ describe('relief noise: gradient table', () => {
     const b = noised(GRAD_N, 3, 4, 1e-6, 0.3, 0.6)[0];
     expect(Math.abs(a - b)).toBeLessThan(1e-4);
     expect(noised(-1, 3, 4, 0.2, 0.3, 0.6)).toEqual(noised(GRAD_N - 1, 3, 4, 0.2, 0.3, 0.6));
-    expect(TISSUE_FRAG_PARS).toContain('uniform sampler3D uTsGrad;');
-    expect(TISSUE_FRAG_PARS).toContain(`#define TS_GRAD_MASK ${GRAD_N - 1}`);
-    expect(TISSUE_FRAG_PARS).toContain('texelFetch( uTsGrad');
-    expect(TISSUE_FRAG_PARS).not.toContain('tsPcg3d');
   });
 
-  it('the materials share one 3D texture of the table (nearest, no mipmaps)', () => {
+  it('the shader samples the baked slice (no per-fragment gradient fetches or hashing)', () => {
+    expect(TISSUE_FRAG_PARS).toContain('uniform sampler2D uTsNoise;');
+    expect(TISSUE_FRAG_PARS).toContain(`#define TS_NOISE_MASK ${NOISE_P - 1}`);
+    expect(TISSUE_FRAG_PARS).toContain('textureLod( uTsNoise');
+    expect(TISSUE_FRAG_PARS).not.toContain('texelFetch');
+    expect(TISSUE_FRAG_PARS).not.toContain('tsPcg3d');
+    expect(TISSUE_FRAG_PARS).not.toContain('tsNoised');
+  });
+
+  it('the materials share one mipmapped, tileable 2D texture of the baked slice', () => {
     const tm = new TissueMaterials({ tissues: TISSUES } as unknown as Anatomy);
     const sh = {
       vertexShader: THREE.ShaderLib.physical.vertexShader,
@@ -366,12 +487,20 @@ describe('relief noise: gradient table', () => {
       uniforms: THREE.UniformsUtils.clone(THREE.ShaderLib.physical.uniforms) as Record<string, { value: unknown }>,
     };
     tm.layers.organs.onBeforeCompile(sh as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
-    const tex = sh.uniforms.uTsGrad.value as THREE.Data3DTexture;
-    expect(tex).toBeInstanceOf(THREE.Data3DTexture);
-    expect([tex.image.width, tex.image.height, tex.image.depth]).toEqual([GRAD_N, GRAD_N, GRAD_N]);
-    expect(tex.magFilter).toBe(THREE.NearestFilter);
-    expect(tex.generateMipmaps).toBe(false);
-    expect(tex.image.data).toBe(gradientTable());
+    const tex = sh.uniforms.uTsNoise.value as THREE.DataTexture;
+    expect(tex).toBeInstanceOf(THREE.DataTexture);
+    expect([tex.image.width, tex.image.height]).toEqual([NOISE_SIZE, NOISE_SIZE]);
+    expect(tex.magFilter).toBe(THREE.LinearFilter);
+    expect(tex.minFilter).toBe(THREE.LinearMipmapLinearFilter);
+    expect(tex.wrapS).toBe(THREE.RepeatWrapping);
+    expect(tex.wrapT).toBe(THREE.RepeatWrapping);
+    expect(tex.generateMipmaps).toBe(true);
+    expect(tex.image.data).toBe(bakeNoiseSlice());
+    expect(sh.uniforms.uTsGrad).toBeUndefined();
+    // every layer material shares the same texture
+    const sh2 = { ...sh, uniforms: THREE.UniformsUtils.clone(THREE.ShaderLib.physical.uniforms) as Record<string, { value: unknown }> };
+    tm.layers.skeleton.onBeforeCompile(sh2 as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+    expect(sh2.uniforms.uTsNoise.value).toBe(tex);
     tm.dispose();
   });
 });

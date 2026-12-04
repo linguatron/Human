@@ -143,7 +143,8 @@ describe('LodManager (in-thread mesher)', () => {
 
     lod.dispose();
     expect(scene.children.some((o) => o.name === 'lod-chunks')).toBe(false);
-  }, 120000);
+    // (the 2:1 balance meshes a few more nodes on the way: in-thread under load this takes 1–2 min)
+  }, 300000);
 });
 
 describe('LodManager: screen-space error, triangle budget, occlusion', () => {
@@ -428,4 +429,242 @@ describe('LodManager: line of sight, seams of transparent layers', () => {
     expect(body.every((c) => c.triangles === c.coreTriangles(true))).toBe(true);
     lod.dispose();
   }, 120000);
+});
+
+describe('LodManager: 2:1 balance, still frames', () => {
+  const quality = QUALITY.find((q) => q.id === 'low')!;
+  type Node = { depth: number; ix: number; iy: number; iz: number; children: Node[] | null; inView: boolean; los: boolean; min: number[]; size: number;
+    slots: { sel: number; empty: boolean; hid: number; held: number; chunk: unknown }[] };
+  type Bal = { nodes: Map<number, Node>; dims: number[]; frame: number; shown: unknown[]; shownNodes: Node[]; shownLayers: number[]; tops: Node[] };
+  const K = 16384;
+  /** Deepest existing node containing the cell (d, x, y, z) of the octree grid (null outside). */
+  const deepest = (B: Bal, d: number, x: number, y: number, z: number): Node | null => {
+    if (x < 0 || y < 0 || z < 0 || x >= B.dims[0] << d || y >= B.dims[1] << d || z >= B.dims[2] << d) return null;
+    for (;;) {
+      const m = B.nodes.get(((d * K + x) * K + y) * K + z);
+      if (m) return m;
+      if (d === 0) return null;
+      d--; x >>= 1; y >>= 1; z >>= 1;
+    }
+  };
+  const offsets = [...Array(27).keys()].filter((o) => o !== 13).map((o) => [(o % 3) - 1, (((o / 3) | 0) % 3) - 1, ((o / 9) | 0) - 1]);
+  /** Every leaf: each of its 26 neighbour regions exists at least one level above it (where both
+   *  may have surface in a common layer: an empty region has no seam and merges freely). */
+  function treeGaps(B: Bal): number {
+    let bad = 0;
+    for (const n of B.nodes.values()) {
+      if (n.children) continue;
+      for (const [dx, dy, dz] of offsets) {
+        const m = deepest(B, n.depth, n.ix + dx, n.iy + dy, n.iz + dz);
+        if (m && m.depth < n.depth - 1 && n.slots.some((s, L) => !s.empty && !m.slots[L].empty)) bad++;
+      }
+    }
+    return bad;
+  }
+  /** Shown chunks in view and in sight next to a chunk of the same layer shown ≥ 2 levels coarser. */
+  function shownGaps(B: Bal): number {
+    let bad = 0;
+    for (let i = 0; i < B.shownNodes.length; i++) {
+      const n = B.shownNodes[i], L = B.shownLayers[i];
+      if (!n.inView || !n.los) continue;
+      for (const [dx, dy, dz] of offsets) {
+        // the node that shows layer L across this side
+        const p = [0, 1, 2].map((a) => n.min[a] + (([dx, dy, dz][a] < 0) ? -1e-6 : ([dx, dy, dz][a] > 0) ? n.size + 1e-6 : n.size / 2));
+        let m: Node | null = null;
+        for (const t of B.tops) {
+          if (p[0] < t.min[0] || p[1] < t.min[1] || p[2] < t.min[2] || p[0] >= t.min[0] + t.size || p[1] >= t.min[1] + t.size || p[2] >= t.min[2] + t.size) continue;
+          let c: Node | null = t;
+          while (c) {
+            if (c.slots[L].sel === B.frame) { m = c.slots[L].chunk ? c : null; break; }
+            if (!c.children) { c = null; break; }
+            const h: number = c.size / 2;
+            const k: number = (p[0] >= c.min[0] + h ? 1 : 0) | (p[1] >= c.min[1] + h ? 2 : 0) | (p[2] >= c.min[2] + h ? 4 : 0);
+            c = c.children[k];
+          }
+        }
+        if (m && m.inView && m.los && m.depth < n.depth - 1) bad++;
+      }
+    }
+    return bad;
+  }
+
+  it('keeps neighbouring nodes within one level, in the octree and on screen, while flying past the skin', async () => {
+    const scene = new THREE.Scene();
+    const state = new AppState();
+    state.xray = true;
+    const lod = new LodManager({ scene, anatomy: anatomy(), materials: materials(), quality, workers: 1 });
+    const B = lod as unknown as Bal;
+    const cam = new THREE.PerspectiveCamera(70, 1, 0.0005, 50);
+    cam.position.set(0, 1, 3);
+    cam.lookAt(0, 1, 0);
+    await settle(lod, cam, state);
+    // a fast flight close along the skin: the LOD lags behind; check every frame
+    let worstTree = 0, worstShown = 0;
+    for (let i = 0; i < 160; i++) {
+      const t = i / 160;
+      cam.position.set(0.02 * Math.sin(6 * t), 0.75 + 0.5 * t, 0.158);
+      cam.lookAt(0, 0.8 + 0.5 * t, 0);
+      lod.update(cam, state);
+      worstTree = Math.max(worstTree, treeGaps(B));
+      worstShown = Math.max(worstShown, shownGaps(B));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await settle(lod, cam, state);
+    expect(Math.max(...[...B.nodes.values()].map((n) => n.depth))).toBeGreaterThanOrEqual(4);
+    expect(worstTree).toBe(0);
+    expect(treeGaps(B)).toBe(0);
+    expect(shownGaps(B)).toBe(0);
+    expect(worstShown).toBeLessThanOrEqual(2);
+    // flying away merges back, still balanced
+    cam.position.set(0, 1, 1.2);
+    cam.lookAt(0, 1, 0);
+    await settle(lod, cam, state);
+    expect(treeGaps(B)).toBe(0);
+    lod.dispose();
+  }, 240000);
+
+  it('still frames: the same camera with nothing new skips the walk, any change runs it', async () => {
+    const scene = new THREE.Scene();
+    const state = new AppState();
+    const lod = new LodManager({ scene, anatomy: anatomy(), materials: materials(), quality, workers: 1 });
+    const L = lod as unknown as { frame: number; visit: (...a: unknown[]) => void };
+    const cam = new THREE.PerspectiveCamera(70, 1, 0.001, 50);
+    cam.position.set(0.03, 1.0, 0.2);
+    cam.lookAt(0, 1, 0);
+    await settle(lod, cam, state);
+    for (let i = 0; i < 4; i++) lod.update(cam, state);
+    let visits = 0;
+    const orig = L.visit;
+    L.visit = function (this: unknown, ...a: unknown[]) { visits++; return orig.apply(this, a); };
+    const f0 = L.frame, shown0 = lod.stats();
+    for (let i = 0; i < 10; i++) lod.update(cam, state);
+    expect(visits).toBe(0);
+    expect(L.frame).toBe(f0);
+    expect(lod.stats()).toEqual(shown0);
+    // a turn of the camera: full update
+    cam.lookAt(0, 1.05, 0);
+    lod.update(cam, state);
+    expect(visits).toBeGreaterThan(0);
+    expect(L.frame).toBe(f0 + 1);
+    // a layer switch: full update
+    visits = 0;
+    for (let i = 0; i < 3; i++) lod.update(cam, state);
+    const v0 = visits;
+    lod.setLayerVisible('skeleton', false);
+    lod.update(cam, state);
+    expect(visits).toBeGreaterThan(v0);
+    L.visit = orig;
+    lod.dispose();
+  }, 120000);
+});
+
+describe('LodManager: display balance and teleport arrivals', () => {
+  const quality = QUALITY.find((q) => q.id === 'low')!;
+  type Slot = { rch: number; dn: number; empty: boolean; res: number; chunk: unknown; hid: number; held: number };
+  type Node = { depth: number; children: Node[] | null; up: Node | null; inView: boolean; los: boolean; slots: Slot[]; blkFrame: number };
+  type Priv = {
+    frame: number; nodes: Map<number, Node>; arriveUntil: number; lead: unknown;
+    arriving(): boolean; balancedDown(n: Node, L: number): boolean; neighbours(n: Node): (Node | null)[];
+  };
+
+  it('waits for coarser neighbours only outside arrivals, never takes a refinement back, marks the blockers', async () => {
+    const scene = new THREE.Scene();
+    const state = new AppState();
+    state.xray = true;
+    const lod = new LodManager({ scene, anatomy: anatomy(), materials: materials(), quality, workers: 1 });
+    const P = lod as unknown as Priv;
+    const cam = new THREE.PerspectiveCamera(70, 1, 0.0005, 50);
+    cam.position.set(0.0, 1.0, 0.17);
+    cam.lookAt(0, 1, 0);
+    await settle(lod, cam, state);
+    lod.update(cam, state);
+    const L = LAYERS.indexOf('body');
+    // a node shown with its children (in view) next to a neighbour region of the same depth
+    const f = P.frame;
+    const n = [...P.nodes.values()].find((x) => x.children && x.inView && x.los && x.slots[L].dn === f && x.slots[L].chunk &&
+      P.neighbours(x).some((m) => m && m.depth === x.depth && m.inView && m.los && !m.slots[L].empty && m.up))!;
+    expect(n).toBeTruthy();
+    const m = P.neighbours(n).find((y) => y && y.depth === n.depth && y.inView && y.los && !y.slots[L].empty && y.up)!;
+    expect(P.balancedDown(n, L)).toBe(true);
+    // the neighbour's region shown coarser (not reached by the display walk this frame or the last)
+    const saved = m.slots[L].rch;
+    m.slots[L].rch = f - 5;
+    for (let a = m.up; a; a = a.up) if (a.slots[L].rch === f) { a.slots[L].rch = f - 5; }
+    let shower = m.up!;
+    // the top node stays reached (it shows the region)
+    while (shower.up) shower = shower.up;
+    shower.slots[L].rch = f;
+    // shown finer last frame: kept (no pop), the blocker is marked
+    expect(P.balancedDown(n, L)).toBe(true);
+    expect(shower.blkFrame).toBe(f);
+    // a new refinement waits
+    n.slots[L].dn = f - 5;
+    shower.blkFrame = -1;
+    expect(P.balancedDown(n, L)).toBe(false);
+    expect(shower.blkFrame).toBe(f);
+    // during a teleport arrival (prefetch → arrivalProgress reports 1) it does not wait
+    expect(P.arriving()).toBe(false);
+    lod.prefetch([0, 1.0, 0.16], [0, 1, 0], 0.01);
+    expect(P.arriving()).toBe(true);
+    expect(P.balancedDown(n, L)).toBe(true);
+    P.lead = null;
+    expect(P.arriving()).toBe(true); // (until the view is complete, at most ARRIVE_MS)
+    // the settled view is complete: the fade-in starts, the balance is back
+    expect(lod.arrivalProgress()).toBe(1);
+    expect(P.arriving()).toBe(false);
+    expect(P.balancedDown(n, L)).toBe(false);
+    m.slots[L].rch = saved;
+    lod.dispose();
+  }, 240000);
+
+  it('a teleport arrival refines the target without the 2:1 balance, which catches up once the view is shown', async () => {
+    type T = { nodes: Map<number, Node & { ix: number; iy: number; iz: number }>; dims: number[]; unbalanced: boolean };
+    const K = 16384;
+    const gaps = (B: T): number => {
+      let bad = 0;
+      for (const n of B.nodes.values()) {
+        if (n.children) continue;
+        for (let o = 0; o < 27; o++) {
+          if (o === 13) continue;
+          let d = n.depth, x = n.ix + (o % 3) - 1, y = n.iy + (((o / 3) | 0) % 3) - 1, z = n.iz + ((o / 9) | 0) - 1;
+          if (x < 0 || y < 0 || z < 0 || x >= B.dims[0] << d || y >= B.dims[1] << d || z >= B.dims[2] << d) continue;
+          let m = B.nodes.get(((d * K + x) * K + y) * K + z);
+          while (!m && d > 0) { d--; x >>= 1; y >>= 1; z >>= 1; m = B.nodes.get(((d * K + x) * K + y) * K + z); }
+          if (m && m.depth < n.depth - 1 && n.slots.some((s, Ly) => !s.empty && !m!.slots[Ly].empty)) bad++;
+        }
+      }
+      return bad;
+    };
+    const scene = new THREE.Scene();
+    const state = new AppState();
+    state.xray = true;
+    const lod = new LodManager({ scene, anatomy: anatomy(), materials: materials(), quality, workers: 1 });
+    const B = lod as unknown as T & Priv;
+    const cam = new THREE.PerspectiveCamera(70, 1, 0.0005, 50);
+    cam.position.set(0, 1, 3);
+    cam.lookAt(0, 1, 0);
+    await settle(lod, cam, state);
+    // teleport close to the skin: the fade-out (old pose), the jump, the hold until the view is complete
+    const pos: [number, number, number] = [0.0, 1.02, 0.158], look: [number, number, number] = [0, 1.02, 0];
+    lod.prefetch(pos, look, 0.002);
+    for (let i = 0; i < 6; i++) { lod.update(cam, state); await new Promise((r) => setTimeout(r, 0)); }
+    cam.position.set(...pos);
+    cam.lookAt(...look);
+    let arrived = false;
+    for (let i = 0; i < 4000 && !arrived; i++) {
+      lod.update(cam, state);
+      arrived = lod.arrivalProgress(cam.position) >= 1;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(arrived).toBe(true);
+    expect(Math.max(...[...B.nodes.values()].map((n) => n.depth))).toBeGreaterThanOrEqual(4);
+    // the arrival split without balancing; the next update balances the tree
+    expect(B.unbalanced || gaps(B) === 0).toBe(true);
+    lod.update(cam, state);
+    expect(B.unbalanced).toBe(false);
+    expect(gaps(B)).toBe(0);
+    await settle(lod, cam, state);
+    expect(gaps(B)).toBe(0);
+    lod.dispose();
+  }, 300000);
 });

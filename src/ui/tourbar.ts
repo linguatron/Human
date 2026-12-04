@@ -53,7 +53,7 @@ export class TourBar {
     this.pauseBtn = h('button', { class: 'hv-btn hv-tb-btn', type: 'button', title: 'P', onclick: () => this.a.pause() }, icon('pause', 16), this.pauseLabel);
     this.nextBtn = h('button', { class: 'hv-btn hv-btn-primary hv-tb-btn hv-tb-next', type: 'button', title: '→', onclick: () => this.a.next() },
       this.nextLabel, icon('next', 16));
-    this.cardBtn = h('button', { class: 'hv-btn hv-tb-btn', type: 'button', title: 'I', onclick: () => this.a.card() }, icon('info', 16),
+    this.cardBtn = h('button', { class: 'hv-btn hv-tb-btn', type: 'button', title: 'Подробнее — I', 'aria-label': 'Подробнее: карточка структуры', onclick: () => this.a.card() }, icon('info', 16),
       h('span', { class: 'hv-tb-label' }, 'Подробнее'));
     const speed = h('div', { class: 'hv-tb-speed', role: 'radiogroup', 'aria-label': 'Скорость экскурсии ([ и ])' });
     for (const k of TOUR_SPEEDS) {
@@ -82,7 +82,8 @@ export class TourBar {
     this.hint = h('div', { class: 'hv-tb-hint' },
       h('kbd', { class: 'hv-kbd' }, 'W'), h('kbd', { class: 'hv-kbd' }, 'A'), h('kbd', { class: 'hv-kbd' }, 'S'), h('kbd', { class: 'hv-kbd' }, 'D'),
       ', мышь в полёте или ', h('kbd', { class: 'hv-kbd' }, 'Esc'), ' — взять управление · ',
-      h('kbd', { class: 'hv-kbd' }, 'P'), ' пауза · ', h('kbd', { class: 'hv-kbd' }, '→'), ' далее');
+      h('kbd', { class: 'hv-kbd' }, 'P'), ' пауза · ', h('kbd', { class: 'hv-kbd' }, '→'), ' далее · ',
+      h('kbd', { class: 'hv-kbd' }, 'F6'), ' кнопки');
     this.body = h('div', { class: 'hv-tb-body', 'aria-live': 'polite', 'aria-atomic': 'true' }, this.kicker, this.stopName, this.text);
     this.el = h('section', { class: 'hv-tourbar hv-glass', 'aria-label': 'Экскурсия', hidden: true },
       h('div', { class: 'hv-tb-head' },
@@ -151,6 +152,8 @@ export class TourBar {
     setFlag(this.hint, 'hidden', done);
 
     setText(this.pauseLabel, v.paused ? 'Продолжить' : 'Пауза');
+    // (the label is hidden on narrow screens: the button keeps its name)
+    this.pauseBtn.setAttribute('aria-label', v.paused ? 'Продолжить (P)' : 'Пауза (P)');
     const pi = v.paused ? 'play' : 'pause';
     if (this.pauseBtn.dataset.icon !== pi) {
       this.pauseBtn.dataset.icon = pi;

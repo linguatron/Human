@@ -71,13 +71,10 @@ export function pcg3d(x: number, y: number, z: number): [number, number, number]
 
 /**
  * Lattice gradients of the relief noise: a periodic table (GRAD_N³ lattice points, RGBA8: x, y, z
- * as unorm8 of (g + 1) / 2, alpha unused) uploaded as a 3D texture; the shader fetches the 8
- * corners of a cell with texelFetch at (cell & (GRAD_N − 1)). Hashing every corner per fragment
- * (PCG3D: ~24 integer ops per corner, ~1/3 of the relief cost and the relief is ~80 % of the GPU
- * time inside the body) cost more than the eight fetches. The table holds the same PCG3D gradients
- * (quantised to 8 bits) for the cells of one period; the pattern repeats every GRAD_N cells of a
- * band, i.e. every ≈ 1.6 screen heights of its coarsest visible band (and bands of other levels
- * never line up with it), so no tiling is visible.
+ * as unorm8 of (g + 1) / 2, alpha unused) of PCG3D gradients quantised to 8 bits. The noise built
+ * on it (noised) is what the shader's baked slice holds (bakeNoiseSlice); the pattern repeats every
+ * GRAD_N cells of a band, i.e. every ≈ 1.6 screen heights of its coarsest visible band, so no
+ * tiling is visible.
  */
 export const GRAD_N = 64;
 const GRAD_MASK = GRAD_N - 1;
@@ -152,4 +149,154 @@ export function bandNoise(
     frac[i] = r(q - qi);
   }
   return noised(cell[0], cell[1], cell[2], frac[0], frac[1], frac[2]);
+}
+
+// ───────────────────────── baked relief noise (what the shader samples) ─────────────────────────
+
+/**
+ * Baked relief noise. Evaluating the analytic band noise per fragment (8 gradient fetches + ~180
+ * ALU per noise, up to 3 noises per band for the skin, 2–3 bands) was ≈ 65–85 % of the GPU time
+ * inside the body. The shader instead samples a baked, tileable 2D slice of the SAME noise
+ * (noised(), period NOISE_P = GRAD_N cells, NOISE_R texels per cell, RGBA8 with mipmaps) in three
+ * axis-aligned projections blended by the surface normal (triplanar, variance-preserving weights):
+ * 1–3 filtered fetches per noise. The slice is taken at the depth fraction NOISE_Z, where its
+ * statistics match the 3D noise (rms 0.190 vs 0.191, gradient rms 0.500 vs 0.498, share above the
+ * pore threshold 1.7 % vs 1.7 %). Anisotropic variants (furrows, fibres) scale the projected axes as
+ * before; the lattice stays exact at every scale (integer cell index & mask + fraction).
+ * Bilinear reconstruction at 8 texels per cell: ≈ 3 % rms value error, 5 % gradient error.
+ */
+export const NOISE_P = GRAD_N;
+/** Texels per lattice cell of the baked slice. */
+export const NOISE_R = 8;
+/** Side of the baked slice texture (texels). */
+export const NOISE_SIZE = NOISE_P * NOISE_R;
+/** Lattice depth (fraction of a cell) of the baked slice: statistics match the 3D noise there. */
+export const NOISE_Z = 0.26;
+/** Gradient encoding range of the baked slice: byte = (g / NOISE_G · 0.5 + 0.5) · 255. */
+export const NOISE_G = 3;
+
+let noiseSlice: Uint8Array | null = null;
+
+/**
+ * The baked slice (NOISE_SIZE² RGBA8, x fastest): R = value·0.5+0.5, G/B = d/dx, d/dy encoded with
+ * NOISE_G; texel (i, j) holds the noise at lattice point ((i + ½) / NOISE_R, (j + ½) / NOISE_R,
+ * NOISE_Z), so a REPEAT-wrapped bilinear lookup at uv = lattice / NOISE_P reconstructs it. Built
+ * once (≈ 20–40 ms).
+ */
+export function bakeNoiseSlice(): Uint8Array {
+  if (noiseSlice) return noiseSlice;
+  const N = NOISE_SIZE, R = NOISE_R;
+  // gradients of the two lattice layers z = 0 and z = 1 as floats (the gradient table's values,
+  // quantised the same way)
+  const G = new Float32Array(GRAD_N * GRAD_N * 2 * 3);
+  const k = 2 / 16777215;
+  for (let z = 0; z < 2; z++)
+    for (let y = 0; y < GRAD_N; y++)
+      for (let x = 0; x < GRAD_N; x++) {
+        const h = pcg3d(x, y, z), d = ((z * GRAD_N + y) * GRAD_N + x) * 3;
+        for (let i = 0; i < 3; i++) G[d + i] = Math.round((((h[i] >>> 8) * k - 1) + 1) * 127.5) / 127.5 - 1;
+      }
+  const fz = NOISE_Z;
+  const uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+  const out = new Uint8Array(N * N * 4);
+  const enc = (v: number, s: number) => Math.max(0, Math.min(255, Math.round((v / s * 0.5 + 0.5) * 255)));
+  for (let j = 0; j < N; j++) {
+    const py = (j + 0.5) / R, iy = Math.floor(py), fy = py - iy;
+    const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10), duy = 30 * fy * fy * (fy * (fy - 2) + 1);
+    const y0 = iy & GRAD_MASK, y1 = (iy + 1) & GRAD_MASK;
+    for (let i = 0; i < N; i++) {
+      const px = (i + 0.5) / R, ix = Math.floor(px), fx = px - ix;
+      const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), dux = 30 * fx * fx * (fx * (fx - 2) + 1);
+      const x0 = ix & GRAD_MASK, x1 = (ix + 1) & GRAD_MASK;
+      // corner values dot(g, f - c) and gradient blend, layer z = 0 (c.z = 0) and z = 1 (c.z = 1)
+      let v = 0, gx = 0, gy = 0;
+      for (let cz = 0; cz < 2; cz++) {
+        const wz = cz ? uz : 1 - uz, rz = fz - cz;
+        for (let cy = 0; cy < 2; cy++) {
+          const yy = cy ? y1 : y0, ry = fy - cy, wy = cy ? uy : 1 - uy, dwy = cy ? duy : -duy;
+          for (let cx = 0; cx < 2; cx++) {
+            const xx = cx ? x1 : x0, rx = fx - cx, wx = cx ? ux : 1 - ux, dwx = cx ? dux : -dux;
+            const d = ((cz * GRAD_N + yy) * GRAD_N + xx) * 3;
+            const c = G[d] * rx + G[d + 1] * ry + G[d + 2] * rz;
+            v += wx * wy * wz * c;
+            gx += wz * (dwx * wy * c + wx * wy * G[d]);
+            gy += wz * (wx * dwy * c + wx * wy * G[d + 1]);
+          }
+        }
+      }
+      const o = (j * N + i) * 4;
+      out[o] = enc(v, 1);
+      out[o + 1] = enc(gx, NOISE_G);
+      out[o + 2] = enc(gy, NOISE_G);
+      out[o + 3] = 255;
+    }
+  }
+  noiseSlice = out;
+  return out;
+}
+
+/** Triplanar weights of the baked noise for a unit normal (|n|⁴, small ones dropped, Σw² = 1). */
+export function triplanarWeights(n: readonly number[]): [number, number, number] {
+  let w = n.map((c) => c * c * c * c);
+  const s = w[0] + w[1] + w[2];
+  w = w.map((c) => Math.max(c / s - TRI_DROP, 0));
+  const l = Math.hypot(w[0], w[1], w[2]);
+  return [w[0] / l, w[1] / l, w[2] / l];
+}
+/** Triplanar weights below this share are dropped (the projection is not sampled). */
+export const TRI_DROP = 0.02;
+
+/** Uv offsets of the three projections (decorrelate them), as in the shader. */
+export const TRI_OFFSETS: readonly (readonly [number, number])[] = [[0, 0], [0.37, 0.61], [0.73, 0.19]];
+
+/** Bilinear REPEAT lookup of the baked slice at uv (decoded: value, d/du, d/dv). */
+export function sampleSlice(u: number, v: number): [number, number, number] {
+  const t = bakeNoiseSlice(), N = NOISE_SIZE;
+  const x = u * N - 0.5, y = v * N - 0.5;
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  const r = [0, 0, 0];
+  for (let c = 0; c < 4; c++) {
+    const xx = ((x0 + (c & 1)) % N + N) % N, yy = ((y0 + (c >> 1)) % N + N) % N;
+    const w = (c & 1 ? fx : 1 - fx) * (c >> 1 ? fy : 1 - fy);
+    const o = (yy * N + xx) * 4;
+    r[0] += w * (t[o] / 255 * 2 - 1);
+    r[1] += w * (t[o + 1] / 255 * 2 - 1) * NOISE_G;
+    r[2] += w * (t[o + 2] / 255 * 2 - 1) * NOISE_G;
+  }
+  return [r[0], r[1], r[2]];
+}
+
+/**
+ * Reference of the shader's `tsBand` (baked, triplanar): noise of integer level `lvl` (frequency
+ * 2^lvl per axis, times 2^ax[i]) at world point camHi + local with triplanar weights `w`
+ * (triplanarWeights of the world normal). Returns [value, gradient in units of 2^lvl].
+ * `f32 = true` emulates float32 arithmetic of the lattice computation like the GPU.
+ */
+export function bandNoiseBaked(
+  lvl: number, ax: [number, number, number], camHi: number[], local: number[], w: readonly number[], f32 = false,
+): [number, number, number, number] {
+  const r: F = f32 ? Math.fround : id;
+  const p = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const f = Math.pow(2, lvl + ax[i]);
+    const A = r(r(camHi[i]) * f);
+    const Ai = Math.floor(A);
+    const q = r(r(A - Ai) + r(r(local[i]) * f));
+    const qi = Math.floor(q);
+    // (cell & mask) in two's complement, like the GLSL
+    const cell = ((Ai + qi) % NOISE_P + NOISE_P) % NOISE_P;
+    p[i] = (cell + r(q - qi)) / NOISE_P;
+  }
+  const sc = ax.map((a) => Math.pow(2, a));
+  const out: [number, number, number, number] = [0, 0, 0, 0];
+  const add = (k: number, s: [number, number, number], ia: number, ib: number) => {
+    out[0] += w[k] * s[0];
+    out[1 + ia] += w[k] * s[1] * sc[ia];
+    out[1 + ib] += w[k] * s[2] * sc[ib];
+  };
+  // X-facing projection: (y, z); Y-facing: (z, x); Z-facing: (x, y)
+  if (w[0] > 0) add(0, sampleSlice(p[1] + TRI_OFFSETS[0][0], p[2] + TRI_OFFSETS[0][1]), 1, 2);
+  if (w[1] > 0) add(1, sampleSlice(p[2] + TRI_OFFSETS[1][0], p[0] + TRI_OFFSETS[1][1]), 2, 0);
+  if (w[2] > 0) add(2, sampleSlice(p[0] + TRI_OFFSETS[2][0], p[1] + TRI_OFFSETS[2][1]), 0, 1);
+  return out;
 }

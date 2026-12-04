@@ -19,10 +19,11 @@ const T = 'nasal_mucosa';
 
 /** Left sinus cavity (without the duct). */
 export function frontalSinusShapeL(): SdfNode {
-  const { vertical: v, lateral: l } = FRONTAL_SINUS;
+  const { vertical: v, lateral: l, floor: f } = FRONTAL_SINUS;
   return S.smooth(0.003,
     S.ellipsoid(v.c, v.r, { t: T, m: frameY(norm([0, 1, v.lean])) }),
     S.ellipsoid(l.c, l.r, { t: T }),
+    S.ellipsoid(f.c, f.r, { t: T }),
   );
 }
 
@@ -35,11 +36,11 @@ export function frontalSinusShape(): SdfNode {
 /** Catmull-Rom samples per control segment of the duct's centreline (the duct tube and its funnel). */
 const DUCT_SMOOTH = 3;
 /**
- * Mouth of the duct: from the centreline sample `from` (y ≈ 1.634, 26 mm above the opening, still in
- * bone ≥ 1.7 mm from the nasal cavity) down to the opening the funnel widens from the duct radius to
- * `r` (quadratically: most of the widening is in the last centimetre).
+ * Mouth of the duct: from the centreline sample `from` (y ≈ 1.624, 10 mm above the opening, in the
+ * lateral nasal wall ≥ 1.5 mm from the nasal cavity) down to the opening the funnel widens from the
+ * duct radius to `r` (quadratically: most of the widening is in the last few millimetres).
  */
-const FUNNEL = { from: 4, r: 0.0018 };
+const FUNNEL = { from: 9, r: 0.0018 };
 
 /**
  * The opening of the left frontonasal duct as part of the AIRWAY lumen: a tube along the lower part
@@ -95,7 +96,9 @@ export function frontalSinusPaths(): PathDef[] {
   return [{
     id: 'resp_frontal_sinus_route',
     name: 'Средний носовой ход → лобно-носовой канал → лобная пазуха',
-    points: [[0.0115, 1.6085, 0.0700], ...[...D].reverse(), [0.0090, 1.6560, 0.0788], [0.0085, 1.6660, 0.0803]] as V3[],
+    // from the front of the middle meatus (under the middle concha) up the duct into the floor of the
+    // sinus, then up its vertical part
+    points: [[0.0108, 1.6100, 0.0690], ...[...D].reverse(), [0.0094, 1.6560, 0.0768], [0.0086, 1.6650, 0.0784]] as V3[],
     clearance: 0.0008,
   }];
 }
@@ -103,7 +106,7 @@ export function frontalSinusPaths(): PathDef[] {
 export function frontalSinusPois(): Poi[] {
   return [{
     id: 'resp_frontal_sinus', name: 'Лобная пазуха', group: 'respiratory',
-    pos: [0.0085, 1.6650, 0.0802], look: [0.0092, 1.6490, 0.0782], scale: 0.0008,
+    pos: [0.0086, 1.6650, 0.0786], look: [0.0102, 1.6500, 0.0740], scale: 0.0010,
     desc: 'Левая лобная пазуха — воздухоносная полость в лобной кости над глазницей. Внизу — устье лобно-носового канала: по нему можно спуститься в средний носовой ход носовой полости. За медиальной стенкой — костная перегородка и правая пазуха, за задней — передняя черепная ямка с лобными долями мозга.',
   }];
 }

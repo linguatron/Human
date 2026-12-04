@@ -35,6 +35,16 @@ export class InfoCard {
     this.show(`label|${label.key}|${kicker}`, kicker, label.name, label, null);
   }
 
+  /** Quiz «Что это?»: the card must not name the structure in the crosshair. */
+  renderMasked(): void {
+    setText(this.kicker, 'Квиз');
+    setText(this.title, 'Что это?');
+    setFlag(this.chip, 'hidden', true);
+    if (this.lastKey === 'masked') return;
+    this.lastKey = 'masked';
+    this.body.replaceChildren(h('p', { class: 'hv-muted' }, 'Ответьте на вопрос квиза — после ответа карточка покажет структуру.'));
+  }
+
   render(region: Region, far = false, aim: AimTarget | null = null): void {
     const w = describeRegion(region, far, aim);
     // rebuild the body only when the place (or the aimed structure) really changed

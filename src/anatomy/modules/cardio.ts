@@ -14,7 +14,7 @@ import { add, sub, mul, norm, len } from '../../sdf/math';
 import { buildHeart, type Part, L as LAX, SD, LVc, AV, AVn, PT_PTS } from './cardio/heart';
 import { buildVessels } from './cardio/vessels';
 import { vesselNode, vesselSamples, closestOnPolyline, type LumenSys, type Vessel } from './cardio/geom';
-import { CARDIO_LABELS } from './cardio/labels';
+import { CARDIO_LABELS, CARDIO_TISSUES } from './cardio/labels';
 
 const SYSTEMS: Record<LumenSys, Omit<LumenSystem, 'node'>> = {
   heart: { id: 'cardio_heart', name: 'Камеры сердца', wall: 0.0015, wallLayer: 'organs', wallTissue: 'myocardium' },
@@ -74,6 +74,7 @@ export function buildCardio(): { out: ModuleOutput; parts: Part[] } {
     ],
     membranes: h.membranes,
     labels: CARDIO_LABELS,
+    tissues: CARDIO_TISSUES,
     paths: paths(h.way, line, archLine, h.coronaryPath),
     pois: pois(h.way, line, archLine),
   };

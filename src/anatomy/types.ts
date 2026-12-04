@@ -4,9 +4,31 @@
  */
 import type { SdfNode, V3 } from '../sdf/types';
 
-/** Render / collision layers. All but `glass` are solid (collide). */
-export type LayerId = 'body' | 'skeleton' | 'organs' | 'vessels' | 'nervous' | 'glass';
-export const LAYERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'glass'];
+/**
+ * Render / collision layers. All but `glass` are solid (collide). New layers are APPENDED: the index
+ * of a layer is part of saved links (tours/views.ts flags), per-layer arrays and Shift+digit keys.
+ */
+export type LayerId = 'body' | 'skeleton' | 'organs' | 'vessels' | 'nervous' | 'glass' | 'muscles';
+export const LAYERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'glass', 'muscles'];
+
+/**
+ * Layers X-ray mode hides: the muscles would cover the organs the translucent skin is meant to show.
+ * While X-ray is on they are not meshed, drawn, collided with or aimed at; the user's layer choice
+ * itself is kept (it applies again when X-ray goes off).
+ */
+export const XRAY_HIDES: readonly LayerId[] = ['muscles'];
+
+/** Whether a layer is shown: switched on and not hidden by X-ray. */
+export function layerShown(s: { readonly layers: Readonly<Record<LayerId, boolean>>; readonly xray: boolean }, id: LayerId): boolean {
+  return !!s.layers[id] && !(s.xray && XRAY_HIDES.includes(id));
+}
+
+/** Visibility of every layer as drawn (layerShown for each): a fresh object per call. */
+export function shownLayers(s: { readonly layers: Readonly<Record<LayerId, boolean>>; readonly xray: boolean }): Record<LayerId, boolean> {
+  const out = {} as Record<LayerId, boolean>;
+  for (const id of LAYERS) out[id] = layerShown(s, id);
+  return out;
+}
 
 export type SystemId =
   | 'integumentary' | 'respiratory' | 'digestive' | 'cardiovascular' | 'nervous'
@@ -50,6 +72,13 @@ export interface LumenSystem {
 export interface SolidPart {
   layer: Exclude<LayerId, 'glass'>;
   node: SdfNode;
+  /**
+   * The part keeps clear of every lumen by construction (≥ CLEARANCE from the walls; tools/validate.ts
+   * corridors check it): the registry does not carve the lumens from it, which spares the meshing of
+   * its surface the evaluation of the lumens nearby (the muscles of the trunk and limbs run along the
+   * blood vessels everywhere).
+   */
+  outsideLumens?: boolean;
 }
 
 export interface LabelDef {
@@ -64,7 +93,7 @@ export interface LabelDef {
 }
 
 export type PoiGroup =
-  | 'outside' | 'head' | 'respiratory' | 'digestive' | 'cardio' | 'nervous' | 'skeleton' | 'urinary' | 'micro';
+  | 'outside' | 'head' | 'respiratory' | 'digestive' | 'cardio' | 'nervous' | 'skeleton' | 'muscles' | 'urinary' | 'micro';
 
 export const POI_GROUP_NAMES: Record<PoiGroup, string> = {
   outside: 'Снаружи',
@@ -74,6 +103,7 @@ export const POI_GROUP_NAMES: Record<PoiGroup, string> = {
   cardio: 'Сердце и сосуды',
   nervous: 'Нервная система',
   skeleton: 'Скелет',
+  muscles: 'Мышцы',
   urinary: 'Почки и мочевые пути',
   micro: 'Микромир',
 };

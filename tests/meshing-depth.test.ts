@@ -5,7 +5,7 @@ import { compile } from '../src/sdf/compile';
 import { evalD } from '../src/sdf/evalScalar';
 import { CH } from '../src/sdf/evalBatch';
 import type { CNode, SdfNode, V3 } from '../src/sdf/types';
-import { ChunkMesher, DEPTH_CAP, EXPOSE_CELLS, EXPOSE_MIN, FACE_CLASSES, INDEX_CLASSES, INTERIOR, OCC_CAP, OPEN_EPS, OPEN_NONE, newTiming, type ChunkMeshData } from '../src/meshing/chunkMesher';
+import { ChunkMesher, DEPTH_CAP, EXPOSE_CELLS, EXPOSE_MIN, FACE_CLASSES, INDEX_CLASSES, INTERIOR, OCC_CAP, OPEN_EPS, OPEN_NONE, OPEN_SURFACE, newTiming, type ChunkMeshData } from '../src/meshing/chunkMesher';
 import { ChunkMesh } from '../src/meshing/chunkMesh';
 import { transferables, type MeshResponse } from '../src/meshing/protocol';
 
@@ -205,9 +205,11 @@ describe('opening attribute per vertex (aOpen = 2 + n · ĝ)', () => {
     const t = newTiming();
     const m = new ChunkMesher(channels, patterns, 0, hull).meshLayer(pitted, min, 0.02, 32, t).mesh!;
     expect(t.evalsOpen).toBeGreaterThan(0);
-    let walls = 0, skin = 0, floor = 0;
+    let walls = 0, skin = 0, floor = 0, onHull = 0;
     for (let v = 0; v < m.vertexCount; v++) {
       const p = wpos(m, min, v), rr = Math.hypot(p[0], p[1]);
+      // the skin itself (on the hull, where the renderer fades the orientation term out): no taps
+      if (m.depth[v] > -OPEN_SURFACE) { onHull++; expect(m.open[v]).toBe(OPEN_NONE); continue; }
       if (rr > 0.0045 && Math.hypot(p[0], p[1], p[2]) > 0.0399) { skin++; expect(m.open[v]).toBeGreaterThan(2.95); }
       else if (rr > 0.0038 && rr < 0.0042 && p[2] > 0.035 && p[2] < 0.038) { walls++; expect(Math.abs(m.open[v] - 2)).toBeLessThan(0.25); }
       else if (rr < 0.001 && p[2] < 0.0305) { floor++; expect(m.open[v]).toBeGreaterThan(2.9); }
@@ -217,9 +219,36 @@ describe('opening attribute per vertex (aOpen = 2 + n · ĝ)', () => {
       const c = (m.normal[v * 3] * p[0] + m.normal[v * 3 + 1] * p[1] + m.normal[v * 3 + 2] * p[2]) / r;
       expect(Math.abs(m.open[v] - (2 + c))).toBeLessThan(OPEN_EPS / r);
     }
-    expect(skin).toBeGreaterThan(50);
+    // (the skin around the pit lies on the hull: every vertex there skips the taps)
+    expect(onHull).toBeGreaterThan(50);
+    expect(skin).toBe(0);
     expect(walls).toBeGreaterThan(10);
     expect(floor).toBeGreaterThan(3);
+  });
+
+  it('is computed only for vertices of exposed faces below the skin (2 elsewhere), with the same values', () => {
+    // a lumen wall deep in a spherical body: its inner surface faces the lumen (exposed), its outer
+    // surface lies deep in the body away from the lumen (interior faces only)
+    const body = C(S.sphere([0, 0, 0], 0.1));
+    const lumen = C(S.sphere([0.07, 0, 0], 0.012));
+    const wallT = C(S.subtract(S.sphere([0.07, 0, 0], 0.016), S.sphere([0.07, 0, 0], 0.012)));
+    const min: V3 = [0.05, -0.02, -0.02];
+    const t = newTiming(), t0 = newTiming();
+    const m = new ChunkMesher(channels, patterns, 0, body, 0, [body, lumen], true).meshLayer(wallT, min, 0.04, 24, t).mesh!;
+    // the same without exposure: every face exposed, every vertex gets the taps
+    const all = new ChunkMesher(channels, patterns, 0, body, 0, [body, lumen], false).meshLayer(wallT, min, 0.04, 24, t0).mesh!;
+    expect(all.vertexCount).toBe(m.vertexCount);
+    const used = new Uint8Array(m.vertexCount);
+    for (let f = 0; f < m.classStart[FACE_CLASSES]; f++) used[m.index[f]] = 1;
+    let exposed = 0, skipped = 0;
+    for (let v = 0; v < m.vertexCount; v++) {
+      expect(all.open[v]).not.toBe(OPEN_NONE);
+      if (used[v]) { exposed++; expect(m.open[v]).toBe(all.open[v]); }
+      else { skipped++; expect(m.open[v]).toBe(OPEN_NONE); }
+    }
+    expect(exposed).toBeGreaterThan(100);
+    expect(skipped).toBeGreaterThan(100);
+    expect(t.evalsOpen).toBeLessThan(0.75 * t0.evalsOpen);
   });
 
   it('is exactly 2 where the depth is at the cap (FULL / EMPTY chunks and vertices), without a hull', () => {

@@ -77,8 +77,25 @@ export class Hud {
     this.renderRegion();
   }
 
+  /** Quiz «Что это?»: the HUD must not name the structure in the crosshair (text: the kicker). */
+  private mask: string | null = null;
+
+  setMask(text: string | null): void {
+    if (text === this.mask) return;
+    this.mask = text;
+    this.renderRegion();
+  }
+
   renderRegion(): void {
     const r = this.state.region;
+    if (this.mask) {
+      setText(this.kicker, this.mask);
+      setText(this.title, '?');
+      this.el.dataset.where = r.where;
+      delete this.el.dataset.aim;
+      setFlag(this.system, 'hidden', true);
+      return;
+    }
     const w = describeRegion(r, this.far, this.state.aim);
     setText(this.kicker, w.kicker);
     setText(this.title, w.title);

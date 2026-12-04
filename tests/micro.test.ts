@@ -482,3 +482,82 @@ describe('MicroSystem (synthetic anatomy)', () => {
     expect(hi.scene.children.filter((c) => c.name.startsWith('micro:'))).toEqual([]);
   });
 });
+
+describe('placement validated against the true surface (iteration 5)', () => {
+  const key = 'alveoli';
+  const def = PROTOS[PROTO_INDEX.get(key)!];
+  const pi = PROTO_INDEX.get(key)!;
+  const C = def.spacing * PATCH_CELLS;
+  const geo = buildMicroGeometry(key);
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox!;
+  const ext = { below: -bb.min.y, reach: Math.max(-bb.min.x, bb.max.x, -bb.min.z, bb.max.z) };
+  const n: V3 = [0, 1, 0];
+  /** Instances of one patch cell around the origin on a surface `f` (SDF; tissue below, air above y). */
+  const place = (f: (x: number, y: number, z: number) => number, check = true) => {
+    const probe = { dist: (_l: number, x: number, y: number, z: number) => f(x, y, z) };
+    const P = fitPatch(probe, { p: [C / 2, 0, C / 2], n, tid: 0, layer: 0 }, 0.6 * C);
+    return placeOnPatch(def, pi, P, [0, -4, 0], PATCH_CELLS, check ? (x, y, z) => f(x, y, z) : undefined, ext);
+  };
+  const feet = (s: InstanceSet) => Array.from({ length: s.n }, (_, i) => {
+    const Y = [s.rot[i * 9 + 3], s.rot[i * 9 + 4], s.rot[i * 9 + 5]], sink = def.embed * s.scl[i * 3 + 1];
+    return [s.pos[i * 3] + Y[0] * sink, s.pos[i * 3 + 1] + Y[1] * sink, s.pos[i * 3 + 2] + Y[2] * sink] as V3;
+  });
+
+  it('the geometry extents are what the checks assume (cups reach below and sideways)', () => {
+    expect(ext.below).toBeGreaterThan(0.2);
+    expect(ext.reach).toBeGreaterThan(0.5);
+    expect(def.open).toBe(true);
+  });
+
+  it('a thick flat wall keeps every instance (same set as without the checks)', () => {
+    const slab = (x: number, y: number) => y; // half-space y < 0 is tissue
+    const a = place(slab, false), b = place(slab, true);
+    expect(b.n).toBe(a.n);
+    expect(b.n).toBeGreaterThan(20);
+  });
+
+  it('a wall thinner than the cups: nothing shows through the other side', () => {
+    const t = 0.15 * def.size;
+    const thin = (x: number, y: number) => Math.max(y, -t - y); // tissue between y = −t and 0
+    expect(place(thin, false).n).toBeGreaterThan(20);
+    expect(place(thin, true).n).toBe(0);
+  });
+
+  it('a strongly curved surface: feet are snapped onto it (the quadric strays), none hovers in the air', () => {
+    // a dome of radius 2 sizes (much smaller than the patch cell): the quadric fit misses it
+    const R = 0.9 * C;
+    const dome = (x: number, y: number, z: number) => Math.hypot(x - C / 2, y + R, z - C / 2) - R;
+    const s = place(dome, true);
+    for (const p of feet(s)) expect(Math.abs(dome(...p))).toBeLessThan(0.12 * def.size);
+    const u = place(dome, false);
+    const off = feet(u).filter((p) => Math.abs(dome(...p)) > 0.12 * def.size).length;
+    expect(off).toBeGreaterThan(0);
+  });
+
+  it('a convex lip (the rim of a sac seen from the airway): cups near the edge are dropped, those far from it kept', () => {
+    // half-space y < 0 cut by the plane x < C/2: a rectangular edge along z at x = C/2, rounded by 0.3 sizes
+    const r = 0.3 * def.size;
+    const lip = (x: number, y: number) => {
+      const qx = x - (C / 2 - r), qy = y + r;
+      return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+    };
+    const s = place(lip, true);
+    expect(s.n).toBeGreaterThan(5);
+    for (const p of feet(s)) {
+      expect(p[0]).toBeLessThan(C / 2 - 1.2 * def.size);
+      expect(Math.abs(lip(p[0], p[1]))).toBeLessThan(0.12 * def.size);
+    }
+  });
+
+  it('small closed prototypes skip the lateral tests (only the foot and the depth below are checked)', () => {
+    const d2 = PROTOS[PROTO_INDEX.get('epithelium')!];
+    expect(d2.open).toBe(false);
+    const probe = planeProbe(n, 0);
+    const P = fitPatch(probe, { p: [0, 0, 0], n, tid: 0, layer: 0 }, 0.6 * d2.spacing * PATCH_CELLS);
+    let calls = 0;
+    const s = placeOnPatch(d2, PROTO_INDEX.get('epithelium')!, P, [-4, -4, -4], PATCH_CELLS, (x, y, z) => { calls++; return probe.dist(0, x, y, z); });
+    expect(s.n).toBeGreaterThan(10);
+    expect(calls).toBeLessThanOrEqual(2 * s.n + 2 * PATCH_CELLS * PATCH_CELLS * 2);
+  });
+});

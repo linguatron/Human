@@ -19,10 +19,11 @@
  *  7. BatchEvaluator.mat at the final vertices → colour + roughness/wetness/bump + pattern id.
  *  8. Hull depth per vertex (`depth`, the aDepth attribute): signed distance to the body hull, exact
  *     within ±DEPTH_CAP — the hull culled with that margin per chunk, then per vertex block (a block
- *     that culls to EMPTY / FULL gets ±DEPTH_CAP without evaluation). In the same pass the opening
- *     attribute (`open`, aOpen): 2 + clamp(n · ĝ, −1, 1), ĝ = the unit hull gradient (outwards) from
- *     three extra taps OPEN_EPS away (plane fit with the depth sample, vertices within the cap only),
- *     n = the vertex normal; exactly 2 where the depth is at the cap or the gradient degenerate.
+ *     that culls to EMPTY / FULL gets ±DEPTH_CAP without evaluation). Then the opening attribute
+ *     (`open`, aOpen): 2 + clamp(n · ĝ, −1, 1), ĝ = the unit hull gradient (outwards) from three
+ *     extra taps OPEN_EPS away (plane fit with the depth sample), n = the vertex normal — only for
+ *     the vertices the renderer can use it on (within the cap, below the skin, of exposed faces; see
+ *     OPEN_SURFACE); exactly 2 elsewhere or where the gradient is degenerate.
  *  9. Optional occlusion statistics (`occFields`): the hull maximum (taken from the depths when
  *     field 0 is the hull) and the minimum distance to each lumen system over the vertices, for the
  *     LOD manager's per-layer occlusion test.
@@ -100,7 +101,8 @@ export interface ChunkMeshData {
    * Per vertex (aOpen): 2 + clamp(n · ĝ, −1, 1), n = the vertex normal, ĝ = the unit gradient of the
    * body hull at the vertex (outwards, away from the body): 3 = facing out like the skin, 1 = facing
    * into the body (the far wall of an opening seen from outside), 2 = sideways — and exactly 2 where
-   * the depth is at ±DEPTH_CAP (hull culled away), without a hull, or where the gradient is degenerate.
+   * the depth is at ±DEPTH_CAP (hull culled away), without a hull, where the gradient is degenerate,
+   * on and outside the hull (depth > −OPEN_SURFACE) and on vertices used only by interior faces.
    * The +2 offset tells a present attribute from WebGL's default 0.
    */
   open: Float32Array;
@@ -215,8 +217,20 @@ export const DEPTH_CAP = 0.05;
  * rounded tap positions anyway).
  */
 export const OPEN_EPS = 0.0002;
-/** aOpen value without a direction (no hull, depth at the cap, degenerate gradient). */
+/** aOpen value without a direction (no hull, depth at the cap, degenerate gradient, not needed). */
 export const OPEN_NONE = 2;
+/**
+ * aOpen is computed only where the renderer can use it (render/cavity.ts: the orientation term is
+ * faded in with the depth BELOW the hull, smoothstep over 0…0.8 mm, and the whole hull term is on
+ * only while the camera is outside the body with the skin visible and the occlusion model on):
+ *  - vertices deeper than OPEN_SURFACE below the hull (the skin itself and everything outside the
+ *    hull — the eyeball front, the cornea — get OPEN_NONE: the term there is < 1e-4 of the light);
+ *  - vertices of exposed faces (a vertex used only by interior faces gets OPEN_NONE: those faces are
+ *    drawn only without the occlusion model — then they lie behind the opaque skin, or the skin is
+ *    hidden / in X-ray and the hull term is off).
+ * That skips the three gradient taps for 25–90 % of the vertices within the cap on face chunks.
+ */
+export const OPEN_SURFACE = 2e-6;
 /** Vertices farther than this many cells below the hull and from every lumen are interior. */
 export const EXPOSE_CELLS = 1.5;
 /**
@@ -305,6 +319,8 @@ export class ChunkMesher {
   private readonly fit = { d: 0, gx: 0, gy: 0, gz: 0 };
   /** Vertex blocks of the current mesh (occGroups), shared by hullDepth and occStats. */
   private groups: [Int32Array, Int32Array, Float64Array] | null = null;
+  /** hullDepth → hullOpen: the hull tree of each vertex block (null: none needed). */
+  private groupHull: (CNode | null)[] = [];
   /** Union of the lumen systems (occFields 1…) for the exposure classification; null = off. */
   private readonly lumenAll: CNode | null;
   /** Geometry-only body hull (thickening, depth, aOpen, occlusion field 0). */
@@ -495,8 +511,9 @@ export class ChunkMesher {
     const depth = new Float32Array(nv);
     const open = new Float32Array(nv);
     const e1 = this.de.primEvals;
-    this.hullDepth(nv, bbox, normal, depth, open, timing);
+    this.hullDepth(nv, bbox, depth);
     const interior = this.lumenAll ? this.interiorVertices(nv, bbox, depth) : null;
+    this.hullOpen(nv, normal, depth, open, interior, timing);
     if (timing) timing.evalsDepth += this.de.primEvals - e1;
     const t6 = now();
     // 9. index buffer (sorted by index class), occlusion statistics
@@ -734,35 +751,33 @@ export class ChunkMesher {
 
   /**
    * Signed distance of every final vertex (this.P) to the hull, exact within ±DEPTH_CAP and clamped
-   * to it, and the opening attribute (ChunkMeshData.open): the hull culled with that margin for the
-   * vertex bounds (+ OPEN_EPS for the gradient taps), then per OCC_GROUP³-cell vertex block (blocks
-   * provably beyond the cap get ±DEPTH_CAP and OPEN_NONE without evaluation). Per batch the depths
-   * come first; only the vertices within the cap get the three gradient taps (+OPEN_EPS along x, y, z;
-   * the plane through them and the depth sample — at the float32 positions actually evaluated — gives
-   * the hull gradient).
+   * to it: the hull culled with that margin for the vertex bounds (+ OPEN_EPS for hullOpen's gradient
+   * taps), then per OCC_GROUP³-cell vertex block (blocks provably beyond the cap get ±DEPTH_CAP
+   * without evaluation; the block trees are kept for hullOpen).
    */
-  private hullDepth(
-    nv: number, lbox: Float32Array, normal: Float32Array, out: Float32Array, open: Float32Array, timing?: MeshTiming,
-  ): void {
+  private hullDepth(nv: number, lbox: Float32Array, out: Float32Array): void {
     const cap = DEPTH_CAP, h = this.hull, e = OPEN_EPS;
-    if (!h) { out.fill(cap); open.fill(OPEN_NONE); return; }
+    const gh = this.groupHull;
+    gh.length = 0;
+    if (!h) { out.fill(cap); return; }
     const mx = this.mx, my = this.my, mz = this.mz;
     const t = cull(h, [mx + lbox[0] - e, my + lbox[1] - e, mz + lbox[2] - e, mx + lbox[3] + e, my + lbox[4] + e, mz + lbox[5] + e], cap);
-    if (t === EMPTY || t === FULL) { out.fill(t === EMPTY ? cap : -cap); open.fill(OPEN_NONE); return; }
+    if (t === EMPTY || t === FULL) { out.fill(t === EMPTY ? cap : -cap); return; }
     const [order, start, gb] = (this.groups ??= this.occGroups(nv));
-    const { X, Y, Z, D, P, de, VI, fit } = this;
-    const CX = this.CX, CY = this.CY, CZ = this.CZ, CD = this.CD, F4 = this.F4;
+    const { X, Y, Z, D, P, de } = this;
     const ng = start.length - 1;
     for (let g = 0; g < ng; g++) {
+      gh.push(null);
       const s0 = start[g], s1 = start[g + 1];
       if (s0 === s1) continue;
       const o6 = g * 6;
       const gt = cull(t, [gb[o6] - e, gb[o6 + 1] - e, gb[o6 + 2] - e, gb[o6 + 3] + e, gb[o6 + 4] + e, gb[o6 + 5] + e], cap);
       if (gt === EMPTY || gt === FULL) {
         const v = gt === EMPTY ? cap : -cap;
-        for (let s = s0; s < s1; s++) { out[order[s]] = v; open[order[s]] = OPEN_NONE; }
+        for (let s = s0; s < s1; s++) out[order[s]] = v;
         continue;
       }
+      gh[g] = gt;
       for (let s = s0; s < s1; s += OCC_BATCH) {
         const n = Math.min(OCC_BATCH, s1 - s);
         for (let j = 0; j < n; j++) {
@@ -770,21 +785,58 @@ export class ChunkMesher {
           X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
         }
         de.dist(gt, X, Y, Z, n, D);
-        // depths; vertices within the cap keep their (float32) sample for the gradient fit
-        let m = 0;
         for (let j = 0; j < n; j++) {
-          const d = D[j], v = order[s + j];
-          if (d >= cap || d <= -cap) {
-            out[v] = d > 0 ? cap : -cap;
-            open[v] = OPEN_NONE;
-            continue;
-          }
-          out[v] = d;
-          VI[m] = v; CX[m] = X[j]; CY[m] = Y[j]; CZ[m] = Z[j]; CD[m] = d;
+          const d = D[j];
+          out[order[s + j]] = d >= cap || d <= -cap ? (d > 0 ? cap : -cap) : d;
+        }
+      }
+    }
+  }
+
+  /**
+   * The opening attribute (ChunkMeshData.open) of the vertices that need it (see OPEN_SURFACE: deeper
+   * than that below the hull, within the cap, used by an exposed face): the hull gradient from three
+   * taps (+OPEN_EPS along x, y, z) and the depth sample — the plane through the four, at the float32
+   * positions actually evaluated, with the block trees of hullDepth. OPEN_NONE elsewhere.
+   */
+  private hullOpen(
+    nv: number, normal: Float32Array, depth: Float32Array, open: Float32Array, interior: Uint8Array | null, timing?: MeshTiming,
+  ): void {
+    open.fill(OPEN_NONE);
+    const gh = this.groupHull;
+    if (!gh.length) return;
+    const cap = DEPTH_CAP, e = OPEN_EPS;
+    // vertices of exposed faces (a quad is interior when all four of its vertices are)
+    let need: Uint8Array | null = null;
+    if (interior) {
+      need = new Uint8Array(nv);
+      const q = this.quads, qv = q.v;
+      for (let i = 0, nq = q.count; i < nq; i++) {
+        const o = i * 4, a = qv[o], b = qv[o + 1], c = qv[o + 2], d = qv[o + 3];
+        if (!(interior[a] && interior[b] && interior[c] && interior[d])) need[a] = need[b] = need[c] = need[d] = 1;
+      }
+    }
+    const [order, start] = this.groups!;
+    const { X, Y, Z, D, P, de, VI, fit } = this;
+    const CX = this.CX, CY = this.CY, CZ = this.CZ, CD = this.CD, F4 = this.F4;
+    const e0 = de.primEvals;
+    const ng = start.length - 1;
+    for (let g = 0; g < ng; g++) {
+      const gt = gh[g];
+      if (!gt) continue;
+      const s0 = start[g], s1 = start[g + 1];
+      let s = s0;
+      while (s < s1) {
+        // the next batch of vertices that need the attribute
+        let m = 0;
+        for (; s < s1 && m < OCC_BATCH; s++) {
+          const v = order[s], d = depth[v];
+          if (!(d < -OPEN_SURFACE && d > -cap) || (need && !need[v])) continue;
+          const o = v * 3;
+          VI[m] = v; CX[m] = P[o]; CY[m] = P[o + 1]; CZ[m] = P[o + 2]; CD[m] = d;
           m++;
         }
         if (!m) continue;
-        const e0 = de.primEvals;
         for (let i = 0; i < m; i++) {
           const q = i * 3, x = CX[i], y = CY[i], z = CZ[i];
           X[q] = x + e; Y[q] = y; Z[q] = z;
@@ -792,7 +844,6 @@ export class ChunkMesher {
           X[q + 2] = x; Y[q + 2] = y; Z[q + 2] = z + e;
         }
         de.dist(gt, X, Y, Z, m * 3, D);
-        if (timing) timing.evalsOpen += de.primEvals - e0;
         for (let i = 0; i < m; i++) {
           const q = i * 3, v = VI[i];
           F4[0] = CX[i]; F4[4] = CY[i]; F4[8] = CZ[i]; F4[12] = CD[i];
@@ -813,6 +864,7 @@ export class ChunkMesher {
         }
       }
     }
+    if (timing) timing.evalsOpen += de.primEvals - e0;
   }
 
   /**

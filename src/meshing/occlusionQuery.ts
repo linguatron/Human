@@ -291,6 +291,16 @@ export class QueryCuller {
   }
 
   /**
+   * A chunk known to lie outside the frustum (its LOD node is out of view): drawn (three.js culls it),
+   * its result lost as in test(). Cheap: no box test.
+   */
+  outside(c: ChunkMesh): true {
+    const st = this.states.get(c);
+    if (st) st.inFrustumSince = Infinity;
+    return true;
+  }
+
+  /**
    * Should this chunk be drawn this frame? (`cellSize`: its mesh cell, m.) Registers it for this
    * frame's queries. Chunks outside the frustum (culled by three.js anyway) lose their result.
    */

@@ -146,6 +146,23 @@ export class SurfaceProbe implements LumenQuery {
     return evalD(w, x, y, z);
   }
 
+  /**
+   * dist() of one layer for queries inside a small box (one patch cell and the reach of its instance
+   * checks): the probe's tree culled to the box with margin `m` (≤ the probe's margin). Inside the box
+   * it is exact where |d| < m and keeps its sign (|d| ≥ m) elsewhere. An alveolar patch asks ≈ 1600
+   * distances; on the region tree they cost ≈ 30 ms, a frame-long hitch (surface.ts placeOnPatch).
+   */
+  localDist(layer: number, box: Box, m: number): (x: number, y: number, z: number) => number {
+    const w = this.work[layer];
+    const M = Math.min(m, this.margin);
+    if (w === EMPTY) return () => this.margin;
+    if (w === FULL) return () => -this.margin;
+    const c = cull(w, box, M);
+    if (c === EMPTY) return () => M;
+    if (c === FULL) return () => -M;
+    return (x, y, z) => { this.evals++; return evalD(c, x, y, z); };
+  }
+
   tissueAt(layer: number, x: number, y: number, z: number): number {
     const w = this.work[layer];
     if (w === EMPTY || w === FULL) return 0;
@@ -345,13 +362,46 @@ function trim(s: InstanceSet): InstanceSet {
 }
 
 /**
+ * Extent of a prototype's geometry around its origin, in geometry units (= def.size): how far it
+ * reaches below the origin (`below`, ≥ 0) and sideways (`reach`, radius in the XZ plane).
+ */
+export interface ProtoExtent {
+  below: number;
+  reach: number;
+}
+
+/** Instances whose foot lies farther than this (× size) from the true surface are snapped onto it. */
+export const FOOT_TOL = 0.04;
+/** … and dropped if they are still farther than this after the snap. */
+export const FOOT_REJECT = 0.12;
+/**
+ * Open shapes: the surface dropping below the instance's tangent plane by more than EDGE_DROP × size
+ * at EDGE_RADII × size (8 directions) is a convex edge nearby (a lip, a rim).
+ */
+export const EDGE_DROP = 0.35;
+export const EDGE_RADII: readonly number[] = [1.5, 2.25];
+
+/**
  * Generate instances of `def` on a patch inside the patch cell whose lattice origin is `L0`
  * (integer lattice coordinates, cell = PATCH lattice cells per edge).
- * `snap(x,y,z)` (optional) returns the SDF value to correct positions on complex patches.
+ *
+ * `dist(x,y,z)` (optional): the SDF of the patch's layer, to validate every instance against the
+ * true surface. The quadric is fitted over a whole patch cell (8 spacings: 3.7 mm for alveoli) and
+ * strays from strongly curved surfaces (an alveolar sac, the rim where a bronchiole opens into it):
+ * instances hovered in the air or poked out through the other side of a thin wall. With `dist`,
+ *  - a foot farther than FOOT_TOL × size from the surface is snapped onto it along the quadric
+ *    normal (its normal re-estimated from the SDF) and dropped if still off by FOOT_REJECT × size;
+ *  - the part of the structure under the surface must stay inside the tissue: the point below the
+ *    foot at the structure's depth (embed + `ext.below`) and, for open shapes (cups seen from
+ *    behind), three points at ⅔ of its lateral reach and half that depth must not lie in free
+ *    space — otherwise the instance would show through a thin wall or overhang a rim; nor may the
+ *    surface fall away (EDGE_DROP) within EDGE_RADII sizes: a lip seen from the airway is a convex
+ *    edge the coarser mesh levels round off, and cups on the true surface right behind it showed
+ *    under the rendered lip (resp_bronchiole).
  */
 export function placeOnPatch(
   def: ProtoDef, protoIndex: number, patch: Patch, L0: [number, number, number], cells: number,
-  snap?: (x: number, y: number, z: number) => number,
+  dist?: (x: number, y: number, z: number) => number, ext: ProtoExtent = { below: 0.1, reach: 0 },
 ): InstanceSet {
   const sp = def.spacing;
   const { p0, n, t1, t2, a, b, c, gu, gv } = patch;
@@ -402,10 +452,47 @@ export function placeOnPatch(
         let nx = n[0] - hu * t1[0] - hv * t2[0], ny = n[1] - hu * t1[1] - hv * t2[1], nz = n[2] - hu * t1[2] - hv * t2[2];
         const nl = Math.hypot(nx, ny, nz) || 1;
         nx /= nl; ny /= nl; nz /= nl;
-        if (snap) {
-          const sd = snap(x[0], x[1], x[2]);
+        if (dist) {
+          const size = def.size * (def.scale[0] + (def.scale[1] - def.scale[0]) * rr[3]);
+          let sd = dist(x[0], x[1], x[2]);
           if (!(Math.abs(sd) < sp * 2)) continue;
-          x[0] -= sd * nx; x[1] -= sd * ny; x[2] -= sd * nz;
+          if (Math.abs(sd) > FOOT_TOL * size) {
+            // snap onto the true surface (two Newton steps along the normal) and re-estimate the normal
+            for (let it = 0; it < 2 && Math.abs(sd) > FOOT_TOL * size * 0.25; it++) {
+              x[0] -= sd * nx; x[1] -= sd * ny; x[2] -= sd * nz;
+              sd = dist(x[0], x[1], x[2]);
+            }
+            if (!(Math.abs(sd) < FOOT_REJECT * size)) continue;
+            const e = 0.1 * size;
+            const a = dist(x[0] + e, x[1] - e, x[2] - e), b = dist(x[0] - e, x[1] - e, x[2] + e);
+            const c2 = dist(x[0] - e, x[1] + e, x[2] - e), d2 = dist(x[0] + e, x[1] + e, x[2] + e);
+            const gx = a - b - c2 + d2, gy = -a - b + c2 + d2, gz = -a + b - c2 + d2;
+            const gl = Math.hypot(gx, gy, gz);
+            if (!(gl > 0)) continue;
+            nx = gx / gl; ny = gy / gl; nz = gz / gl;
+          }
+          // the structure's underside stays inside the tissue (thin walls, rims)
+          const D = Math.max(def.embed + ext.below, 2.5 * FOOT_TOL) * size;
+          if (dist(x[0] - nx * D, x[1] - ny * D, x[2] - nz * D) > 0) continue;
+          if (def.open && ext.reach > 0) {
+            const [b1, b2] = tangentFrame([nx, ny, nz]);
+            // (1) the underside at ⅔ of the reach stays in the tissue; (2) no convex edge (a rim, a lip)
+            // within 2.5 reaches: the meshed surface rounds such edges off at a distance, and cups on
+            // the true surface behind them showed under the rendered lip
+            const R = ext.reach * size * (2 / 3), h = D * 0.5;
+            let bad = false;
+            for (let q = 0; q < 8 && !bad; q++) {
+              const th = q * (Math.PI / 4) + rr[1] * 2 * Math.PI;
+              const tu = Math.cos(th), tv = Math.sin(th);
+              const t0 = tu * b1[0] + tv * b2[0], t1 = tu * b1[1] + tv * b2[1], t2 = tu * b1[2] + tv * b2[2];
+              if (q % 3 === 0) bad = dist(x[0] + t0 * R - nx * h, x[1] + t1 * R - ny * h, x[2] + t2 * R - nz * h) > 0;
+              for (let e = 0; e < EDGE_RADII.length && !bad; e++) {
+                const Re = EDGE_RADII[e] * size;
+                bad = dist(x[0] + t0 * Re, x[1] + t1 * Re, x[2] + t2 * Re) > EDGE_DROP * size;
+              }
+            }
+            if (bad) continue;
+          }
         }
         emit(out, def, x, [nx, ny, nz], patch.fibre, rr);
       }

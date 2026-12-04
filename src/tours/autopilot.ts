@@ -6,7 +6,9 @@
  * (valves, eardrum, cornea) are flown straight through.
  *
  *   speed      ∝ observer size (sizes / s × user factor × leg factor), braking before every stop,
- *              slower in sharp bends, gentle ramp after a stop;
+ *              slower in sharp bends, gentle ramp after a stop; a long stretch to the next halt (the
+ *              cochlea: ≈ 40 s at ×1) flies up to ×2,5 faster, easing off toward the halt (stretchBoost;
+ *              not at a user factor below ×1, never above `boostCap` sizes / s);
  *   steering   pure pursuit: the target is a point ~1 observer size ahead on the curve;
  *   size cap   autoFill × the free space at the path centre over the next few sizes (shrinks BEFORE
  *              a narrowing; the flight model's own auto-scale still applies at the observer);
@@ -70,6 +72,14 @@ export interface PilotParams {
   stuckRescue: number;
   /** Free-space samples evaluated per frame for the size cap (each is one runtime.free()). */
   freeEvalsPerFrame: number;
+  /**
+   * Long stretches: from `boostT0` seconds to the next halt (at the unboosted speed) the speed rises
+   * as √(t / boostT0), at most ×`boostMax` and at most `boostCap` sizes / s (the LOD keeps up with the
+   * speeds the intestine is already flown at).
+   */
+  boostT0: number;
+  boostMax: number;
+  boostCap: number;
 }
 
 export const DEFAULT_PILOT: Readonly<PilotParams> = Object.freeze({
@@ -88,7 +98,32 @@ export const DEFAULT_PILOT: Readonly<PilotParams> = Object.freeze({
   stuckRecover: 2.5,
   stuckRescue: 6,
   freeEvalsPerFrame: 3,
+  boostT0: 8,
+  boostMax: 2.5,
+  boostCap: 5,
 });
+
+/**
+ * Speed multiplier of a long stretch: `tau` = seconds to the next halt at the unboosted speed `base`
+ * (sizes / s). 1 up to boostT0 s, then √(tau / boostT0), capped by boostMax and by boostCap / base.
+ */
+export function stretchBoost(tau: number, base: number, p: Pick<PilotParams, 'boostT0' | 'boostMax' | 'boostCap'>): number {
+  if (!(tau > p.boostT0) || !(base > 0)) return 1;
+  return Math.max(1, Math.min(p.boostMax, Math.sqrt(tau / p.boostT0), p.boostCap / base));
+}
+
+/**
+ * Seconds to fly a stretch that takes `tau` s at the unboosted speed `base` (route estimates): with
+ * the boost b(τ) = min(B, √(τ / T0)), dτ/dt = −b — linear above B²·T0, then 2√T0 (√τ − √T0), then 1:1.
+ */
+export function boostedTime(tau: number, base: number, p: Pick<PilotParams, 'boostT0' | 'boostMax' | 'boostCap'>): number {
+  const T0 = p.boostT0;
+  const B = Math.max(1, Math.min(p.boostMax, base > 0 ? p.boostCap / base : 1));
+  if (!(tau > T0) || B <= 1) return Math.max(0, tau);
+  const knee = B * B * T0;
+  if (tau <= knee) return T0 + 2 * Math.sqrt(T0) * (Math.sqrt(tau) - Math.sqrt(T0));
+  return (tau - knee) / B + T0 + 2 * T0 * (B - 1);
+}
 
 export type PilotEvent =
   | { type: 'stop'; index: number }
@@ -215,8 +250,9 @@ export class Autopilot {
     }
     const recovering = this.stuckT > P.stuckRecover;
 
-    // ── speed (sizes / s)
-    const base = P.cruise * this.speedFactor * (L.speed ?? 1);
+    // ── speed (sizes / s); a long stretch to the next halt flies faster (not when the user slowed down)
+    const base0 = P.cruise * this.speedFactor * (L.speed ?? 1);
+    const base = base0 * (this.speedFactor >= 1 ? stretchBoost(Math.max(remaining, 0) / scale / base0, base0, P) : 1);
     this.ramp = Math.min(base, this.ramp + P.accel * dt * Math.max(1, this.speedFactor));
     let v = Math.min(base, this.ramp, P.brake * (Math.max(remaining, 0) / scale) + P.arriveSpeed);
     // sharp bend ahead: slow down (up to ×0.5 at ≥ 90°)

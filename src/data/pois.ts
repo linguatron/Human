@@ -56,8 +56,17 @@ export const HOTKEY_ORDER = [
 
 /** Layers of a point that does not ask for others: everything visible. */
 const DEFAULT_LAYERS: Required<NonNullable<Poi['layers']>> = {
-  body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true,
+  body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true, muscles: true,
 };
+
+/**
+ * The muscles lie between the skin and everything inside: a point that hides the skin to show organs,
+ * bones, vessels or nerves (and does not mention the muscles) hides the muscles as well.
+ */
+function musclesFollowSkin(layers: Poi['layers']): Poi['layers'] {
+  if (!layers || layers.body !== false || layers.muscles !== undefined) return layers;
+  return { ...layers, muscles: false };
+}
 
 /**
  * Final teleport list: keys 1–9 assigned, and every point carries its complete recommended view —
@@ -69,7 +78,7 @@ const DEFAULT_LAYERS: Required<NonNullable<Poi['layers']>> = {
 export function assignHotkeys(pois: Poi[]): Poi[] {
   const out = pois.map((p) => ({
     ...p,
-    layers: { ...DEFAULT_LAYERS, ...p.layers },
+    layers: { ...DEFAULT_LAYERS, ...musclesFollowSkin(p.layers) },
     xray: p.xray ?? false,
     hotkey: undefined as number | undefined,
   }));

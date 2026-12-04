@@ -136,7 +136,8 @@ describe('tours: autopilot through the flight model', () => {
   it('flies an L-shaped tube end to end without touching the wall, speed ∝ size', () => {
     const field = tubeField(L_PATH, () => 0.008);
     const sp = new PathSpline(L_PATH);
-    const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [] }, field.free);
+    // the cruise law itself (the long-stretch boost off; see the next test and tours-boost.test.ts)
+    const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [] }, field.free, { boostMax: 1 });
     const m = start(field, sp);
     let minRel = Infinity, ended = -1, maxRate = 0;
     let prev = m.direction();
@@ -163,12 +164,34 @@ describe('tours: autopilot through the flight model', () => {
     expect(maxRate).toBeLessThanOrEqual(DEFAULT_PILOT.maxTurnRate * 1.02);
   });
 
+  it('a long stretch flies faster (up to the boost cap), still clear of the wall and smooth', () => {
+    const field = tubeField(L_PATH, () => 0.008);
+    const sp = new PathSpline(L_PATH);
+    const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [] }, field.free);
+    const m = start(field, sp);
+    let minRel = Infinity, ended = -1, maxRate = 0, vMax = 0;
+    let prev = m.direction();
+    fly(m, ap, 30, (t) => {
+      minRel = Math.min(minRel, field.free(...m.pos) / m.radius);
+      const d = m.direction();
+      maxRate = Math.max(maxRate, Math.acos(Math.min(1, d[0] * prev[0] + d[1] * prev[1] + d[2] * prev[2])) * 60);
+      prev = d;
+      vMax = Math.max(vMax, m.speed / m.scale);
+      if (ap.events.some((e) => e.type === 'end') && ended < 0) ended = t;
+    });
+    expect(ended).toBeGreaterThan(0);
+    expect(minRel).toBeGreaterThan(1.5);
+    expect(maxRate).toBeLessThanOrEqual(DEFAULT_PILOT.maxTurnRate * 1.02);
+    expect(vMax).toBeGreaterThan(DEFAULT_PILOT.cruise * 1.2);
+    expect(vMax).toBeLessThanOrEqual(DEFAULT_PILOT.boostCap * 1.05);
+  });
+
   it('the user speed factor scales the cruise speed', () => {
     const straight: V3[] = [[0, 0, 0], [0.4, 0, 0]];
     const field = tubeField(straight, () => 0.005);
     const sp = new PathSpline(straight);
     const v = (k: number) => {
-      const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [] }, field.free);
+      const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [] }, field.free, { boostMax: 1 });
       ap.speedFactor = k;
       const m = start(field, sp);
       fly(m, ap, 2);

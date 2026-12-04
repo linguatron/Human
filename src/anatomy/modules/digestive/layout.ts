@@ -296,7 +296,9 @@ export const BLADDER = { c: [0, 0.8820, 0.0380] as V3, r: [0.0265, 0.0185, 0.021
  * The diaphragm is NOT copied here any more: abdominal organs are trimmed to
  * offset(domeBody, −DIAPHRAGM_GAP), where domeBody() is imported from the respiratory module
  * (respiratory/thorax.ts — the solid region BELOW the upper surface of the muscle sheet, the sheet
- * being ±1.5 mm around it), so the organs always hug the current domes and the central tendon.
+ * being ±1.5 mm around it; at the periphery it is clipped by the chest wall, where the sheet lies
+ * against the wall down to its costal origin), so the organs always hug the current domes, the
+ * central tendon and the zone of apposition (the liver and the spleen stay inside the lower ribs).
  */
 /** Sheet half-thickness (1.5 mm) + 2.5 mm gap. */
 export const DIAPHRAGM_GAP = 0.004;

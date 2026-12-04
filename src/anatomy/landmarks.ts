@@ -130,12 +130,18 @@ export const FORAMEN_MAGNUM: V3 = [0, 1.597, -0.035];
 export const FRONTAL_SINUS = {
   /** Vertical part behind the glabella: centre, radii (x, y, z) and the forward lean of its long axis
    *  (dz/dy: it follows the forehead, whose bone surface leans forward from the nasion upwards). */
-  vertical: { c: [0.0085, 1.6585, 0.0792] as V3, r: [0.0062, 0.0125, 0.0024] as V3, lean: 0.16 },
+  vertical: { c: [0.0085, 1.6590, 0.0771] as V3, r: [0.0062, 0.0125, 0.0040] as V3, lean: 0.16 },
   /** Lower lateral part over the medial orbital roof (supraorbital recess). */
   lateral: { c: [0.0135, 1.6530, 0.0762] as V3, r: [0.0070, 0.0040, 0.0030] as V3 },
-  /** Frontonasal duct: from the sinus floor down to its opening in the front of the middle meatus. */
-  duct: [[0.0090, 1.6500, 0.0784], [0.0119, 1.6385, 0.0755], [0.0128, 1.6260, 0.0755], [0.0133, 1.6160, 0.0752], [0.0128, 1.6085, 0.0745]] as V3[],
-  ductRadius: 0.0013,
+  /** Floor part: the deepest, lowest part of the sinus over the anterior ethmoid and the medial orbital
+   *  roof; it reaches back where the bone is thickest (glabella / brow ridge: 11–13 mm), pushing the
+   *  inner table towards the anterior cranial fossa (≈ 11 mm of lumen front to back). */
+  floor: { c: [0.0115, 1.6512, 0.0726] as V3, r: [0.0060, 0.0040, 0.0055] as V3 },
+  /** Frontonasal duct: from the posteromedial sinus floor down through the anterior ethmoid, lateral to
+   *  the attachment of the middle concha (between the nasal cavity and the medial orbital wall), to its
+   *  opening on the lateral wall of the front of the middle meatus, under the concha (semilunar hiatus). */
+  duct: [[0.0100, 1.6495, 0.0750], [0.0122, 1.6400, 0.0768], [0.0132, 1.6320, 0.0772], [0.0146, 1.6240, 0.0770], [0.0152, 1.6180, 0.0765], [0.0132, 1.6115, 0.0755]] as V3[],
+  ductRadius: 0.0012,
 };
 
 // ───────────────────────────── NECK / AIRWAY ─────────────────────────────

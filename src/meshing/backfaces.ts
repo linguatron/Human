@@ -17,7 +17,7 @@ import * as THREE from 'three';
 import type { LayerId } from '../anatomy/types';
 
 /** Layers that may cull back faces (all solid ones; glass membranes are seen from both sides). */
-export const CULLABLE: readonly LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous'];
+export const CULLABLE: readonly LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'muscles'];
 
 /**
  * The camera keeps at least this many observer sizes of free space around it for culling: the near

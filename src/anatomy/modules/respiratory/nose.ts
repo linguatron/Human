@@ -4,7 +4,11 @@
  *
  * Everything is authored for the LEFT half (x > 0) and mirrored. The cavity of each half is a
  * rounded box clipped by tilted planes (roof under the skull base / cribriform plate, nasal
- * dorsum in front, lateral wall converging upwards); conchae are subtracted from it.
+ * dorsum in front, lateral wall converging upwards) with a transversely concave floor that lies lower
+ * than the nasal sill of the vestibule; the conchae
+ * (curled plates hanging from the lateral wall, see Concha) are subtracted from it, so each meatus is
+ * a rounded channel overhung by its concha. The septum is a smooth plate meeting floor and roof in
+ * rounded grooves.
  *
  * Constraints: the cavity stays under the skull-base keep-out of the skeleton module (orbital plates,
  * cribriform plate, sphenoid). Only the olfactory cleft (OLFACTORY_CLEFT) reaches up to the
@@ -32,11 +36,47 @@ export const NOSE = {
   backZ: 0.031,
   /** Internal nasal valve (limen nasi) between the vestibule and the cavity proper (left). */
   valve: [0.0072, 1.6005, 0.0955] as V3,
-  /** Inferior concha (left): centre / radii. Meatuses under the conchae ≈ 3.5–4 mm high. */
-  conchaInf: { c: [0.0112, 1.6005, 0.0615] as V3, r: [0.0065, 0.0042, 0.0285] as V3 },
-  conchaMid: { c: [0.0110, 1.6125, 0.0625] as V3, r: [0.0063, 0.0042, 0.0225] as V3, tilt: 0.21 },
-  conchaSup: { c: [0.0092, 1.6245, 0.0640] as V3, r: [0.0045, 0.0030, 0.0125] as V3, tilt: 0.3 },
+  /** Conchae (left), see Concha. */
+  conchaInf: {
+    c: [0.0097, 1.6020, 0.0600], len: 0.0265, tilt: 0.03, body: [0.0042, 0.0046],
+    lam: { d: [0.0055, 0.0040], r: [0.0062, 0.0026] }, meatus: { d: [0.0057, -0.0018], r: [0.0047, 0.0031] },
+  } as Concha,
+  conchaMid: {
+    c: [0.0092, 1.6135, 0.0605], len: 0.0225, tilt: 0.21, body: [0.0038, 0.0042],
+    lam: { d: [0.0045, 0.0036], r: [0.0050, 0.0024] }, meatus: { d: [0.0050, -0.0016], r: [0.0040, 0.0026] },
+  } as Concha,
+  conchaSup: {
+    c: [0.0080, 1.6245, 0.0610], len: 0.0115, tilt: 0.30, body: [0.0030, 0.0030],
+    lam: { d: [0.0035, 0.0026], r: [0.0040, 0.0018] }, meatus: { d: [0.0038, -0.0012], r: [0.0030, 0.0020] },
+  } as Concha,
+  /** Lateral recess of the inferior meatus (the medial wall of the maxilla bulges out under the concha). */
+  meatusInfRecess: { c: [0.0135, 1.5985, 0.0590] as V3, r: [0.0032, 0.0040, 0.0230] as V3 },
+  /** Transverse curvature of the nasal floor: radius of the floor's cylinder, lowest at x = floorX
+   *  (≈ 1.8 mm higher at the septum, ≈ 2.6 mm where it curves up into the lateral wall). */
+  floorR: 0.012,
+  floorX: 0.0075,
+  /** The floor of the cavity proper lies lower than the nasal sill: behind the sill it drops by ≈ 2 mm
+   *  (`depth` + the rounding of the floor) from z0 back to the choanae (z1), with rounded ends (k). A
+   *  level flight over the sill (nose_entry, W) then glides through the inferior meatus between the
+   *  floor and the concha instead of skimming the floor at a fraction of a millimetre. */
+  floorDip: { depth: 0.0014, z0: 0.0885, z1: 0.030, k: 0.006 },
 };
+
+/**
+ * A nasal concha (left) as a curled, scroll-like plate hanging from the lateral wall, in a local frame
+ * whose long axis rises anteriorly by `tilt` (dy/dz); offsets/radii are [lateral, up] in that frame:
+ * - `body`: the thick convex medial part (radii across / height), half-length `len`;
+ * - `lam`: the attachment lamina, a flat lens from the top of the body into the lateral wall;
+ * - `meatus`: the vault of the meatus under the concha, hollowed out of the lateral underside of the
+ *   body and lamina — what remains of the body hangs down medially as a free border curled laterally
+ *   (≈ 1 mm lip), so the meatus is a rounded channel overhung by the concha, open medially below the
+ *   free border into the common meatus.
+ */
+export interface Concha {
+  c: V3; len: number; tilt: number; body: [number, number];
+  lam: { d: [number, number]; r: [number, number] };
+  meatus: { d: [number, number]; r: [number, number] };
+}
 
 /**
  * Olfactory cleft (left half): the narrow top of the cavity between the septum and the superior
@@ -79,21 +119,56 @@ function cavityHalfL(): SdfNode {
   // nasal dorsum (front-top): through (z 0.079, y 1.640) and (z 0.093, y 1.612) — stays behind the
   // narrow bony bridge of the nose (nasal bones ≈ 1.646 → 1.629)
   const dorsum = halfSpace([0, 1, 2.0], [0, 1.640, 0.079], T);
-  // front of the floor: keeps the cavity behind the skin of the upper lip / columella base
-  const frontFloor = halfSpace([0, -0.45, 1], [0, NOSE.floorY + 0.0035, 0.0915], T);
+  // front of the floor: keeps the cavity behind the skin of the upper lip / columella base; the floor
+  // meets the ramp of the nasal sill (SILL) in a low crest
+  const frontFloor = halfSpace([0, -0.45, 1], [0, NOSE.floorY + 0.0025, 0.0918], T);
   // lateral wall converging upwards above y 1.612: x + 0.25 (y - 1.612) < 0.0148
   const lateral = halfSpace([1, 0.25, 0], [0.0148, 1.612, 0], T);
   // front: the cavity narrows towards the piriform aperture / nasal valve: x + 0.6 (z - 0.082) < 0.0148
   const aperture = halfSpace([1, 0, 0.6], [0.0148, 0, 0.082], T);
-  return S.smoothInter(0.0025, bx, roof, dorsum, frontFloor, lateral, aperture);
+  // floor: gently concave across (a long cylinder along z, lowest at floorX); flat above its axis
+  const fy = NOSE.floorY + NOSE.floorR;
+  const floor = S.union(
+    S.cylinder([NOSE.floorX, fy, 0.0], [NOSE.floorX, fy, 0.12], NOSE.floorR, T),
+    halfSpace([0, -1, 0], [0, fy, 0], T),
+  );
+  const env = S.smoothInter(0.0025, bx, roof, dorsum, frontFloor, lateral, aperture, floor);
+  // behind the nasal sill the floor drops (floorDip): the same rounded floor, lowered, between z1 and z0
+  const D = NOSE.floorDip, down: V3 = [0, -D.depth, 0];
+  const dip = S.smoothInter(D.k,
+    S.translate(S.inter(bx, floor), down),
+    halfSpace([0, 0, 1], [0, 0, D.z0], T), halfSpace([0, 0, -1], [0, 0, D.z1], T),
+    halfSpace([0, 1, 0], [0, NOSE.floorY + 0.004, 0], T),
+    frontFloor, aperture,
+  );
+  // the inferior meatus bulges into the maxilla under the inferior concha (rounded lateral wall)
+  const R = NOSE.meatusInfRecess;
+  const recess = S.smoothInter(0.002,
+    S.ellipsoid(R.c, R.r, { t: 'nasal_mucosa', l: 'resp_nasal_cavity' }),
+    floor, aperture,
+  );
+  return S.smooth(0.0025, env, recess, dip);
 }
 
-function concha(c: V3, r: V3, tilt: number, label: string, t = 'nasal_mucosa', shrink = 0): SdfNode {
-  // long axis along z, rising anteriorly by `tilt` (dy/dz)
-  const ez = norm([0, tilt, 1]);
+/** Local frame of a concha: x lateral, y up (tilted with the long axis), z along the long axis. */
+function conchaFrame(C: Concha): { ex: V3; ey: V3; ez: V3 } {
+  const ez = norm([0, C.tilt, 1]);
   const ey = norm(cross(ez, [1, 0, 0]));
-  const ex = cross(ey, ez);
-  return S.ellipsoid(c, [r[0] - shrink, r[1] - shrink, r[2] - shrink], { m: frame(ex, ey, ez), t, l: label });
+  return { ex: cross(ey, ez), ey, ez };
+}
+
+/**
+ * Solid of a concha (subtracted from the cavity; see Concha). `shrink` > 0 gives its bony core: the
+ * body and lamina shrunk, the meatal vault widened by the same amount.
+ */
+function concha(C: Concha, label: string, t = 'nasal_mucosa', shrink = 0): SdfNode {
+  const { ex, ey, ez } = conchaFrame(C);
+  const m = frame(ex, ey, ez);
+  const at = (d: [number, number]): V3 => add(add(C.c, mul(ex, d[0])), mul(ey, d[1]));
+  const body = S.ellipsoid(C.c, [C.body[0] - shrink, C.body[1] - shrink, C.len - shrink], { m, t, l: label });
+  const lam = S.ellipsoid(at(C.lam.d), [C.lam.r[0], C.lam.r[1] - shrink, C.len * 0.92 - shrink], { m, t, l: label });
+  const vault = S.ellipsoid(at(C.meatus.d), [C.meatus.r[0] + shrink, C.meatus.r[1] + shrink, C.len * 1.1], { m, t, l: label });
+  return S.subtract(S.smooth(0.0025, body, lam), vault, 0.0012);
 }
 
 /**
@@ -104,9 +179,9 @@ export function conchaeBones(): SdfNode {
   const C = NOSE;
   const sh = 0.0009;
   const left = S.union(
-    concha(C.conchaInf.c, C.conchaInf.r, 0.03, 'resp_concha_inf', 'bone', sh),
-    concha(C.conchaMid.c, C.conchaMid.r, C.conchaMid.tilt, 'resp_concha_mid', 'bone', sh),
-    concha(C.conchaSup.c, C.conchaSup.r, C.conchaSup.tilt, 'resp_concha_sup', 'bone', sh),
+    concha(C.conchaInf, 'resp_concha_inf', 'bone', sh),
+    concha(C.conchaMid, 'resp_concha_mid', 'bone', sh),
+    concha(C.conchaSup, 'resp_concha_sup', 'bone', sh),
   );
   return S.union(left, S.mirrorX(left));
 }
@@ -132,6 +207,15 @@ const NARIS = { r: [0.0031, 0.0049, 0.0066] as V3, turn: 0.33 };
  * outside (render/cavity.ts hull depth).
  */
 const NARIS_OUT = 0.0008;
+/**
+ * Nasal sill (left): the floor of the vestibule rises from the naris up and back as an even ≈ 30° ramp
+ * (a capsule of radius r along from → to: its lower side is the ramp) to a low crest at the front edge
+ * of the nasal floor (cavityHalfL frontFloor), ≈ 2.5 mm above the floor of the cavity proper behind it
+ * (NOSE.floorDip). A level flight through the naris (Minecraft-style W, view pitched ≥ 16° up) glides
+ * up the ramp and on through the inferior meatus; a steeper back wall with a corner at its foot wedged
+ * the observer (it shrank to the minimum size).
+ */
+const SILL = { from: [0.0084, 1.5903, 0.0997] as V3, to: [0.0077, 1.5952, 0.0912] as V3, r: 0.0016 };
 const RIM = { k: 0.0026, gap: 0.0003, lens: [0.0065, 0.0075, 0.0030] as V3, ahead: 0.0015 };
 
 /** Left naris frame: centre on the skin, inward normal u, long axis w (towards the tip, turned medially). */
@@ -169,6 +253,8 @@ function vestibuleL(): SdfNode {
     S.ellipsoid(add(N, mul(uv, 0.0068)), [0.0042, 0.0058, 0.0050], { ...T, m: mv }),
     // internal nasal valve (limen nasi): tall narrow slit into the cavity
     S.ellipsoid(NOSE.valve, [0.0034, 0.0075, 0.0045], { t: 'nasal_mucosa', l: 'resp_nasal_cavity' }),
+    // back wall of the vestibule: an even ramp from inside the naris up to the nasal sill (SILL)
+    S.capsule(SILL.from, SILL.to, SILL.r, T),
   );
 }
 
@@ -177,10 +263,10 @@ export function noseLumen(): SdfNode {
   const C = NOSE;
   const cav = S.smooth(0.0015,
     S.subtract(cavityHalfL(), S.union(
-      concha(C.conchaInf.c, C.conchaInf.r, 0.03, 'resp_concha_inf'),
-      concha(C.conchaMid.c, C.conchaMid.r, C.conchaMid.tilt, 'resp_concha_mid'),
-      concha(C.conchaSup.c, C.conchaSup.r, C.conchaSup.tilt, 'resp_concha_sup'),
-    ), 0.0018),
+      concha(C.conchaInf, 'resp_concha_inf'),
+      concha(C.conchaMid, 'resp_concha_mid'),
+      concha(C.conchaSup, 'resp_concha_sup'),
+    ), 0.0015),
     // the frontonasal duct opens into the front of the middle meatus through a smooth funnel
     frontonasalFunnelL(),
   );
@@ -188,5 +274,6 @@ export function noseLumen(): SdfNode {
   const both = S.union(half, S.mirrorX(half));
   // nasal septum: a 2.4 mm midline plate from the columella back to the choanae (vomer edge)
   const septum = S.box([0, 1.611, 0.0655], [C.septumHalf, 0.034, 0.0345], { t: 'nasal_mucosa', l: 'resp_nasal_septum' });
-  return S.subtract(both, septum);
+  // a smooth plate meeting the floor and the roof in rounded grooves (a hard cut left sharp creases)
+  return S.subtract(both, septum, 0.0015);
 }

@@ -67,7 +67,10 @@ export class TourSession {
     });
     this.bookmarks = new BookmarkStore(storage);
     host.controls.onTakeOver = () => this.player.stopTour('Экскурсия остановлена — управление у вас');
+    // «Озвучка» is one setting (AppState.narration) for the tours, the card and the teleport points
+    this.player.voice = host.state.narration && this.player.narrator.available;
     host.state.on((key, s) => {
+      if (key === 'narration' && this.player.voice !== (s.narration && this.player.narrator.available)) this.player.setVoice(s.narration);
       // flying again after the tour finished: the «completed» bar goes away
       if (key === 'flying' && s.flying && this.player.view()?.phase === 'done') this.player.stopTour();
       // the autopilot only flies with collision and auto-scale on: turning either off hands control back
@@ -102,7 +105,8 @@ export class TourSession {
       nextStop: () => p.next(),
       setTourSpeed: (k) => p.setSpeed(k),
       setTourVoice: (on) => {
-        p.setVoice(on);
+        // the setting drives the player (state listener above)
+        this.host.state.set('narration', on);
         if (on && p.narrator.available && !p.narrator.hasRussianVoice) this.host.ui.toast('Русский голос не найден — текст прочитает голос по умолчанию');
       },
       activeTourId: () => (p.active ? p.view()?.id ?? null : null),

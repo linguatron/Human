@@ -100,6 +100,7 @@ export class FlyControls {
   private pubSpeed = NaN;
   private wasLocked = false;
   private lastLayers: unknown = null;
+  private lastXray = false;
   private readonly off: (() => void)[] = [];
   // Fallback when the environment refuses pointer lock (embedded webviews, sandboxed iframes…):
   // a "pseudo lock" with drag-to-look; Esc leaves it.
@@ -179,9 +180,11 @@ export class FlyControls {
     if (steps !== 0 && locked) this.stepScale(steps);
 
     const s = this.state;
-    if (s.layers !== this.lastLayers) {
-      // layer visibility changes the collision field (AppState.setLayer replaces the object)
+    if (s.layers !== this.lastLayers || s.xray !== this.lastXray) {
+      // layer visibility changes the collision field (AppState.setLayer replaces the object); so does
+      // X-ray, which hides the muscles (anatomy/types.ts XRAY_HIDES)
       this.lastLayers = s.layers;
+      this.lastXray = s.xray;
       this.model.invalidate();
     }
     const st = this.settings;

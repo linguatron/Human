@@ -9,7 +9,7 @@ import type { Box, CNode, V3 } from '../sdf/types';
 import { evalD, evalInfo, evalBelow, BELOW_SLACK, type Info } from '../sdf/evalScalar';
 import type { Anatomy } from './registry';
 import type { LabelDef, LayerId } from './types';
-import { LAYERS } from './types';
+import { LAYERS, layerShown } from './types';
 import type { AppState, Region } from '../app/state';
 
 export interface FreeInfo { d: number; layer: LayerId | null; lid: number; tid: number }
@@ -202,20 +202,25 @@ export class AnatomyRuntime {
   private info: Info = { d: 0, tid: 0, lid: 0 };
   private solidCache: LayerRoot[] = [];
   private solidKey: Record<LayerId, boolean> | null = null;
+  private solidXray = false;
 
   constructor(public readonly anatomy: Anatomy, private readonly state: AppState) {}
 
-  /** Solid layers that currently collide (visible solid layers). Cached until state.layers changes. */
+  /**
+   * Solid layers that currently collide (shown solid layers: visible and not hidden by X-ray, see
+   * types.ts layerShown). Cached until state.layers or state.xray changes.
+   */
   private solidRoots(): LayerRoot[] {
     // AppState.setLayer replaces the layers object, so identity is a valid cache key
-    if (this.solidKey === this.state.layers) return this.solidCache;
+    if (this.solidKey === this.state.layers && this.solidXray === this.state.xray) return this.solidCache;
     const out: LayerRoot[] = [];
     for (const id of LAYERS) {
       const L = this.anatomy.layers[id];
-      if (L.solid && L.root && this.state.layers[id]) out.push({ id, root: L.root, geo: L.geo ?? L.root });
+      if (L.solid && L.root && layerShown(this.state, id)) out.push({ id, root: L.root, geo: L.geo ?? L.root });
     }
     this.solidCache = out;
     this.solidKey = this.state.layers;
+    this.solidXray = this.state.xray;
     return out;
   }
 
@@ -288,7 +293,7 @@ export class AnatomyRuntime {
     // inside a solid (noclip)? keepInside: name the solid, not a cavity carved next to it
     for (const id of LAYERS) {
       const L = A.layers[id];
-      if (!L.solid || !L.root || !this.state.layers[id]) continue;
+      if (!L.solid || !L.root || !layerShown(this.state, id)) continue;
       // inside the drawn surface (geometry-only: cheap); then the label from the full tree
       if (!(evalBelow(L.geo ?? L.root, x, y, z, BELOW_SLACK) < 0)) continue;
       evalInfo(L.root, x, y, z, this.info, true);
@@ -310,8 +315,10 @@ export class AnatomyRuntime {
     };
     const inside = this.hullD(x, y, z) < 0;
     if (!inside && A.hull && this.state.layers.body) consider(A.hull, A.hullGeo);
-    else for (const id of (inside ? ['organs', 'vessels', 'nervous', 'skeleton'] : ['organs', 'skeleton', 'vessels', 'nervous']) as LayerId[]) {
-      if (this.state.layers[id]) consider(A.layers[id].root, A.layers[id].geo);
+    // (outside with the skin hidden the muscles are the outermost layer: they are named first; in the
+    // body cavity they form its wall around the organs)
+    else for (const id of (inside ? ['organs', 'vessels', 'nervous', 'skeleton', 'muscles'] : ['muscles', 'organs', 'skeleton', 'vessels', 'nervous']) as LayerId[]) {
+      if (layerShown(this.state, id)) consider(A.layers[id].root, A.layers[id].geo);
     }
     if (!bestRoot || !bestGeo) return { lid: 0, label: null, where: inside ? 'cavity' : 'outside' };
     const lid = this.surfaceLid(bestRoot, bestGeo, x, y, z, best);

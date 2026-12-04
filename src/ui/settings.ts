@@ -10,7 +10,7 @@ import { h, nextId } from './dom';
 import { LAYER_HINTS, LAYER_NAMES, QUALITY_HINTS } from './format';
 import { icon } from './icons';
 
-type ModeId = 'xray' | 'collision' | 'autoScale' | 'headlamp' | 'minimap';
+type ModeId = 'xray' | 'collision' | 'autoScale' | 'headlamp' | 'minimap' | 'narration';
 
 interface SettingsOptions {
   state: AppState;
@@ -66,7 +66,7 @@ export class SettingsPanel {
         h('span', { class: 'hv-check-text' },
           h('span', { class: 'hv-check-name' }, name),
           h('span', { class: 'hv-check-hint' }, hint)),
-        h('span', { class: 'hv-check-key', 'aria-hidden': 'true' }, key),
+        key ? h('span', { class: 'hv-check-key', 'aria-hidden': 'true' }, key) : null,
       ));
     };
     mode('xray', 'Рентген', 'Кожа полупрозрачна — органы видны снаружи', 'X', (on) => o.actions.setXray(on));
@@ -74,6 +74,12 @@ export class SettingsPanel {
     mode('autoScale', 'Автомасштаб', 'В тесных местах наблюдатель сам уменьшается', 'M', (on) => o.actions.setAutoScale(on));
     mode('headlamp', 'Фонарик', 'Свет «эндоскопа» внутри тела', 'F', (on) => o.actions.setHeadlamp(on));
     mode('minimap', 'Мини-карта', 'Положение наблюдателя на силуэте тела', 'V', (on) => o.setMinimap(on));
+    // «Озвучка» (no key): the browser's own speech synthesis; hidden where there is none
+    const voice = o.actions.narrationAvailable();
+    mode('narration', 'Озвучка', voice
+      ? 'Читать вслух карточку структуры (I), описание точки телепортации и остановки экскурсий'
+      : 'Браузер не поддерживает синтез речи', '', (on) => o.actions.setNarration(on));
+    if (!voice) this.modeInputs.get('narration')!.disabled = true;
 
     this.el = h('div', { class: 'hv-dialog hv-glass hv-settings', role: 'dialog', tabindex: '-1', 'aria-modal': 'true', 'aria-labelledby': titleId },
       h('header', { class: 'hv-dialog-head' },
@@ -115,6 +121,7 @@ export class SettingsPanel {
     m.get('collision')!.checked = s.collision;
     m.get('autoScale')!.checked = s.autoScale;
     m.get('headlamp')!.checked = s.headlamp;
+    m.get('narration')!.checked = s.narration && this.o.actions.narrationAvailable();
     m.get('minimap')!.checked = this.o.getMinimap();
   }
 

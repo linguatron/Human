@@ -37,19 +37,25 @@ export function pharynxLumen(): SdfNode {
     S.ellipsoid([-0.0112, 1.6010, 0.0108], [0.0052, 0.0058, 0.0068], { t: 'pharynx_mucosa', l: 'resp_tubal_orifice' }),
     // pharyngeal isthmus behind the soft palate (nasopharynx → oropharynx)
     S.box([0, 1.5720, 0.0035], [0.0122, 0.0140, 0.0090], { ...NP, round: 0.005 }),
-    // oropharynx
-    S.box([0, 1.5480, 0.0085], [0.0128, 0.0160, 0.0145], { ...OP, round: 0.006 }),
+    // oropharynx. It overlaps the laryngopharynx by 16 mm (y 1.524–1.540): inside a union of SDFs the
+    // depth is exact only where one part is deep, so two boxes meeting face to face read ≈ 1 mm of depth
+    // on their common face — an invisible "membrane" that collisions and the validator saw as a 2 mm
+    // waist at the epiglottis level although the cavity was open. The label boundary (equal depth)
+    // stays at y ≈ 1.532, level with the tip of the epiglottis.
+    S.box([0, 1.5440, 0.0085], [0.0128, 0.0200, 0.0145], { ...OP, round: 0.008 }),
     // fauces: reaches forward to meet the oral cavity
     S.ellipsoid([0, 1.5535, 0.0215], [0.0105, 0.0078, 0.0062], OP),
     // vallecula: between the tongue root and the epiglottis
     S.ellipsoid([0, 1.5292, 0.0252], [0.0085, 0.0078, 0.0050], { t: 'pharynx_mucosa', l: 'resp_vallecula' }),
     // laryngopharynx behind the epiglottis / laryngeal inlet
-    S.box([0, 1.5150, 0.0030], [0.0128, 0.0170, 0.0100], { ...LP, round: 0.006 }),
+    S.box([0, 1.5190, 0.0030], [0.0128, 0.0210, 0.0100], { ...LP, round: 0.007 }),
     // piriform recesses on both sides of the laryngeal inlet
     S.ellipsoid([0.0122, 1.5030, 0.0105], [0.0036, 0.0115, 0.0070], { t: 'pharynx_mucosa', l: 'resp_piriform' }),
     S.ellipsoid([-0.0122, 1.5030, 0.0105], [0.0036, 0.0115, 0.0070], { t: 'pharynx_mucosa', l: 'resp_piriform' }),
-    // post-cricoid funnel down into the oesophagus (overlaps its top)
-    S.cone([0, 1.5020, 0.0005], [eTop[0], eTop[1] - 0.0035, eTop[2]], 0.0090, 0.0060, LP),
+    // post-cricoid funnel down to the pharyngo-oesophageal junction (≈ C6): it ends 3 mm above the
+    // top of the oesophagus lumen (whose upper end starts 12 mm higher), so below the junction the
+    // oesophagus is the deeper cavity and names the space
+    S.cone([0, 1.5020, 0.0005], [eTop[0], eTop[1] + 0.0030, eTop[2] + 0.0010], 0.0090, 0.0058, LP),
   ];
   const lumen = S.smooth(0.004, ...parts);
 
@@ -64,6 +70,9 @@ export function pharynxLumen(): SdfNode {
     // adenoid (pharyngeal tonsil) on the roof / posterior wall of the nasopharynx
     S.ellipsoid([0, 1.6080, -0.0030], [0.0090, 0.0050, 0.0045], { t: 'pharynx_mucosa', l: 'resp_adenoid' }),
     epiglottisShape(0.0015, 'pharynx_mucosa'),
+    // median glossoepiglottic fold: from the tongue root to the front of the epiglottis, it divides
+    // the vallecula into a right and a left pit
+    S.ellipsoid([0, 1.5290, 0.0268], [0.0008, 0.0060, 0.0042], { t: 'pharynx_mucosa', l: 'resp_vallecula' }),
   );
   return S.subtract(lumen, cuts, 0.0015);
 }

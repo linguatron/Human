@@ -67,6 +67,11 @@ export interface StateFields {
   collision: boolean;
   autoScale: boolean;
   headlamp: boolean;
+  /**
+   * «Озвучка»: read aloud the structure card (I), the teleport point on arrival and the stops of a
+   * guided tour (Web Speech API). Off by default.
+   */
+  narration: boolean;
   /** Observer size chosen by the user (metres). */
   userScale: number;
   /** Observer size actually used (≤ userScale when auto-scale shrinks it). */
@@ -91,11 +96,12 @@ type Listener = (key: keyof StateFields, state: AppState) => void;
 
 export class AppState implements StateFields {
   quality = QUALITY[1];
-  layers: Record<LayerId, boolean> = { body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true };
+  layers: Record<LayerId, boolean> = { body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true, muscles: true };
   xray = false;
   collision = true;
   autoScale = true;
   headlamp = true;
+  narration = false;
   userScale = 0.25;
   effectiveScale = 0.25;
   speed = 0;
@@ -129,7 +135,7 @@ export class AppState implements StateFields {
     try {
       localStorage.setItem('hv-settings', JSON.stringify({
         quality: this.quality.id, xray: this.xray, collision: this.collision, autoScale: this.autoScale,
-        headlamp: this.headlamp, layers: this.layers,
+        headlamp: this.headlamp, narration: this.narration, layers: this.layers,
       }));
     } catch { /* ignore */ }
   }
@@ -137,6 +143,8 @@ export class AppState implements StateFields {
   load(): void {
     try {
       const s = JSON.parse(localStorage.getItem('hv-settings') ?? 'null');
+      // narration: before it was a setting, the tour bar's «озвучка» switch (hv-tour) stood for it
+      this.narration = s && typeof s.narration === 'boolean' ? s.narration : legacyTourVoice();
       if (!s) return;
       this.quality = QUALITY.find((q) => q.id === s.quality) ?? this.quality;
       // saved values are untrusted: accept only real booleans
@@ -147,8 +155,20 @@ export class AppState implements StateFields {
       if (s.layers && typeof s.layers === 'object') {
         const L = { ...this.layers };
         for (const id of Object.keys(L) as LayerId[]) if (typeof s.layers[id] === 'boolean') L[id] = s.layers[id];
+        // settings saved before the muscles layer existed: the muscles follow the skin
+        if (typeof s.layers.muscles !== 'boolean') L.muscles = L.body;
         this.layers = L;
       }
     } catch { /* ignore */ }
+  }
+}
+
+/** The narration switch of the tour bar before «Озвучка» became a setting (localStorage 'hv-tour'). */
+function legacyTourVoice(): boolean {
+  try {
+    const v = JSON.parse(localStorage.getItem('hv-tour') ?? 'null') as { voice?: unknown } | null;
+    return !!v && typeof v === 'object' && v.voice === true;
+  } catch {
+    return false;
   }
 }

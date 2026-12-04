@@ -135,6 +135,16 @@ export function digestivePaths(): PathDef[] {
     [0, 1.5530, 0.0240],
   ];
   const eso = catmullRom(ESOPHAGUS, 4);
+  // swallowing route: over the back of the tongue through the upper part of the faucial isthmus (the
+  // widest, ≥ 5 mm), in front of and under the uvula down the oropharynx, behind the epiglottis and
+  // the larynx (the post-cricoid part of the laryngopharynx, between the piriform recesses) to the
+  // pharyngo-oesophageal junction at ≈ C6, then 2 cm into the oesophagus (≥ 5 mm of free space)
+  const swallow: V3[] = [
+    ...mouth.slice(0, 7),
+    [0, 1.5660, 0.0330], [0, 1.5600, 0.0235], [0, 1.5535, 0.0205], [0, 1.5470, 0.0160], [0, 1.5400, 0.0075],
+    [0, 1.5260, 0.0010], [0, 1.5100, -0.0010], [0, 1.4960, -0.0028],
+    ...eso.filter((p) => p[1] < ESOPHAGUS[0][1] - 0.002 && p[1] > 1.465),
+  ];
   const stomachPath = catmullRom(STOMACH.path, 4);
   const duo = catmullRom(DUODENUM.map((d) => d.p), 4);
   const colon = catmullRom(COLON.map((c) => c.p), 4);
@@ -144,6 +154,7 @@ export function digestivePaths(): PathDef[] {
   const outside = add(anus[anus.length - 1], mul(norm(sub(anus[anus.length - 1], anus[anus.length - 2])), 0.004));
   return [
     { id: 'dig_mouth_fauces', name: 'Рот → зев', points: mouth, clearance: 0.0008 },
+    { id: 'dig_mouth_esophagus', name: 'Рот → зев → глотка → пищевод', points: swallow, clearance: 0.0008 },
     { id: 'dig_esophagus_stomach', name: 'Пищевод → желудок → привратник', points: [...eso.slice(1), ...stomachPath.slice(1)], clearance: 0.0008 },
     { id: 'dig_duodenum_ileum', name: 'Двенадцатиперстная → тощая → подвздошная кишка', points: [...duo, ...SI_CENTRELINE, ...cecumEntry], clearance: 0.0008 },
     { id: 'dig_colon_anus', name: 'Слепая кишка → ободочная → прямая → анус', points: [...colon.slice(4), ...anus.slice(1), outside], clearance: 0.0008 },

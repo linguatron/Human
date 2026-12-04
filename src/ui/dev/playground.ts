@@ -88,6 +88,8 @@ const actions: UIActions = {
   setCollision: (on) => state.set('collision', on),
   setAutoScale: (on) => state.set('autoScale', on),
   setHeadlamp: (on) => state.set('headlamp', on),
+  setNarration: (on) => state.set('narration', on),
+  narrationAvailable: () => typeof speechSynthesis !== 'undefined',
   resume: () => { log('resume'); state.set('flying', true); },
   // tours / bookmarks are not simulated in the UI playground
   getTours: () => [],
@@ -105,6 +107,22 @@ const actions: UIActions = {
   renameBookmark: () => {},
   deleteBookmark: () => {},
   viewLink: () => location.href,
+  // quizzes / narration are not simulated either
+  quizTopics: () => [],
+  quizPreparing: () => false,
+  quizPrepare: () => {},
+  quizRoundSize: () => null,
+  startQuiz: (t, m) => log('startQuiz', t, m),
+  quizRunning: () => null,
+  quizChoose: (i) => log('quizChoose', i),
+  quizHint: () => {},
+  quizShow: () => {},
+  quizSkip: () => {},
+  quizNext: () => {},
+  quizReturn: () => {},
+  quizStop: () => {},
+  quizGo: () => {},
+  cardShown: () => {},
 };
 
 const ui = new UI(uiRoot, state, anatomy, actions);

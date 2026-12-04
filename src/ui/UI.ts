@@ -9,17 +9,27 @@
  *
  * Guided tours: «Экскурсии» (G) lists them, the tour bar (bottom) shows the running one; the HUD,
  * the info card (stop structure) and the mini-map (route) follow setTour(). «Закладки» (B) saves
- * and restores views and copies links to them.
+ * and restores views and copies links to them. «Квиз» (K): the quiz dialog (topics, results) and the
+ * quiz bar (bottom) with the current question; while a «Что это?» question is open the HUD and the
+ * info card do not name what is in the crosshair (setQuizMask).
+ *
+ * Keyboard access to the bars: F6 (or Shift+F6) moves the focus into the quiz / tour bar, the info
+ * card and the toolbar in turn and back to the scene; Tab and Shift+Tab then move within that part.
+ * With nothing focused Tab still opens the teleport menu (App).
  */
 import type { Anatomy } from '../anatomy/registry';
 import type { LabelDef, LayerId, Poi } from '../anatomy/types';
 import type { AppState, QualityId } from '../app/state';
 import type { LodStats } from '../meshing/LodManager';
 import type { TourInfo, TourView } from '../tours/player';
+import type { QuizTopicId } from '../data/quiz';
+import type { QuizMode } from '../quiz/bank';
+import type { QuizResults, QuizTopicInfo, QuizView } from '../quiz/session';
+import type { SurveyView } from '../quiz/survey';
 import type { Bookmark } from '../tours/views';
 import type { V3 as Vec3 } from '../sdf/types';
 import { BookmarksPanel } from './bookmarks';
-import { copyToClipboard, h, isTyping, kbds, storage, trapTab } from './dom';
+import { copyToClipboard, focusables, h, isTyping, kbds, storage, trapTab } from './dom';
 import { describeRegion, distanceToBody, formatCount, isFarFromBody, plural, systemColor } from './format';
 import { HelpOverlay } from './help';
 import { Hud } from './hud';
@@ -28,6 +38,7 @@ import { InfoCard } from './info';
 import { HINT_KEYS } from './keys';
 import { LoadingScreen } from './loading';
 import { MiniMap } from './minimap';
+import { QuizBar, QuizPanel } from './quiz';
 import { SettingsPanel } from './settings';
 import { TeleportMenu } from './teleport';
 import { Toasts } from './toasts';
@@ -45,6 +56,10 @@ export interface UIActions {
   setCollision(on: boolean): void;
   setAutoScale(on: boolean): void;
   setHeadlamp(on: boolean): void;
+  /** «Озвучка» (narration of cards, teleport points and tour stops). */
+  setNarration(on: boolean): void;
+  /** The browser can speak (Web Speech API). */
+  narrationAvailable(): boolean;
   /** Re-capture the mouse and continue flying. */
   resume(): void;
 
@@ -69,6 +84,30 @@ export interface UIActions {
   deleteBookmark(id: string): void;
   /** Link (URL with #v=…) to a bookmark, or to the current view. */
   viewLink(b?: Bookmark): string;
+
+  // ── quizzes (src/quiz)
+  quizTopics(): QuizTopicInfo[];
+  quizPreparing(): boolean;
+  /** Prepare the question bank in the background; `onReady` after it. */
+  quizPrepare(onReady: () => void): void;
+  quizRoundSize(topic: QuizTopicId, mode: QuizMode): number | null;
+  startQuiz(topic: QuizTopicId, mode: QuizMode): void;
+  /** A round runs: its short description, else null. */
+  quizRunning(): string | null;
+  quizChoose(i: number): void;
+  quizHint(): void;
+  quizShow(): void;
+  quizSkip(): void;
+  quizNext(): void;
+  quizReturn(): void;
+  /** End the round (results). */
+  quizStop(): void;
+  /** Fly to a view (review of a structure after a round). */
+  quizGo(v: SurveyView): void;
+
+  // ── narration (settings «Озвучка»)
+  /** The info card was opened (I) showing this structure / closed (null). */
+  cardShown(label: LabelDef | null, title: string): void;
 }
 
 export interface HudInfo {
@@ -82,8 +121,8 @@ export interface HudInfo {
   forward?: [number, number, number];
 }
 
-type ModalId = 'teleport' | 'settings' | 'help' | 'tours' | 'bookmarks';
-type ToolId = 'teleport' | 'tours' | 'bookmarks' | 'info' | 'settings' | 'help' | 'minimap';
+type ModalId = 'teleport' | 'settings' | 'help' | 'tours' | 'bookmarks' | 'quiz';
+type ToolId = 'teleport' | 'tours' | 'quiz' | 'bookmarks' | 'info' | 'settings' | 'help' | 'minimap';
 type V3 = [number, number, number];
 
 const HELP_SEEN_KEY = 'hv-help-seen';
@@ -103,6 +142,16 @@ export class UI {
   private readonly toursPanel: ToursPanel;
   private readonly bookmarksPanel: BookmarksPanel;
   private readonly tourBar: TourBar;
+  private readonly quizPanel: QuizPanel;
+  private readonly quizBar: QuizBar;
+  /** Current quiz question (null: no round). */
+  private quiz: QuizView | null = null;
+  /** A «Что это?» question is open: the HUD / card must not name the structure in the crosshair. */
+  private quizMask = false;
+  /** Structure pinned to the info card (quiz review), until the card is closed or the user flies. */
+  private pinned: { label: LabelDef; kicker: string } | null = null;
+  /** Results waiting for the quiz dialog. */
+  private pendingResults: QuizResults | null = null;
   /** Running tour (null: none) and the structure of the stop on screen. */
   private tour: TourView | null = null;
   private tourLabel: LabelDef | null = null;
@@ -190,6 +239,30 @@ export class UI {
       restart: (id) => this.actions.startTour(id),
       openTours: () => this.openModal('tours'),
     }, (px) => this.root.style.setProperty('--hv-tb-h', `${Math.round(px)}px`));
+    const barHeight = (px: number) => this.root.style.setProperty('--hv-tb-h', `${Math.round(px)}px`);
+    this.quizPanel = new QuizPanel({
+      topics: () => this.actions.quizTopics(),
+      preparing: () => this.actions.quizPreparing(),
+      prepare: (cb) => this.actions.quizPrepare(cb),
+      roundSize: (t, m) => this.actions.quizRoundSize(t, m),
+      start: (t, m) => { this.closeModal(); this.actions.startQuiz(t, m); },
+      running: () => this.actions.quizRunning(),
+      resume: () => { this.closeModal(); requestAnimationFrame(() => this.quizBar.focusFirst()); },
+      stopRound: () => this.actions.quizStop(),
+      card: (l) => { this.closeModal(); this.showLabelCard(l, 'Квиз · повторить'); },
+      go: (v) => { this.closeModal(); this.actions.quizGo(v); },
+      onClose: () => this.closeModal(),
+    });
+    this.quizBar = new QuizBar({
+      choose: (i) => this.actions.quizChoose(i),
+      hint: () => this.actions.quizHint(),
+      show: () => this.actions.quizShow(),
+      skip: () => this.actions.quizSkip(),
+      next: () => this.actions.quizNext(),
+      returnToView: () => this.actions.quizReturn(),
+      card: (l) => this.showLabelCard(l, 'Квиз'),
+      stop: () => this.actions.quizStop(),
+    }, barHeight);
     this.info = new InfoCard({ onClose: () => this.toggleInfo() });
     this.info.el.hidden = true;
     this.minimap = new MiniMap({ onClose: () => this.setMinimap(false, false) });
@@ -198,7 +271,7 @@ export class UI {
     // modal layer (the layer itself acts as the backdrop)
     this.dialogs = {
       teleport: this.teleportMenu.el, settings: this.settings.el, help: this.help.el,
-      tours: this.toursPanel.el, bookmarks: this.bookmarksPanel.el,
+      tours: this.toursPanel.el, bookmarks: this.bookmarksPanel.el, quiz: this.quizPanel.el,
     };
     this.layer = h('div', { class: 'hv-modal-layer' }, ...Object.values(this.dialogs));
     this.layer.addEventListener('mousedown', (e) => {
@@ -222,7 +295,8 @@ export class UI {
       h('dl', { class: 'hv-keys hv-hint-keys' },
         ...HINT_KEYS.flatMap((k) => [h('dt', null, kbds(k.keys, k.chord)), h('dd', null, k.text)])),
       h('div', { class: 'hv-hint-help' },
-        h('kbd', { class: 'hv-kbd' }, 'G'), ' — экскурсии с автопилотом · ', h('kbd', { class: 'hv-kbd' }, 'H'), ' — справка'),
+        h('kbd', { class: 'hv-kbd' }, 'G'), ' — экскурсии с автопилотом · ', h('kbd', { class: 'hv-kbd' }, 'K'), ' — квиз · ',
+        h('kbd', { class: 'hv-kbd' }, 'H'), ' — справка'),
       isTouchOnly() ? h('div', { class: 'hv-hint-touch' }, 'Для полёта нужны клавиатура и мышь.') : null,
     );
 
@@ -235,6 +309,7 @@ export class UI {
     this.toolbar = h('nav', { class: 'hv-toolbar', 'aria-label': 'Панели' },
       tool('teleport', 'teleport', 'Телепорт', 'T', () => this.toggleTeleport()),
       tool('tours', 'route', 'Экскурсии', 'G', () => this.toggleTours()),
+      tool('quiz', 'quiz', 'Квиз', 'K', () => this.toggleQuiz()),
       tool('bookmarks', 'bookmark', 'Закладки', 'B', () => this.toggleBookmarks()),
       tool('info', 'info', 'Карточка', 'I', () => this.toggleInfo()),
       tool('minimap', 'map', 'Карта', 'V', () => this.setMinimap(!this.minimap.isVisible, false)),
@@ -244,7 +319,7 @@ export class UI {
     this.toolBtns.info.setAttribute('aria-pressed', 'false');
 
     for (const el of [
-      this.hud.el, this.toolbar, this.crosshair, this.hint, this.info.el, this.minimap.el, this.tourBar.el, this.toasts.el,
+      this.hud.el, this.toolbar, this.crosshair, this.hint, this.info.el, this.minimap.el, this.tourBar.el, this.quizBar.el, this.toasts.el,
       this.layer, this.loading.el, this.fadeEl,
     ]) {
       root.appendChild(el);
@@ -263,6 +338,20 @@ export class UI {
     }
     this.setFade(0);
 
+    // the bars: Tab moves within a bar that has the focus (App binds Tab to the teleport menu)
+    for (const bar of [this.tourBar.el, this.quizBar.el]) {
+      bar.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab') return;
+        e.stopPropagation();
+        trapTab(e, bar);
+      });
+    }
+    this.info.el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || this.modal) return;
+      e.stopPropagation();
+      trapTab(e, this.info.el);
+    });
+
     this.unsubscribe = state.on((key) => {
       switch (key) {
         case 'region': case 'aim':
@@ -270,11 +359,13 @@ export class UI {
           this.renderAim();
           if (this.infoOpen) this.renderInfo();
           break;
-        case 'quality': case 'xray': case 'collision': case 'autoScale': case 'headlamp': case 'layers':
+        case 'quality': case 'xray': case 'collision': case 'autoScale': case 'headlamp': case 'layers': case 'narration':
           this.hud.renderModes();
           this.settings.sync();
           break;
         case 'flying':
+          // flying again: a structure pinned to the card (quiz review) gives way to «где я»
+          if (this.state.flying && this.pinned) { this.pinned = null; if (this.infoOpen) this.renderInfo(); }
           this.refresh();
           break;
         default:
@@ -321,7 +412,8 @@ export class UI {
   /** Crosshair accent while the HUD names the structure under it («в прицеле»). */
   private renderAim(): void {
     const w = describeRegion(this.state.region, this.far, this.state.aim);
-    const on = !!w.aimed;
+    // (a «Что это?» question: the ring's colour would name the system)
+    const on = !!w.aimed && !this.quizMask;
     this.crosshair.classList.toggle('is-aim', on);
     this.crosshair.style.setProperty('--hv-aim', on ? systemColor(w.label?.system) : '');
   }
@@ -348,13 +440,108 @@ export class UI {
     this.info.el.hidden = !this.infoOpen;
     this.root.classList.toggle('hv-info-open', this.infoOpen);
     if (this.infoOpen) this.renderInfo();
+    else this.pinned = null;
     this.toolBtns.info.setAttribute('aria-pressed', String(this.infoOpen));
+    // narration («Озвучка»): read the card that was just opened / stop reading
+    if (this.infoOpen) {
+      const shown = this.cardLabel();
+      this.actions.cardShown(shown.label, shown.title);
+    } else {
+      this.actions.cardShown(null, '');
+    }
+  }
+
+  /** What the card shows: a pinned structure, the tour stop, or «где я» / «в прицеле» (masked in a quiz). */
+  private cardLabel(): { label: LabelDef | null; title: string } {
+    if (this.pinned) return { label: this.pinned.label, title: this.pinned.label.name };
+    if (this.tourLabel) return { label: this.tourLabel, title: this.tourLabel.name };
+    if (this.quizMask) return { label: null, title: '' };
+    const w = describeRegion(this.state.region, this.far, this.state.aim);
+    return { label: w.label, title: w.title };
   }
 
   /** The card shows the structure of the tour stop on screen, otherwise «где я» / «в прицеле». */
   private renderInfo(): void {
-    if (this.tourLabel) this.info.renderLabel(this.tourLabel, this.tour ? `Экскурсия · остановка ${this.tour.stopNumber}` : 'Экскурсия');
+    if (this.pinned) this.info.renderLabel(this.pinned.label, this.pinned.kicker);
+    else if (this.tourLabel) this.info.renderLabel(this.tourLabel, this.tour ? `Экскурсия · остановка ${this.tour.stopNumber}` : 'Экскурсия');
+    else if (this.quizMask) this.info.renderMasked();
     else this.info.render(this.state.region, this.far, this.state.aim);
+  }
+
+  /** Open the info card on a structure (quiz review) until it is closed or the user flies on. */
+  showLabelCard(label: LabelDef, kicker: string): void {
+    this.pinned = { label, kicker };
+    if (!this.infoOpen) this.toggleInfo();
+    else { this.renderInfo(); this.actions.cardShown(label, label.name); }
+  }
+
+  /** The label the HUD names now, exactly as on screen (quiz «Найди» judge). */
+  hudLabel(): LabelDef | null {
+    return describeRegion(this.state.region, this.far, this.state.aim).label;
+  }
+
+  // ───────────────────────────── quiz ─────────────────────────────
+
+  toggleQuiz(): void {
+    if (this.modal === 'quiz') this.closeModal(); else this.openModal('quiz');
+  }
+
+  /** Current quiz question (null: no round): the quiz bar. */
+  setQuiz(v: QuizView | null): void {
+    const was = this.quiz;
+    this.quiz = v;
+    this.quizBar.render(v);
+    this.root.classList.toggle('hv-quizzing', !!v);
+    if (!!was !== !!v) this.refresh();
+  }
+
+  /** «Что это?»: the HUD and the card stop naming the structure in the crosshair. */
+  setQuizMask(on: boolean): void {
+    if (this.quizMask === on) return;
+    this.quizMask = on;
+    this.hud.setMask(on ? 'Квиз: что это?' : null);
+    this.renderAim();
+    if (this.infoOpen) this.renderInfo();
+  }
+
+  /** A round ended: the results in the quiz dialog. */
+  showQuizResults(r: QuizResults): void {
+    this.pendingResults = r;
+    if (this.modal === 'quiz') { this.quizPanel.showResults(r); this.pendingResults = null; return; }
+    this.openModal('quiz');
+  }
+
+  /** The quiz dialog re-reads counts / best results (survey done, a result saved). */
+  refreshQuiz(): void {
+    if (this.modal === 'quiz') this.quizPanel.refresh();
+  }
+
+  /** A quiz round is on screen (its bar). */
+  get quizzing(): boolean { return this.quiz !== null; }
+
+  /**
+   * F6 / Shift+F6: move the keyboard focus to the next / previous part of the screen — the quiz bar,
+   * the tour bar, the info card, the toolbar — and back to the scene. True when handled.
+   */
+  cycleFocus(back = false): boolean {
+    if (this.modal) return false;
+    const parts = [this.quizBar.el, this.tourBar.el, this.info.el, this.toolbar].filter((el) => !el.hidden && focusables(el).length > 0);
+    if (!parts.length) return false;
+    const a = document.activeElement as HTMLElement | null;
+    const cur = parts.findIndex((el) => !!a && el.contains(a));
+    // -1 (nothing focused) → first / last part; past the end → the scene
+    const next = cur < 0 ? (back ? parts.length - 1 : 0) : cur + (back ? -1 : 1);
+    if (next < 0 || next >= parts.length) {
+      if (a && typeof a.blur === 'function') a.blur();
+      this.toast('Фокус — на сцене');
+      return true;
+    }
+    const el = parts[next];
+    if (el === this.quizBar.el) { this.quizBar.focusFirst(); return true; }
+    // the bar's first control, not its «✕» (Enter there would end the tour)
+    const list = focusables(el);
+    (list.find((x) => !x.classList.contains('hv-tb-close')) ?? list[0])?.focus({ preventScroll: true });
+    return true;
   }
 
   toggleTours(): void {
@@ -373,6 +560,7 @@ export class UI {
 
   /** Name for a new bookmark: what the HUD calls the current place. */
   defaultViewName(): string {
+    if (this.quizMask) return 'Вид на тело';
     const w = describeRegion(this.state.region, this.far, this.state.aim);
     const t = w.title.trim();
     return t && t !== 'Вне тела' ? t : 'Вид на тело';
@@ -449,10 +637,11 @@ export class UI {
     this.stopFollowingWidth();
     this.toasts.dispose();
     this.tourBar.dispose();
+    this.quizBar.dispose();
     this.minimap.dispose();
     this.loading.dispose();
     for (const el of this.owned) el.remove();
-    this.root.classList.remove('hv-flying', 'hv-info-open', 'hv-touring');
+    this.root.classList.remove('hv-flying', 'hv-info-open', 'hv-touring', 'hv-quizzing');
   }
 
   // ───────────────────────────── internals ─────────────────────────────
@@ -477,6 +666,10 @@ export class UI {
       case 'tours':
         this.toursPanel.open();
         break;
+      case 'quiz':
+        this.quizPanel.open(this.pendingResults);
+        this.pendingResults = null;
+        break;
       case 'bookmarks':
         this.bookmarksPanel.open(this.pendingLink ?? undefined);
         this.pendingLink = null;
@@ -498,6 +691,7 @@ export class UI {
   private closeModal(resume = false): void {
     if (!this.modal) return;
     if (this.modal === 'tours') this.toursPanel.close();
+    if (this.modal === 'quiz') this.quizPanel.close();
     this.dialogs[this.modal].classList.remove('is-open');
     this.modal = null;
     this.layer.classList.remove('is-open');
@@ -521,12 +715,12 @@ export class UI {
   private refresh(): void {
     const flying = this.state.flying;
     const busy = this.loading.visible;
-    // during a tour the tour bar says how to take over; the start hint would cover the view
-    this.hint.hidden = flying || this.modal !== null || busy || this.tour !== null;
+    // during a tour / quiz round the bar says what to do; the start hint would cover the view
+    this.hint.hidden = flying || this.modal !== null || busy || this.tour !== null || this.quiz !== null;
     this.crosshair.classList.toggle('is-idle', !flying);
     this.crosshair.hidden = this.modal !== null || busy;
     this.root.classList.toggle('hv-flying', flying);
-    for (const id of ['teleport', 'tours', 'bookmarks', 'settings', 'help'] as const) {
+    for (const id of ['teleport', 'tours', 'quiz', 'bookmarks', 'settings', 'help'] as const) {
       this.toolBtns[id].setAttribute('aria-expanded', String(this.modal === id));
     }
   }
@@ -543,6 +737,13 @@ export class UI {
   private onKeyDown = (e: KeyboardEvent): void => {
     if (e.defaultPrevented && e.key !== 'Escape') return;
     if (e.key === 'Escape' || e.code === 'Escape') {
+      const a = document.activeElement as HTMLElement | null;
+      if (!this.modal && a && [this.quizBar.el, this.tourBar.el, this.info.el, this.toolbar].some((el) => el.contains(a))) {
+        // focus in a bar / the card / the toolbar (F6, Tab): back to the scene first
+        e.preventDefault();
+        a.blur();
+        return;
+      }
       if (this.modal) {
         e.preventDefault();
         this.closeModal();
@@ -557,6 +758,9 @@ export class UI {
     }
     if (e.code === 'KeyV' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping(e)) {
       this.setMinimap(!this.minimap.isVisible);
+    }
+    if (e.key === 'F6' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (this.cycleFocus(e.shiftKey)) e.preventDefault();
     }
   };
 }

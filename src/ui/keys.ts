@@ -1,7 +1,8 @@
 /**
  * Keyboard / mouse reference shown in the help overlay and the start hint.
- * Must mirror the bindings in src/app/App.ts (global hotkeys, tour keys), src/controls/FlyControls.ts
- * (movement, autopilot take-over) and src/ui/UI.ts (Escape, V). Pure data — unit-tested.
+ * Must mirror the bindings in src/app/App.ts (global hotkeys, tour and quiz keys),
+ * src/controls/FlyControls.ts (movement, autopilot take-over) and src/ui/UI.ts (Escape, V, F6).
+ * Pure data — unit-tested.
  */
 
 export interface KeyHelp {
@@ -36,11 +37,13 @@ export const UI_KEYS: KeyHelp[] = [
   { keys: ['M'], text: 'Автомасштаб вкл/выкл' },
   { keys: ['F'], text: 'Фонарик-эндоскоп' },
   { keys: ['+', '−'], text: 'Детализация выше / ниже' },
-  { keys: ['Shift', '1…6'], text: 'Слои: кожа, скелет, органы, сосуды, нервы, прозрачные', chord: true },
+  { keys: ['Shift', '1…7'], text: 'Слои: кожа, скелет, органы, сосуды, нервы, прозрачные, мышцы', chord: true },
   { keys: ['V'], text: 'Мини-карта' },
   { keys: ['G'], text: 'Экскурсии с автопилотом' },
+  { keys: ['K'], text: 'Квиз: найди структуру, что это, факты' },
   { keys: ['B'], text: 'Закладки: сохранить вид, вернуться к нему' },
   { keys: ['L'], text: 'Скопировать ссылку на текущий вид' },
+  { keys: ['F6'], text: 'К панели вопроса или экскурсии, карточке, кнопкам — и обратно к сцене (Shift+F6 — в обратном порядке)' },
   { keys: ['Esc'], text: 'Закрыть панель' },
 ];
 
@@ -49,8 +52,17 @@ export const TOUR_KEYS: KeyHelp[] = [
   { keys: ['P'], text: 'Пауза / продолжить' },
   { keys: ['→'], text: 'Далее: к следующей остановке' },
   { keys: ['[', ']'], text: 'Медленнее / быстрее (×0,5 … ×4)' },
+  { keys: ['F6'], text: 'Перейти к кнопкам панели экскурсии (озвучка, скорость); Tab — по кнопкам' },
   { keys: ['Esc'], text: 'Завершить экскурсию' },
   { keys: ['W', 'A', 'S', 'D'], text: 'Любая клавиша полёта или движение мыши в полёте — взять управление' },
+];
+
+/** Keys while a quiz round runs (App.ts, UI.ts). */
+export const QUIZ_KEYS: KeyHelp[] = [
+  { keys: ['1–4'], text: 'Выбрать вариант ответа' },
+  { keys: ['→'], text: 'Следующий вопрос' },
+  { keys: ['F6'], text: 'Перейти к кнопкам панели квиза: подсказка, «Показать», «Пропустить»' },
+  { keys: ['K'], text: 'Панель квиза: вернуться к вопросу или завершить раунд' },
 ];
 
 /** The four most important keys for the «click to start» hint. */
@@ -66,5 +78,5 @@ export const DOCUMENTED_CODES = [
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ControlLeft', 'KeyQ', 'KeyE',
   'KeyT', 'Tab', 'KeyI', 'KeyH', 'F1', 'KeyO', 'KeyX', 'KeyN', 'KeyF', 'KeyM', 'KeyR', 'Backspace',
   'Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract', 'Digit1', 'Escape', 'KeyV',
-  'KeyG', 'KeyB', 'KeyL', 'KeyP', 'ArrowRight', 'BracketLeft', 'BracketRight',
+  'KeyG', 'KeyB', 'KeyL', 'KeyP', 'ArrowRight', 'BracketLeft', 'BracketRight', 'KeyK', 'F6',
 ] as const;

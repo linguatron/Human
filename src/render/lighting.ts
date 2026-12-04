@@ -24,6 +24,8 @@
  * jumps / while the lamp is off, so there is no visible pumping. A second, image-based stage
  * (ExposureMeter: non-blocking readback of a few rows of the frame) corrects for how bright the
  * walls are — pale skin of the ear canal vs dark-red myocardium — within ×0.3…×3 (METER).
+ * Floating instances much nearer than the wall (red cells in the aorta) are what the lamp exposes
+ * for (depth meter, LIGHT.exposureFloat): the wall-normalised lamp blew the cells in front out.
  * In cavities much larger than the observer a third stage extends the lamp's reach (range, fog and a
  * gentler falloff beyond the nearest wall) to the far walls the depth meter measures, as far as the
  * image needs it (LIGHT.reach*).
@@ -77,6 +79,16 @@ export const LIGHT = {
   exposureDown: 0.12,
   /** A camera jump of more than this (× scale) in one frame snaps the exposure (teleport). */
   exposureSnapJump: 6,
+  /**
+   * Things floating in front of the lens (red cells in the aorta: the wall is ~800 observer sizes
+   * away, the cells 1–3): the depth meter's near distances (p10) count as the "nearest wall" of
+   * the auto-exposure where they are much nearer than the wall (wall ratio: fully below [0], not at
+   * all above [1]; blended in log space). The wall-normalised lamp (clamped at exposureMax) left
+   * ≈ 20 % of the frame clipped there, beyond what the image meter (×0.3) could take back. Walls
+   * are never farther than the nearest surface in view, so views without floating instances are
+   * unchanged.
+   */
+  exposureFloat: [0.25, 0.5] as [number, number],
   /**
    * Reach of the lamp in large cavities. The scale-relative range (rangeK) and fog (fogK) hid
    * everything beyond ~60 observer sizes, and the 1/d² falloff left the far walls of a cavity much
@@ -449,9 +461,24 @@ export class Lighting {
     return !(jump <= LIGHT.exposureSnapJump * s) || !(scaleJump < 0.7);
   }
 
+  /**
+   * Distance the auto-exposure normalises: the nearest wall `wall`, or — blended in where they are
+   * much nearer (LIGHT.exposureFloat) — the near distances `near` the depth meter sees in view
+   * (floating instances: red cells, …). Unmeasured values (wall ≥ 10 m, near null) pass the wall.
+   */
+  static exposureDistance(wall: number, near: number | null | undefined, s: number): number {
+    if (!(wall < WALL_UNKNOWN) || !(near !== null && near !== undefined && near > 0)) return wall;
+    const n = Math.max(near, LIGHT.exposureMinWall * s);
+    const [lo, hi] = LIGHT.exposureFloat;
+    const t = THREE.MathUtils.smoothstep(n / Math.max(wall, 1e-12), lo, hi);
+    return t >= 1 ? wall : Math.exp(Math.log(n) + (Math.log(Math.max(wall, n)) - Math.log(n)) * t);
+  }
+
   /** Distance-based stage of the auto-exposure (snaps on jumps and while the lamp is nearly off). */
   private updateExposure(state: AppState, s: number, lamp: number, dt: number, jumped: boolean): void {
-    const target = Lighting.exposureFor(state.wallDist, s);
+    // (the depth of the frame before a jump belongs to the old view)
+    const near = jumped ? null : this.meter?.depth?.p10;
+    const target = Lighting.exposureFor(Lighting.exposureDistance(state.wallDist, near, s), s);
     this.exposureTarget = target;
     if (jumped || lamp < 0.02) {
       this.exposure = target;
