@@ -102,7 +102,7 @@ export const CAVITY = {
   backStrength: 0.95,
   backView: [0.1, 0.4] as [number, number],
   backMacro: [-0.3, 0] as [number, number],
-  headFade: [1.35, 1.6] as [number, number],
+  headFade: [1.4, 1.65] as [number, number],
   headBottom: [-1.3, -1.0] as [number, number],
   /**
    * Eye term (depth behind the corneal apex along the optical axis): start (behind the iris and the

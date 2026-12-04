@@ -318,7 +318,18 @@ export function sacCentre(b: Branch): V3 {
   return add(b.b, mul(norm(sub(b.b, b.a)), R_TIP * 0.6));
 }
 export const SAC_R = R_TIP * 1.75;
-const SAC_SEED = 7;
+/**
+ * Alveolar pockets on the sac: the sphere smooth-unioned with a copy displaced outwards by fbm noise
+ * (pockets where the noise is positive, the plain sphere elsewhere; the blend rounds their rims).
+ * Pockets ≈ 0.4–0.7 mm across, up to 0.27 mm deep (p90 0.13 mm); with amp·freq = 0.42 and the rounded
+ * rims their walls stay gentle (p90 23°, p99 37°, rarely up to ≈ 65°) and the field close to
+ * Lipschitz (|∇| p99 1.6). The former disp 'bumps' (max(0, fbm), amp 0.35 mm, freq 1700, amp·freq ≈ 0.6)
+ * had creased rims and walls up to 85° (p90 36°, p99 59°, |∇| up to 2.7): from up close a creased
+ * rim meshed as a crack beside a raised shelf of plain sphere (micro_alveoli: iteration 4 moved the
+ * sacs by ≈ 0.07 mm — new pulmonary vessels in the mediastinum reshaped the lungs that seed the tree,
+ * while the noise stays fixed in space — and brought such a rim in front of that view).
+ */
+const SAC_POCKETS = { amp: 0.0003, freq: 1400, rim: 0.00012, seed: 7 };
 
 /** SDF of a branch and all its descendants (nested smooth unions). */
 export function branchNode(b: Branch): SdfNode {
@@ -327,8 +338,9 @@ export function branchNode(b: Branch): SdfNode {
   if (!b.kids.length) {
     if (!b.terminal) return cone;
     // alveolar sac: a sphere with small outward pockets (a hint of the alveoli around the acinus)
-    const sac = S.disp(S.sphere(rv(sacCentre(b)), SAC_R, { t: 'alveolar', l: 'resp_alveoli' }), 'bumps', 0.00035, 1700,
-      { seed: SAC_SEED });
+    const P = SAC_POCKETS;
+    const ball = () => S.sphere(rv(sacCentre(b)), SAC_R, { t: 'alveolar', l: 'resp_alveoli' });
+    const sac = S.smooth(P.rim, ball(), S.disp(ball(), 'noise', P.amp, P.freq, { seed: P.seed }));
     return S.smooth(0.3 * b.r, cone, sac);
   }
   let kmin = Infinity;

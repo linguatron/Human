@@ -21,6 +21,7 @@ import { UI, type UIActions } from '../ui/UI';
 import { assignHotkeys, BUILTIN_POIS } from '../data/pois';
 import { LAYER_NAMES } from '../ui/format';
 import { isTyping } from '../ui/dom';
+import { TourSession } from '../tours/session';
 
 /** «Где я» / «в прицеле» probe period (s) and main-thread slice while the probe worker starts (ms). */
 const PROBE_PERIOD = 0.15;
@@ -39,6 +40,8 @@ export class App {
   controls!: FlyControls;
   micro!: MicroSystem;
   ui!: UI;
+  /** Guided tours, bookmarks and view links (src/tours). */
+  tours!: TourSession;
   pois: Poi[] = [];
 
   private readonly timer = new THREE.Timer();
@@ -79,7 +82,14 @@ export class App {
     this.lod = new LodManager({ scene: this.scene, anatomy: this.anatomy, materials: this.materials, quality: this.state.quality });
     this.controls = new FlyControls(this.camera, canvas, this.runtime, this.state);
     this.micro = new MicroSystem(this.scene, this.runtime, this.state);
+    this.tours = new TourSession(this);
     this.ui = new UI(uiRoot, this.state, this.anatomy, this.actions());
+    // teleport arrival: the LOD meshes the destination from the start of the fade-out, and the view
+    // fades in once it is complete there (at most Teleporter.holdMax later)
+    this.controls.teleporter.arrival = {
+      begin: (p) => this.lod.prefetch(p.pos, p.look, p.scale),
+      progress: () => this.lod.arrivalProgress(this.camera.position),
+    };
 
     for (const l of LAYERS) this.lod.setLayerVisible(l, this.state.layers[l]);
     this.materials.setXray(this.state.xray);
@@ -91,6 +101,8 @@ export class App {
     // whatever layer set the previous session ended in
     if (start.layers) for (const [l, on] of Object.entries(start.layers)) this.state.setLayer(l as LayerId, !!on);
     this.state.set('xray', start.xray ?? false);
+    // a link to a view (#v=…) opens that view instead
+    this.tours.applyInitialView();
 
     window.addEventListener('resize', () => this.resize());
     this.resize();
@@ -111,8 +123,8 @@ export class App {
   private actions(): UIActions {
     return {
       getPois: () => this.pois,
-      teleport: (poi) => this.teleport(poi),
-      back: () => void this.controls.back((a) => this.ui.setFade(a)),
+      teleport: (poi) => { this.tours.interrupt(); this.teleport(poi); },
+      back: () => { this.tours.interrupt(); void this.controls.back((a, p) => this.ui.setFade(a, p)); },
       setQuality: (id) => this.setQuality(id),
       setLayer: (layer, on) => this.state.setLayer(layer, on),
       setXray: (on) => this.state.set('xray', on),
@@ -120,6 +132,7 @@ export class App {
       setAutoScale: (on) => this.state.set('autoScale', on),
       setHeadlamp: (on) => this.state.set('headlamp', on),
       resume: () => this.controls.lock(),
+      ...this.tours.actions(),
     };
   }
 
@@ -129,7 +142,7 @@ export class App {
       if (poi.layers) for (const [l, on] of Object.entries(poi.layers)) this.state.setLayer(l as LayerId, !!on);
       if (poi.xray !== undefined) this.state.set('xray', poi.xray);
     };
-    void this.controls.teleport({ pos: poi.pos, look: poi.look, scale: poi.scale }, (a) => this.ui.setFade(a), onJump)
+    void this.controls.teleport({ pos: poi.pos, look: poi.look, scale: poi.scale }, (a, p) => this.ui.setFade(a, p), onJump)
       .then(() => this.ui.toast(poi.name));
   }
 
@@ -193,8 +206,13 @@ export class App {
       case 'KeyN': s.set('collision', !s.collision); this.ui.toast(s.collision ? 'Столкновения: вкл' : 'Сквозь стены'); return;
       case 'KeyF': s.set('headlamp', !s.headlamp); this.ui.toast(s.headlamp ? 'Фонарик: вкл' : 'Фонарик: выкл'); return;
       case 'KeyM': s.set('autoScale', !s.autoScale); this.ui.toast(s.autoScale ? 'Автомасштаб: вкл' : 'Автомасштаб: выкл'); return;
-      case 'KeyR': { const o = this.pois.find((p) => p.id === 'overview'); if (o) this.teleport(o); return; }
-      case 'Backspace': e.preventDefault(); void this.controls.back((a) => this.ui.setFade(a)); return;
+      case 'KeyR': { const o = this.pois.find((p) => p.id === 'overview'); if (o) { this.tours.interrupt(); this.teleport(o); } return; }
+      case 'Backspace': e.preventDefault(); this.tours.interrupt(); void this.controls.back((a, p) => this.ui.setFade(a, p)); return;
+      // guided tours, bookmarks, view links (src/tours/session.ts)
+      case 'KeyG': this.controls.unlock(); this.ui.toggleTours(); return;
+      case 'KeyB': this.controls.unlock(); this.ui.toggleBookmarks(); return;
+      case 'KeyL': this.tours.copyLink(); return;
+      case 'KeyP': case 'ArrowRight': case 'BracketLeft': case 'BracketRight': if (this.tours.tourKey(e.code)) e.preventDefault(); return;
       case 'Equal': case 'NumpadAdd': if (qi < QUALITY.length - 1) this.setQuality(QUALITY[qi + 1].id); return;
       case 'Minus': case 'NumpadSubtract': if (qi > 0) this.setQuality(QUALITY[qi - 1].id); return;
     }
@@ -207,7 +225,7 @@ export class App {
         return;
       }
       const poi = this.pois.find((p) => p.hotkey === n);
-      if (poi) this.teleport(poi);
+      if (poi) { this.tours.interrupt(); this.teleport(poi); }
     }
   }
 
@@ -231,6 +249,7 @@ export class App {
     // a dialog is open but the drag-look fallback still "flies": stop it
     if (this.ui.modalOpen && this.controls.locked) this.controls.unlock();
     this.controls.update(dt);
+    this.tours.update(dt);
     const p = this.camera.position;
 
     // «где я» + «в прицеле» (throttled; answered by the probe worker, or in main-thread time slices

@@ -1,7 +1,7 @@
 /**
  * Keyboard / mouse reference shown in the help overlay and the start hint.
- * Must mirror the bindings in src/app/App.ts (global hotkeys), src/controls/FlyControls.ts
- * (movement) and src/ui/UI.ts (Escape, V). Pure data — unit-tested.
+ * Must mirror the bindings in src/app/App.ts (global hotkeys, tour keys), src/controls/FlyControls.ts
+ * (movement, autopilot take-over) and src/ui/UI.ts (Escape, V). Pure data — unit-tested.
  */
 
 export interface KeyHelp {
@@ -38,7 +38,19 @@ export const UI_KEYS: KeyHelp[] = [
   { keys: ['+', '−'], text: 'Детализация выше / ниже' },
   { keys: ['Shift', '1…6'], text: 'Слои: кожа, скелет, органы, сосуды, нервы, прозрачные', chord: true },
   { keys: ['V'], text: 'Мини-карта' },
+  { keys: ['G'], text: 'Экскурсии с автопилотом' },
+  { keys: ['B'], text: 'Закладки: сохранить вид, вернуться к нему' },
+  { keys: ['L'], text: 'Скопировать ссылку на текущий вид' },
   { keys: ['Esc'], text: 'Закрыть панель' },
+];
+
+/** Keys while a guided tour runs (App.ts + FlyControls take-over). */
+export const TOUR_KEYS: KeyHelp[] = [
+  { keys: ['P'], text: 'Пауза / продолжить' },
+  { keys: ['→'], text: 'Далее: к следующей остановке' },
+  { keys: ['[', ']'], text: 'Медленнее / быстрее (×0,5 … ×4)' },
+  { keys: ['Esc'], text: 'Завершить экскурсию' },
+  { keys: ['W', 'A', 'S', 'D'], text: 'Любая клавиша полёта или движение мыши в полёте — взять управление' },
 ];
 
 /** The four most important keys for the «click to start» hint. */
@@ -54,4 +66,5 @@ export const DOCUMENTED_CODES = [
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ControlLeft', 'KeyQ', 'KeyE',
   'KeyT', 'Tab', 'KeyI', 'KeyH', 'F1', 'KeyO', 'KeyX', 'KeyN', 'KeyF', 'KeyM', 'KeyR', 'Backspace',
   'Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract', 'Digit1', 'Escape', 'KeyV',
+  'KeyG', 'KeyB', 'KeyL', 'KeyP', 'ArrowRight', 'BracketLeft', 'BracketRight',
 ] as const;

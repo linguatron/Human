@@ -253,6 +253,32 @@ describe('occlusion queries: chunks hidden behind the drawn depth are not drawn'
     qc.dispose();
   });
 
+  it('transparent chunks are culled like opaque ones when the opaque depth hides them', () => {
+    let hidden = true;
+    const { gl, renderer } = mockGl(() => !hidden);
+    const qc = new QueryCuller();
+    const glassy = chunk([-0.005, -0.005, -0.1]);
+    (glassy.mesh.material as THREE.Material).transparent = true;
+    const pos = new THREE.Vector3();
+    let f = 0;
+    const frame = () => {
+      qc.beginFrame(++f, pos, 0.002, 0.01);
+      const r = qc.test(glassy, frustum, 0.0004);
+      (qc.hook.onAfterRender as unknown as (r: THREE.WebGLRenderer, s: unknown, c: THREE.Camera) => void)(renderer, null, cam);
+      gl.deliver();
+      return r;
+    };
+    const seen: boolean[] = [];
+    for (let i = 0; i < 20; i++) seen.push(frame());
+    expect(seen.includes(false)).toBe(true);
+    expect(gl.issued).toBeGreaterThan(0);
+    hidden = false;
+    let late = 0;
+    while (!frame() && late < 20) late++;
+    expect(late).toBeLessThanOrEqual(8);
+    qc.dispose();
+  });
+
   it('only boxes entirely in view are culled; leaving the view forgets the result', () => {
     const { gl, renderer } = mockGl(() => false);
     const qc = new QueryCuller();

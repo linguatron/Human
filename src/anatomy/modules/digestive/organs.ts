@@ -43,6 +43,16 @@ function rightRenalPedicle(extra: number): SdfNode {
   return S.union(...vs.map((v) => S.tube(v.pts, v.r.map((r) => r + 0.0014 + extra), { smooth: v.smooth })));
 }
 
+/**
+ * Coeliac trunk with the splenic and left gastric arteries (cardio module, lumen + wall) inflated by
+ * `extra`: the caudate and left lobes stay clear of the trifurcation (the common hepatic artery runs
+ * on to the porta hepatis and is not carved out).
+ */
+function coeliacBranches(extra: number): SdfNode {
+  const vs = buildVessels().vessels.filter((v) => v.id === 'celiac' || v.id === 'splenic_a' || v.id === 'lga');
+  return S.union(...vs.map((v) => S.tube(v.pts, v.r.map((r) => r + (v.id === 'celiac' ? 0.0014 : 0.0011) + extra), { smooth: v.smooth })));
+}
+
 /** Capsule chain of a named corridor inflated by `extra`. */
 export function corridorProxy(name: string, extra: number): SdfNode {
   const c = CORRIDORS.find((q) => q.name === name);
@@ -116,6 +126,7 @@ export function liver(gbProxy: SdfNode): SdfNode {
     colonProxy(0.0025 + 0.0040),
     kidneyProxy(0.0035),
     rightRenalPedicle(0.0030),
+    coeliacBranches(CLEARANCE),
     // the caudate lobe lies in front of the right crus
     S.offset(crura(), 0.0025),
     corridorProxy('ivc', CLEARANCE + 0.0010),

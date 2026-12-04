@@ -55,7 +55,10 @@ const de = new DistEvaluator();
  * Culled values must equal the full values wherever |d| < margin (up to the smooth-blend slack of
  * margin pruning, as in sdf/prune) and have the same sign everywhere in the box.
  */
-function check(root: CNode, boxes: number, seed: number, sizes: [number, number], margins: [number, number], spread = 0.25) {
+function check(
+  root: CNode, boxes: number, seed: number, sizes: [number, number], margins: [number, number], spread = 0.25,
+  reduce: (n: CNode, q: Box, margin: number) => Pruned = cull,
+) {
   const r = rng(seed);
   const n = 48;
   const X = new Float32Array(n), Y = new Float32Array(n), Z = new Float32Array(n), F = new Float32Array(n), V = new Float32Array(n);
@@ -65,7 +68,7 @@ function check(root: CNode, boxes: number, seed: number, sizes: [number, number]
     const c = [(r() * 2 - 1) * spread, (r() * 2 - 1) * spread, (r() * 2 - 1) * spread];
     const box: Box = [c[0] - h, c[1] - h, c[2] - h, c[0] + h, c[1] + h, c[2] + h];
     const m = margins[0] + (margins[1] - margins[0]) * r();
-    const p: Pruned = cull(root, box, m);
+    const p: Pruned = reduce(root, box, m);
     for (let i = 0; i < n; i++) { X[i] = box[0] + r() * 2 * h; Y[i] = box[1] + r() * 2 * h; Z[i] = box[2] + r() * 2 * h; }
     de.dist(root, X, Y, Z, n, F);
     if (p !== EMPTY && p !== FULL) {
@@ -216,6 +219,45 @@ describe('cull: interval culling of SDF trees', () => {
     }
     expect(compared).toBeGreaterThan(2000);
     expect(bad).toBe(0);
+    // sdf/prune uses the same positional margins (static bounds instead of intervals)
+    let pbad = 0, pcompared = 0;
+    for (const n of chains) {
+      const res = check(C(n), 60, 5 + pcompared, [0.001, 0.006], [0.0003, 0.002], 0.03, prune);
+      pbad += res.bad;
+      pcompared += res.compared;
+    }
+    expect(pcompared).toBeGreaterThan(2000);
+    expect(pbad).toBe(0);
+  });
+
+  it('n-ary smooth intersections: a far early child stays exact through the chain (cull and prune)', () => {
+    // The mirror image: v_i = smax(v_{i−1}, c_i) carries a change UP by k per later child that may
+    // blend; big blobs whose surfaces pass about one blend radius apart, in fold order far → near.
+    // (The uniform M + k rule of iteration 3 was off by up to 0.2 mm here.)
+    const r = rng(31);
+    const R = (a: number, b: number) => a + (b - a) * r();
+    const chains: SdfNode[] = [];
+    for (let t = 0; t < 24; t++) {
+      const k = R(0.01, 0.025);
+      const kids: SdfNode[] = [];
+      for (let i = 0; i < 6; i++) {
+        const x = (5 - i) * R(0.6, 1.1) * k;
+        const rad = R(0.03, 0.05);
+        const c: V3 = [x - rad + 0.004, R(-0.004, 0.004), R(-0.004, 0.004)];
+        kids.push(i % 2 ? S.sphere(c, rad) : S.ellipsoid(c, [rad, rad * R(0.8, 1.2), rad * R(0.8, 1.2)]));
+      }
+      chains.push(S.smoothInter(k, ...kids));
+    }
+    for (const reduce of [cull, prune]) {
+      let bad = 0, compared = 0;
+      for (const n of chains) {
+        const res = check(C(n), 160, 5 + compared, [0.001, 0.006], [0.0003, 0.002], 0.03, reduce);
+        bad += res.bad;
+        compared += res.compared;
+      }
+      expect(compared).toBeGreaterThan(1000);
+      expect(bad).toBe(0);
+    }
   });
 
   it('EMPTY / FULL are decided from bounds', () => {

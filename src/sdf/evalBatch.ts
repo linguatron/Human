@@ -266,7 +266,21 @@ export function primBatch(p: CPrim, X: Float32Array, Y: Float32Array, Z: Float32
       const irx = 1 / p.r[0], iry = 1 / p.r[1], irz = 1 / p.r[2];
       const rmin = Math.min(p.r[0], p.r[1], p.r[2]);
       const rmax = Math.max(p.r[0], p.r[1], p.r[2]);
-      const m = p.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      if (!p.m) {
+        // axis-aligned: the identity rotation leaves the offsets unchanged (up to the sign of zero)
+        for (let i = 0; i < cnt; i++) {
+          const lx = X[i] - cx, ly = Y[i] - cy, lz = Z[i] - cz;
+          const ax = lx * irx, ay = ly * iry, az = lz * irz;
+          const k0 = Math.sqrt(ax * ax + ay * ay + az * az);
+          const bx = ax * irx, by = ay * iry, bz = az * irz;
+          const k1 = Math.sqrt(bx * bx + by * by + bz * bz);
+          let f = k1 < 1e-12 ? -rmin : (k0 * (k0 - 1)) / k1;
+          if (k0 > 1) { const sph = Math.sqrt(lx * lx + ly * ly + lz * lz) - rmax; if (sph > f) f = sph; }
+          out[i] = f;
+        }
+        return;
+      }
+      const m = p.m;
       for (let i = 0; i < cnt; i++) {
         const dx = X[i] - cx, dy = Y[i] - cy, dz = Z[i] - cz;
         const lx = m[0] * dx + m[1] * dy + m[2] * dz;
@@ -308,16 +322,54 @@ export function primBatch(p: CPrim, X: Float32Array, Y: Float32Array, Z: Float32
         const r0 = rs[s], dr = rs[s + 1] - rs[s];
         const l0 = len[s], dl = len[s + 1] - len[s];
         const first = s === 0;
+        if (amp === 0) {
+          for (let i = 0; i < cnt; i++) {
+            const pax = X[i] - ax, pay = Y[i] - ay, paz = Z[i] - az;
+            let h = bb > 0 ? (pax * bax + pay * bay + paz * baz) / bb : 0;
+            h = h < 0 ? 0 : h > 1 ? 1 : h;
+            const qx = pax - bax * h, qy = pay - bay * h, qz = paz - baz * h;
+            const r = r0 + dr * h;
+            const d = Math.sqrt(qx * qx + qy * qy + qz * qz) - r;
+            if (first || d < out[i]) out[i] = d;
+          }
+          continue;
+        }
+        // ring modulation: the factor 1 + amp·ring (ring ∈ [0, 1]) is at most ringMax, so (rounding
+        // is monotonic) d ≥ |q| − r·ringMax — a segment that cannot beat the running minimum skips
+        // the cosine; the others compute exactly the expression above
+        const ringMax = amp > 0 ? 1 + amp : 1;
         for (let i = 0; i < cnt; i++) {
           const pax = X[i] - ax, pay = Y[i] - ay, paz = Z[i] - az;
           let h = bb > 0 ? (pax * bax + pay * bay + paz * baz) / bb : 0;
           h = h < 0 ? 0 : h > 1 ? 1 : h;
           const qx = pax - bax * h, qy = pay - bay * h, qz = paz - baz * h;
           let r = r0 + dr * h;
-          if (amp !== 0) r *= 1 + amp * ringShape((s0 + l0 + dl * h) / per);
-          const d = Math.sqrt(qx * qx + qy * qy + qz * qz) - r;
+          const q = Math.sqrt(qx * qx + qy * qy + qz * qz);
+          if (!first && q - r * ringMax >= out[i]) continue;
+          r *= 1 + amp * ringShape((s0 + l0 + dl * h) / per);
+          const d = q - r;
           if (first || d < out[i]) out[i] = d;
         }
+      }
+      return;
+    }
+    case 'box': {
+      // the expressions of primDist (same order of operations: bit-identical)
+      const cx = p.c[0], cy = p.c[1], cz = p.c[2];
+      const hx = p.h[0], hy = p.h[1], hz = p.h[2];
+      const rr = p.round ?? 0;
+      const m = p.m;
+      for (let i = 0; i < cnt; i++) {
+        let dx = X[i] - cx, dy = Y[i] - cy, dz = Z[i] - cz;
+        if (m) {
+          const lx = m[0] * dx + m[1] * dy + m[2] * dz;
+          const ly = m[3] * dx + m[4] * dy + m[5] * dz;
+          const lz = m[6] * dx + m[7] * dy + m[8] * dz;
+          dx = lx; dy = ly; dz = lz;
+        }
+        const qx = Math.abs(dx) - hx + rr, qy = Math.abs(dy) - hy + rr, qz = Math.abs(dz) - hz + rr;
+        const ox = Math.max(qx, 0), oy = Math.max(qy, 0), oz = Math.max(qz, 0);
+        out[i] = Math.sqrt(ox * ox + oy * oy + oz * oz) + Math.min(Math.max(qx, qy, qz), 0) - rr;
       }
       return;
     }

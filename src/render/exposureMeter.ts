@@ -7,9 +7,13 @@
  * the rendered frame back and nudges the lamp so the mean (sRGB) brightness approaches a target,
  * within a limited range and with highlight protection.
  *
- * Non-blocking: every few frames, right after the scene is drawn (Scene.onAfterRender), a few full
- * rows of the drawing buffer are copied into a pixel-pack buffer (WebGL2 PBO) and a fence is
- * inserted; the data is fetched frames later, once the fence has signalled — never stalling the GPU.
+ * Non-blocking: every few frames, right after the scene is drawn (FrameOutput.onOutput), a few full
+ * rows of the frame are copied into a pixel-pack buffer (WebGL2 PBO) and a fence is inserted; the
+ * data is fetched frames later, once the fence has signalled — never stalling the GPU. Every
+ * measurement uses a NEW buffer, deleted once read: Chrome keeps a shadow copy of a READ-usage buffer
+ * per fence to serve getBufferSubData without a stall, and a reused buffer (even one read back in
+ * between) got "READ-usage buffer was written, then fenced, but written again before being read back"
+ * performance warnings — one per measurement. A fresh ~50 KB buffer every 4 frames costs nothing.
  * Without WebGL2 / in tests the meter stays neutral (correction 1).
  */
 
@@ -46,6 +50,8 @@ export const METER = {
    * adaptation left the view dark for 2–3 s).
    */
   fastRatio: 1.8,
+  /** Percentile of the depth-meter distances taken as the far walls of the cavity in view. */
+  depthQ: 0.9,
 };
 
 export interface MeterSample {
@@ -87,10 +93,71 @@ export function meterTarget(s: MeterSample, correctionAtCapture: number): number
   return Math.min(Math.max(correctionAtCapture * ratio, METER.min), METER.max);
 }
 
+/**
+ * Whether the lamp's reach compensation (Lighting, LIGHT.reach*) should grow (+1), shrink (−1) or
+ * hold (0) for a frame measured with `s` and rendered with correction `c`: grow while the frame is
+ * darker than the target although the lamp cannot get brighter (the highlights of the near walls
+ * are at their limit, or the correction at its maximum) — the far part of the view is out of
+ * reach —, shrink while it is brighter than the target. Monotone (more reach → brighter frame), so
+ * it settles instead of pumping.
+ */
+export function meterPush(s: MeterSample, c: number): -1 | 0 | 1 {
+  const byMean = Math.pow(METER.target / Math.max(s.mean, 1), METER.gain);
+  const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
+  if (byMean > 1.15 && (byHigh < byMean * 0.9 || c >= METER.max * 0.97)) return 1;
+  if (byMean < 0.9) return -1;
+  return 0;
+}
+
+/** Distances of the depth meter (output.ts), central region of the frame. */
+export interface DepthSample {
+  /** Percentiles of the distance to the drawn surfaces (m). */
+  p10: number;
+  p50: number;
+  /** METER.depthQ percentile: the far walls of the cavity in view (m). */
+  far: number;
+  /** Share of the samples where nothing was drawn (background). */
+  open: number;
+}
+
+/** Central region of the depth grid used for the statistics (fraction of the frame cut at each side). */
+const DEPTH_BORDER = 0.05;
+
+/** Statistics of a depth-meter grid (RGBA8 texels, w × h; output.ts decodeDepthTexel). */
+export function depthStats(px: Uint8Array, offset: number, w: number, h: number, decode: (r: number, g: number, b: number) => number): DepthSample | null {
+  const d: number[] = [];
+  let open = 0, n = 0;
+  const x0 = Math.floor(w * DEPTH_BORDER), x1 = w - x0, y0 = Math.floor(h * DEPTH_BORDER), y1 = h - y0;
+  for (let y = y0; y < y1; y++)
+    for (let x = x0; x < x1; x++) {
+      const o = offset + (y * w + x) * 4;
+      const v = decode(px[o], px[o + 1], px[o + 2]);
+      n++;
+      if (Number.isFinite(v)) d.push(v); else open++;
+    }
+  if (!d.length) return null;
+  d.sort((a, b) => a - b);
+  const q = (f: number) => d[Math.min(d.length - 1, Math.floor(f * d.length))];
+  return { p10: q(0.1), p50: q(0.5), far: q(METER.depthQ), open: open / Math.max(n, 1) };
+}
+
+/** Where the depth grid of a frame can be read (FrameOutput). */
+export interface DepthGridSource {
+  /** Bind the depth grid for reading; its size, or null when there is none this frame. */
+  bindDepthGrid(): { w: number; h: number } | null;
+  /** Bind the canvas again. */
+  bindCanvas(): void;
+}
+
 interface Pending {
   fence: WebGLSync;
+  /** The pixel-pack buffer of this measurement (deleted once read). */
+  pbo: WebGLBuffer;
   correction: number;
   pixels: number;
+  /** Depth grid read after the rows (0 × 0: none). */
+  gridW: number;
+  gridH: number;
 }
 
 export class ExposureMeter {
@@ -100,9 +167,13 @@ export class ExposureMeter {
   goal = 1;
   /** Last measurement (diagnostics). */
   last: MeterSample | null = null;
+  /** Reach compensation wanted by the last measurement (meterPush; 0 while inactive). */
+  push: -1 | 0 | 1 = 0;
+  /** Last depth-meter statistics (null: none yet / no depth grid). */
+  depth: DepthSample | null = null;
+  /** Decoder of the depth-grid texels (set by Lighting: output.ts decodeDepthTexel). */
+  decodeDepth: ((r: number, g: number, b: number) => number) | null = null;
   private gl: WebGL2RenderingContext | null;
-  private pbo: WebGLBuffer | null = null;
-  private pboBytes = 0;
   private data = new Uint8Array(0);
   private pending: Pending | null = null;
   private frame = 0;
@@ -113,24 +184,27 @@ export class ExposureMeter {
     this.gl = gl && typeof (gl as WebGL2RenderingContext).fenceSync === 'function' ? gl : null;
   }
 
-  /** Called right after the scene was drawn into the default framebuffer. */
-  capture(): void {
+  /**
+   * Called right after the frame reached the canvas (canvas bound). `grid`: the frame's depth meter,
+   * read back together with the rows.
+   */
+  capture(grid?: DepthGridSource | null): void {
     const gl = this.gl;
     if (!gl || !this.active || this.pending || gl.isContextLost()) return;
     if (++this.frame % METER.every !== 0) return;
+    let pbo: WebGLBuffer | null = null;
     try {
       const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
       if (!(W > 0 && H > 0)) return;
       const rows = METER.rows;
-      const bytes = W * 4 * rows;
-      if (!this.pbo || !gl.isBuffer(this.pbo) || this.pboBytes !== bytes) {
-        if (this.pbo) gl.deleteBuffer(this.pbo);
-        this.pbo = gl.createBuffer();
-        this.pboBytes = bytes;
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
-        gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ);
-      } else {
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
+      pbo = gl.createBuffer();
+      if (!pbo) return;
+      const g = (this.decodeDepth && grid?.bindDepthGrid()) || null;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, W * 4 * rows + (g ? g.w * g.h * 4 : 0), gl.STREAM_READ);
+      if (g) {
+        gl.readPixels(0, 0, g.w, g.h, gl.RGBA, gl.UNSIGNED_BYTE, W * 4 * rows);
+        grid!.bindCanvas();
       }
       for (let k = 0; k < rows; k++) {
         // rows spread over the central 90 % of the frame
@@ -139,34 +213,51 @@ export class ExposureMeter {
       }
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (fence) this.pending = { fence, correction: this.correction, pixels: W * rows };
+      if (fence) {
+        this.pending = { fence, pbo, correction: this.correction, pixels: W * rows, gridW: g?.w ?? 0, gridH: g?.h ?? 0 };
+        pbo = null;
+      }
     } catch {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       this.pending = null;
+    } finally {
+      if (pbo) gl.deleteBuffer(pbo);
     }
+  }
+
+  /** Drop a measurement (its fence and buffer). */
+  private discard(p: Pending): void {
+    const gl = this.gl;
+    if (!gl || gl.isContextLost()) return;
+    gl.deleteSync(p.fence);
+    gl.deleteBuffer(p.pbo);
   }
 
   /** Fetch a finished measurement (never waits). */
   private poll(): void {
     const gl = this.gl, p = this.pending;
     if (!gl || !p) return;
-    if (gl.isContextLost()) { this.pending = null; this.pbo = null; return; }
+    if (gl.isContextLost()) { this.pending = null; return; }
     const st = gl.getSyncParameter(p.fence, gl.SYNC_STATUS);
     if (st !== gl.SIGNALED) return;
     gl.deleteSync(p.fence);
     this.pending = null;
-    if (this.data.length !== p.pixels * 4) this.data = new Uint8Array(p.pixels * 4);
+    const bytes = (p.pixels + p.gridW * p.gridH) * 4;
+    if (this.data.length !== bytes) this.data = new Uint8Array(bytes);
     try {
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, p.pbo);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.data);
     } catch {
       return;
     } finally {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.deleteBuffer(p.pbo);
     }
+    if (p.gridW && this.decodeDepth) this.depth = depthStats(this.data, p.pixels * 4, p.gridW, p.gridH, this.decodeDepth);
     if (!this.active) return;
     this.last = meterStats(this.data, p.pixels);
     this.goal = meterTarget(this.last, p.correction);
+    this.push = meterPush(this.last, p.correction);
   }
 
   /**
@@ -178,10 +269,12 @@ export class ExposureMeter {
     if (snap) {
       this.fast = METER.fastFor;
       this.goal = this.correction = 1;
-      if (this.pending) { this.gl?.deleteSync(this.pending.fence); this.pending = null; }
+      if (this.pending) { this.discard(this.pending); this.pending = null; }
+      this.depth = null;
+      this.push = 0;
     }
     this.poll();
-    if (!this.active) this.goal = 1;
+    if (!this.active) { this.goal = 1; this.push = 0; }
     const far = Math.abs(Math.log(this.goal / this.correction)) > Math.log(METER.fastRatio);
     const tau = this.fast > 0 || far ? METER.tauFast : this.goal < this.correction ? METER.tauDown : METER.tauUp;
     // the fast window after a snap starts with the first measurements (the lamp fades in first)
@@ -193,12 +286,8 @@ export class ExposureMeter {
 
   dispose(): void {
     const gl = this.gl;
-    if (gl && !gl.isContextLost()) {
-      if (this.pending) gl.deleteSync(this.pending.fence);
-      if (this.pbo) gl.deleteBuffer(this.pbo);
-    }
+    if (gl && this.pending) this.discard(this.pending);
     this.pending = null;
-    this.pbo = null;
     this.gl = null;
   }
 }

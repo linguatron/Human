@@ -191,9 +191,13 @@ const SMALL_TREE = 8;
 export const EMPTY_FACTOR = 0.87 * 1.5;
 /** Largest evaluation block edge (samples). */
 const MAX_BLOCK = 8;
-/** Blocks with more leaves than this are split further (down to MIN_BLOCK samples). */
-const LEAF_SPLIT = 4;
-const MIN_BLOCK = 2;
+/**
+ * Blocks with more leaves than this are split further, down to MIN_BLOCK samples. Not below 4³: the
+ * eight culls of a 4³ block's octants cost more than evaluating its 64 samples with its own tree
+ * (meshing CPU −15 %; the grid differs only beyond the culling margin, see evalRange).
+ */
+const LEAF_SPLIT = 6;
+const MIN_BLOCK = 4;
 /** Tetrahedral tap distance for the gradient (Newton step direction and normal). */
 const TAP_EPS = 0.3;
 /** How far a refined vertex may leave its cell. */
@@ -528,6 +532,14 @@ export class ChunkMesher {
     ];
   }
 
+  /**
+   * Distances of the samples [x0,x1)×[y0,y1)×[z0,z1) into the grid: the block's tree culled from its
+   * parent's, split further while big (see LEAF_SPLIT). Values within ±margin are exact whatever the
+   * decomposition; beyond it they keep their sign and |d| ≥ margin but depend on the blocks. They reach
+   * the mesh only through mass points on sign-changing edges with an end beyond the margin — a field
+   * changing by more than 1.5 cells over one cell (ellipsoid estimates, displacement): ≈ 0.05 % of the
+   * edges, a few 1e-7 m after the Newton step.
+   */
   private evalRange(tree: CNode, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void {
     const p = cull(tree, this.rangeBox(x0, y0, z0, x1, y1, z1, 0), this.margin);
     if (p === EMPTY || p === FULL) {

@@ -262,7 +262,7 @@ function veins(): Vessel[] {
   const out: Vessel[] = [];
   // superior vena cava from the confluence of the brachiocephalic veins into the RA
   const svcTop: V3 = [-0.0340, 1.3770, 0.0375];
-  out.push(ves('svc', 'cardio_svc', 'veins', [svcTop, [-0.0320, 1.3300, 0.0395], [-0.0265, 1.2880, 0.0400], SVC_IN],
+  out.push(ves('svc', 'cardio_svc', 'veins', [svcTop, [-0.0320, 1.3300, 0.0395], [-0.0310, 1.2830, 0.0390], SVC_IN],
     [0.0088, 0.0090, 0.0090, 0.0092], ['RA', 'bcv_r', 'bcv_l']));
   // internal jugular veins (venous angle at the bottom)
   const jg = VESSELS.jugularL;
@@ -318,10 +318,10 @@ function pulmonary(): Vessel[] {
   const bif = PT_PTS[PT_PTS.length - 1];
   out.push(ves('pt', 'cardio_pt', 'pulm_art', [add(PV, mul(PVn, -0.002)), ...PT_PTS], PT_RADII, ['RV', 'rpa', 'lpa']));
   // right pulmonary artery: under the arch, behind the ascending aorta and SVC, in front of the carina
-  // (it descends slightly from the bifurcation to pass below the carina, above the left atrium)
+  // (it descends from the bifurcation to pass below the carina, over the roof of the left atrium)
   const rpaEnd: V3 = [-0.0560, 1.3070, 0.0180];
   out.push(ves('rpa', 'cardio_rpa', 'pulm_art',
-    [bif, [0.0240, 1.3180, 0.0330], [0.0060, 1.3060, 0.0255], [-0.0120, 1.3000, 0.0210], [-0.0300, 1.2990, 0.0195], [-0.0450, 1.3030, 0.0200], rpaEnd],
+    [bif, [0.0240, 1.3160, 0.0330], [0.0060, 1.3015, 0.0255], [-0.0120, 1.2955, 0.0210], [-0.0300, 1.2955, 0.0195], [-0.0450, 1.3010, 0.0200], rpaEnd],
     [0.0072, 0.0070, 0.0068, 0.0068, 0.0067, 0.0066, 0.0064], ['pt', 'rpa_up', 'rpa_low']));
   out.push(ves('rpa_up', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0660, 1.3270, 0.0230], [-0.0740, 1.3450, 0.0250]], [0.0042, 0.0037, 0.0032], ['rpa']));
   out.push(ves('rpa_low', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0700, 1.2980, 0.0170], [-0.0770, 1.2750, 0.0120], [-0.0820, 1.2520, 0.0060]], [0.0050, 0.0045, 0.0040, 0.0035], ['rpa']));
@@ -336,8 +336,8 @@ function pulmonary(): Vessel[] {
   out.push(ves('lpa_up', 'cardio_pa_lobar', 'pulm_art', [lpaTop, [0.0585, 1.3440, 0.0050], [0.0615, 1.3500, 0.0065]], [0.0045, 0.0040, 0.0036], ['lpa']));
   out.push(ves('lpa_low', 'cardio_pa_lobar', 'pulm_art', [lpaEnd, [0.0610, 1.3060, -0.0270], [0.0640, 1.2880, -0.0330]], [0.0058, 0.0052, 0.0046], ['lpa']));
   // four pulmonary veins from the hila into the left atrium
-  out.push(ves('pv_rs', 'cardio_pv_rs', 'pulm_veins', [[-0.0600, 1.2800, 0.0120], [-0.0450, 1.2810, 0.0110], [-0.0250, 1.2830, 0.0085], PV_IN.rs], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
-  out.push(ves('pv_ri', 'cardio_pv_ri', 'pulm_veins', [[-0.0580, 1.2640, 0.0000], [-0.0400, 1.2660, 0.0020], [-0.0220, 1.2700, 0.0030], PV_IN.ri], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
+  out.push(ves('pv_rs', 'cardio_pv_rs', 'pulm_veins', [[-0.0600, 1.2800, 0.0120], [-0.0450, 1.2800, 0.0105], [-0.0250, 1.2770, 0.0065], PV_IN.rs], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
+  out.push(ves('pv_ri', 'cardio_pv_ri', 'pulm_veins', [[-0.0580, 1.2640, 0.0000], [-0.0400, 1.2650, 0.0015], [-0.0220, 1.2630, 0.0020], PV_IN.ri], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
   out.push(ves('pv_ls', 'cardio_pv_ls', 'pulm_veins', [[0.0640, 1.2840, 0.0100], [0.0500, 1.2840, 0.0100], PV_IN.ls], [0.0050, 0.0054, 0.0058], ['LA']));
   out.push(ves('pv_li', 'cardio_pv_li', 'pulm_veins', [[0.0620, 1.2670, -0.0060], [0.0480, 1.2725, -0.0020], PV_IN.li], [0.0050, 0.0054, 0.0058], ['LA']));
   return out;

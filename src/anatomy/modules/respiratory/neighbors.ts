@@ -9,7 +9,7 @@
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { mx } from '../../landmarks';
-import { heartShape } from '../cardio/heart';
+import { heartShape, hp, PV_IN } from '../cardio/heart';
 
 export interface VesselPath { pts: V3[]; r: number }
 
@@ -18,14 +18,14 @@ const PT_BIF: V3 = [0.0390, 1.3285, 0.0410];
 /** Pulmonary arteries and veins in the mediastinum, up to the hila. */
 export const PULM_MEDIASTINAL: VesselPath[] = [
   // right pulmonary artery (under the arch, in front of the carina)
-  { pts: [PT_BIF, [0.0240, 1.3180, 0.0330], [0.0060, 1.3060, 0.0255], [-0.0120, 1.3000, 0.0210], [-0.0300, 1.2990, 0.0195], [-0.0450, 1.3030, 0.0200]], r: 0.0072 },
+  { pts: [PT_BIF, [0.0240, 1.3160, 0.0330], [0.0060, 1.3015, 0.0255], [-0.0120, 1.2955, 0.0210], [-0.0300, 1.2955, 0.0195], [-0.0450, 1.3010, 0.0200]], r: 0.0072 },
   // left pulmonary artery (arches over the left main bronchus just below the aortic arch, then descends behind it)
   { pts: [PT_BIF, [0.0450, 1.3390, 0.0295], [0.0495, 1.3450, 0.0150], [0.0545, 1.3365, 0.0010], [0.0570, 1.3270, -0.0085], [0.0585, 1.3175, -0.0160]], r: 0.0085 },
   // pulmonary veins into the left atrium
-  { pts: [[-0.0450, 1.2810, 0.0110], [-0.0250, 1.2830, 0.0085], [0.0002, 1.2839, 0.0070]], r: 0.0058 },
-  { pts: [[-0.0400, 1.2660, 0.0020], [-0.0220, 1.2700, 0.0030], [0.0023, 1.2731, 0.0053]], r: 0.0058 },
-  { pts: [[0.0500, 1.2840, 0.0100], [0.0358, 1.2882, 0.0041]], r: 0.0058 },
-  { pts: [[0.0480, 1.2725, -0.0020], [0.0360, 1.2771, 0.0026]], r: 0.0058 },
+  { pts: [[-0.0450, 1.2800, 0.0105], [-0.0250, 1.2770, 0.0065], PV_IN.rs], r: 0.0058 },
+  { pts: [[-0.0400, 1.2650, 0.0015], [-0.0220, 1.2630, 0.0020], PV_IN.ri], r: 0.0058 },
+  { pts: [[0.0500, 1.2840, 0.0100], PV_IN.ls], r: 0.0058 },
+  { pts: [[0.0480, 1.2725, -0.0020], PV_IN.li], r: 0.0058 },
 ];
 
 /** Pulmonary vessels at and beyond the hila (inside the lungs). */
@@ -61,8 +61,8 @@ export const NECK_BASE: VesselPath[] = [
 
 /** Atrial appendages (auricles) protruding from the heart. */
 export const AURICLES: SdfNode[] = [
-  S.ellipsoid([-0.0200, 1.2720, 0.0560], [0.0160, 0.0120, 0.0140]),
-  S.ellipsoid([0.0440, 1.2880, 0.0300], [0.0170, 0.0090, 0.0150]),
+  S.ellipsoid(hp([-0.0200, 1.2720, 0.0560]), [0.0160, 0.0120, 0.0140]),
+  S.ellipsoid(hp([0.0440, 1.2880, 0.0300]), [0.0170, 0.0090, 0.0150]),
 ];
 
 /** Capsule chains along vessel paths, each inflated by `extra`. */

@@ -9,7 +9,7 @@
  *   labels.ts      Russian educational labels
  */
 import type { AnatomyModule, ModuleOutput } from '../types';
-import { brain } from './nervous/brain';
+import { brain, BRAIN_TISSUES } from './nervous/brain';
 import { ventricleLumen, ventriclePaths } from './nervous/ventricles';
 import { nervousLabels } from './nervous/labels';
 import { nervousPois } from './nervous/pois';
@@ -28,6 +28,7 @@ export const nervousModule: AnatomyModule = {
       ],
       lumens: [ventricleLumen()],
       labels: nervousLabels(),
+      tissues: BRAIN_TISSUES,
       pois: nervousPois(),
       paths: ventriclePaths(),
     };

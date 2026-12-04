@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import * as S from '../src/sdf/build';
 import { compile } from '../src/sdf/compile';
-import { evalD, evalInfo, smin, smax } from '../src/sdf/evalScalar';
+import { evalD, evalInfo, evalBelow, BELOW_SLACK, smin, smax } from '../src/sdf/evalScalar';
 import { primDist, dispValue } from '../src/sdf/prims';
 import { prune } from '../src/sdf/prune';
 import { frameY, frameZ } from '../src/sdf/math';
@@ -132,6 +132,57 @@ describe('scalar evaluator culling is exact', () => {
       // culling inside the pruned tree must agree with the pruned tree's own exhaustive value
       expect(check(p, r, q, 400)).toBeLessThan(1e-12);
     }
+  });
+});
+
+describe('evalBelow: branch and bound for min-queries over several trees', () => {
+  // layer-like trees: (hard union of parts) − shared lumens, smooth parts inside, intersections
+  function layers(r: () => number): CNode[] {
+    const lumens = S.union(
+      S.tube([[-0.1, -0.05, 0], [0, 0, 0.01], [0.1, 0.04, 0]], [0.012, 0.01, 0.014]),
+      S.capsule([0, -0.1, -0.05], [0, 0.1, -0.04], 0.008),
+    );
+    const out: CNode[] = [];
+    for (let l = 0; l < 4; l++) {
+      const parts: SdfNode[] = [
+        S.smooth(0.004 + 0.01 * r(), ...randomEllipsoids(r, 6, 0.2)),
+        S.inter(S.union(...randomEllipsoids(r, 5, 0.2)), S.sphere([(r() - 0.5) * 0.1, 0, 0], 0.08), S.box([0, 0, 0], [0.1, 0.06, 0.1])),
+        S.subtract(S.sphere([(r() - 0.5) * 0.2, (r() - 0.5) * 0.2, 0], 0.03), S.ellipsoid([0, 0, 0], [0.01, 0.03, 0.02]), 0.003),
+        ...randomEllipsoids(r, 20, 0.25),
+        S.offset(S.capsule([(r() - 0.5) * 0.2, -0.1, 0], [(r() - 0.5) * 0.2, 0.1, 0.02], 0.004), 0.002),
+      ];
+      out.push(C(S.subtract(S.union(...parts), S.offset(lumens, l === 0 ? 0.002 : 0))));
+    }
+    return out;
+  }
+
+  it('exact below the cap, ≥ the threshold otherwise; min over trees bit-identical to evalD', () => {
+    const r = rng(41);
+    const roots = layers(r);
+    let checked = 0;
+    for (let i = 0; i < 6000; i++) {
+      const x = (r() - 0.5) * 0.3, y = (r() - 0.5) * 0.3, z = (r() - 0.5) * 0.3;
+      // min-query in a varying order (AnatomyRuntime.free starts with the last winner)
+      const o = i % roots.length;
+      let want = Infinity;
+      for (const n of roots) want = Math.min(want, evalD(n, x, y, z));
+      let best = evalD(roots[o], x, y, z);
+      for (let j = 0; j < roots.length; j++) {
+        if (j === o) continue;
+        const d = evalBelow(roots[j], x, y, z, best + BELOW_SLACK);
+        if (d < best) best = d;
+      }
+      expect(Object.is(best, want)).toBe(true);
+      // single tree against thresholds right at / around its value
+      const n = roots[i % roots.length], e = evalD(n, x, y, z);
+      for (const c of [e, e + 1e-15, e - 1e-15, e + 1e-4, e - 1e-4, e + 0.02 * r(), e - 0.02 * r()]) {
+        const v = evalBelow(n, x, y, z, c + BELOW_SLACK);
+        if (e < c) expect(Object.is(v, e)).toBe(true);
+        else expect(v).toBeGreaterThanOrEqual(c);
+        checked++;
+      }
+    }
+    expect(checked).toBe(42000);
   });
 });
 

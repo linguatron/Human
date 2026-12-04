@@ -168,7 +168,7 @@ export class SightMap {
    * @param hits castPanorama output
    * @param pad  added to every cone distance (marching tolerance)
    */
-  constructor(readonly c: V3, readonly R: number, hits: Float32Array, pad: number) {
+  constructor(readonly c: V3, readonly R: number, hits: Float32Array, readonly pad: number) {
     const L = (this.L = layout(R));
     const n = 6 * R * R;
     const far = (this.far = new Float32Array(n));
@@ -179,6 +179,26 @@ export class SightMap {
       for (const t of tex) if (far[t] > m) m = far[t];
       this.tileFar[i] = m;
     });
+  }
+
+  /** Number of texels (6·R²). */
+  get texels(): number {
+    return this.far.length;
+  }
+
+  /**
+   * Where the central ray of texel t meets the walls (approximately: where its cone gets blocked,
+   * a cone radius or so past the surface the camera sees): writes the point to `out` and returns the
+   * distance, Infinity for a free ray (`out` untouched).
+   */
+  hit(t: number, out: number[]): number {
+    const d = this.far[t] - this.pad;
+    if (!Number.isFinite(d)) return Infinity;
+    const dir = this.L.dir, c = this.c;
+    out[0] = c[0] + dir[t * 3] * d;
+    out[1] = c[1] + dir[t * 3 + 1] * d;
+    out[2] = c[2] + dir[t * 3 + 2] * d;
+    return d;
   }
 
   /** Cone distance (padded) in the direction of p. */

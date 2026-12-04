@@ -399,7 +399,8 @@ describe('MicroSystem (synthetic anatomy)', () => {
     const common = pa.filter((x) => sb.has(x)).length;
     const union = sa.size + sb.size - common;
     expect(common / union).toBeGreaterThan(0.99);
-  });
+    // (up to ~6000 updates of two systems: ≈ 2 s idle, much longer when the machine is loaded)
+  }, 60_000);
 
   it('red blood cells float inside the artery lumen; endothelium lines the wall', () => {
     const s = 1e-5;

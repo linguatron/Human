@@ -3,7 +3,7 @@
  */
 import type { Poi } from '../anatomy/types';
 import { h, kbds, nextId } from './dom';
-import { FLIGHT_KEYS, UI_KEYS, type KeyHelp } from './keys';
+import { FLIGHT_KEYS, TOUR_KEYS, UI_KEYS, type KeyHelp } from './keys';
 import { icon } from './icons';
 
 export class HelpOverlay {
@@ -39,11 +39,27 @@ export class HelpOverlay {
       h('div', { class: 'hv-dialog-scroll' },
         h('p', { class: 'hv-help-lead' },
           'Вы — крошечный наблюдатель. Летайте вокруг тела человека и внутри него: ',
-          'залетите в нос или ухо, спуститесь по трахее к бронхам, проплывите по пищеводу в желудок, загляните в камеры сердца.'),
+          'залетите в нос или ухо, спуститесь по трахее к бронхам, проплывите по пищеводу в желудок, загляните в камеры сердца. ',
+          'Не знаете, с чего начать? Нажмите ', h('kbd', { class: 'hv-kbd' }, 'G'), ' — автопилот проведёт экскурсию.'),
         h('div', { class: 'hv-help-cols' },
           table('Полёт', FLIGHT_KEYS),
           table('Интерфейс', UI_KEYS)),
         this.quick,
+        h('div', { class: 'hv-help-tours' },
+          h('section', null,
+            h('h3', { class: 'hv-sec-title' }, 'Экскурсии'),
+            h('p', null,
+              'Меню ', h('kbd', { class: 'hv-kbd' }, 'G'), ' — маршруты с автопилотом: дыхание, путь пищи, слух, сердце и сосуды, ',
+              'желудочки мозга, глаз. Наблюдатель сам летит по полостям, останавливается у главных структур и коротко ',
+              'рассказывает о них (можно включить озвучку). Столкновения при этом работают как обычно.'),
+            h('dl', { class: 'hv-keys' }, ...TOUR_KEYS.flatMap((r) => [h('dt', null, kbds(r.keys, r.chord)), h('dd', null, r.text)]))),
+          h('section', null,
+            h('h3', { class: 'hv-sec-title' }, 'Закладки и ссылки'),
+            h('p', null,
+              h('kbd', { class: 'hv-kbd' }, 'B'), ' сохраняет текущий вид — место, взгляд, размер наблюдателя, слои и рентген — ',
+              'в список закладок этого браузера. ', h('kbd', { class: 'hv-kbd' }, 'L'), ' копирует ссылку на вид: ',
+              'открыв её, другой человек окажется в том же месте и увидит то же самое.')),
+        ),
         h('div', { class: 'hv-help-notes' },
           h('section', null,
             h('h3', { class: 'hv-sec-title' }, 'Размер наблюдателя'),

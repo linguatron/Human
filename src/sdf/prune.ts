@@ -7,6 +7,7 @@ import type { Box, CNode, COp, CPrim, M3 } from './types';
 import { isCPrim } from './types';
 import { boxGap, boxCenter, boxHalfDiag, m3orthoError, m3singular } from './math';
 import { primDist } from './prims';
+import { cullBound, TERM } from './bounds';
 import { marked } from './geometry';
 
 /** Lipschitz factor of a primitive's local frame (1 for rotations), cached per primitive. */
@@ -20,6 +21,25 @@ function stretch(p: CPrim): number {
     STRETCH.set(p, s);
   }
   return s;
+}
+
+/**
+ * Lower bound of n's value over the box q from its static culling terms (sdf/bounds.ts): −∞ when q
+ * touches a term box. Every point of q is outside all term boxes otherwise, and its distance to each
+ * is at least the box gap.
+ */
+function boxLowerBound(n: CNode, q: Box): number {
+  const t = cullBound(n);
+  let lb = Infinity;
+  for (let i = 0; i < t.length; i += TERM) {
+    const s = t[i + 6];
+    if (!(s > 0)) return -Infinity;
+    const g = boxGap([t[i], t[i + 1], t[i + 2], t[i + 3], t[i + 4], t[i + 5]], q);
+    if (!(g > 0)) return -Infinity;
+    const v = s * g - t[i + 7];
+    if (v < lb) lb = v;
+  }
+  return lb;
 }
 
 export const EMPTY = 'EMPTY' as const;
@@ -61,27 +81,46 @@ export function prune(n: CNode, q: Box, margin: number): Pruned {
   function recOp(o: COp, m: number): Pruned {
     switch (o.op) {
       case 'union': {
+        const k = o.k;
         const gap = boxGap(o.bb, q);
-        if (gap > 0 && gap > m + o.k) return EMPTY;
-        const kids: CNode[] = [];
-        for (const c of o.ch) {
-          const r = rec(c, m + o.k);
+        if (gap > 0 && gap > m + k) return EMPTY;
+        // A smooth union folds its children (v_i = smin(v_{i−1}, c_i)): a child pruned at margin
+        // R + k changes the running value only above R, but every later child blending with it can
+        // carry the change down by another k. Margins by position (as meshing/cull.ts recUnion), from
+        // the last child back: R = m, child i gets R + k, and R grows by k unless child i provably
+        // stays ≥ R + k over the box (pruned to EMPTY, or its static bounds, sdf/bounds.ts). Hard
+        // unions: m for every child.
+        const n = o.ch.length;
+        const res: Pruned[] = new Array(n);
+        let R = m;
+        for (let j = n - 1; j >= 0; j--) {
+          const c = o.ch[j];
+          const r = rec(c, R + k);
           if (r === FULL) return FULL;
-          if (r === EMPTY) continue;
-          kids.push(r);
+          res[j] = r;
+          if (k > 0 && r !== EMPTY && !(boxLowerBound(c, q) >= R + k)) R += k;
         }
+        const kids: CNode[] = [];
+        for (const r of res) if (r !== EMPTY) kids.push(r as CNode);
         if (!kids.length) return EMPTY;
         if (kids.length === 1) return kids[0];
         return { ...o, ch: kids };
       }
       case 'inter': {
-        const kids: CNode[] = [];
-        for (const c of o.ch) {
-          const r = rec(c, m + o.k);
+        // mirror of the union: a smooth intersection's change is carried UP by k per later child,
+        // unless that child is provably ≤ −(R + k) over the box (pruned to FULL)
+        const k = o.k;
+        const n = o.ch.length;
+        const res: Pruned[] = new Array(n);
+        let R = m;
+        for (let j = n - 1; j >= 0; j--) {
+          const r = rec(o.ch[j], R + k);
           if (r === EMPTY) return EMPTY;
-          if (r === FULL) continue;
-          kids.push(r);
+          res[j] = r;
+          if (k > 0 && r !== FULL) R += k;
         }
+        const kids: CNode[] = [];
+        for (const r of res) if (r !== FULL) kids.push(r as CNode);
         if (!kids.length) return FULL;
         if (kids.length === 1) return kids[0];
         return { ...o, ch: kids };

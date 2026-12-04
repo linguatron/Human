@@ -371,3 +371,21 @@ export function fpsLevel(fps: number): 'ok' | 'warn' | 'bad' {
   if (fps >= 25) return 'warn';
   return 'bad';
 }
+
+/** Duration for the tours list: «40 с», «3 мин», «1 ч 05 мин» (rounded to whole minutes from 90 s). */
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '—';
+  if (seconds < 90) return `${Math.max(5, Math.round(seconds / 5) * 5)}${NBSP}с`;
+  const min = Math.round(seconds / 60);
+  if (min < 60) return `${min}${NBSP}мин`;
+  return `${Math.floor(min / 60)}${NBSP}ч ${String(min % 60).padStart(2, '0')}${NBSP}мин`;
+}
+
+/** Date of a bookmark: «4 дек.» this year, «4 дек. 2025» otherwise; '' for unknown. */
+export function formatDay(ms: number, now = Date.now()): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const d = new Date(ms), n = new Date(now);
+  const months = ['янв.', 'февр.', 'марта', 'апр.', 'мая', 'июня', 'июля', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'];
+  const s = `${d.getDate()}${NBSP}${months[d.getMonth()]}`;
+  return d.getFullYear() === n.getFullYear() ? s : `${s} ${d.getFullYear()}`;
+}

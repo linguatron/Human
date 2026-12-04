@@ -12,15 +12,16 @@
  * Light sets (define TS_LIGHTS, shaderUtil.ts): lights that are off are compiled out. Directional
  * lights from behind the view are occluded by a head proxy outside the body (cavity.ts CAVITY.back*).
  *
- * Procedural relief: world-anchored 3D gradient noise (analytic derivatives, no texture lookups)
- * evaluated in 2–3 octave bands whose frequency follows the distance to the camera
+ * Procedural relief: world-anchored 3D gradient noise (analytic derivatives; lattice gradients from
+ * a periodic 64³ table, precision.ts gradientTable — cheaper than hashing every corner) evaluated in
+ * 2–3 octave bands whose frequency follows the distance to the camera
  * (features ≈ distance / uTsDetail), blended with a Hann window so detail keeps appearing as
  * the observer approaches without visible band switching. Bands below ~1.5 px per feature are
  * faded out (anti-aliasing, also handles grazing angles). See precision.ts for the hi/lo camera
  * split that keeps the lattice exact at micrometre scale.
  */
-import { ChunkPatcher, LIGHT_SOFT, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect } from './shaderUtil';
-import { BAND_SKIP } from './precision';
+import { bindLightUniforms, ChunkPatcher, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect } from './shaderUtil';
+import { BAND_SKIP, GRAD_N } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 
 export interface TissueShaderOptions {
@@ -118,31 +119,25 @@ uniform vec4 uTsBackF;
 // window weights below .x are skipped, between .x and .y faded (see BAND_SKIP in precision.ts)
 const vec2 TS_WFADE = vec2( ${BAND_SKIP[0].toFixed(3)}, ${BAND_SKIP[1].toFixed(3)} );
 
-uvec3 tsPcg3d( uvec3 v ) {
-  v = v * 1664525u + 1013904223u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  v ^= v >> 16u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  return v;
-}
-
-vec3 tsGrad( ivec3 c ) {
-  uvec3 h = tsPcg3d( uvec3( c ) );
-  return vec3( h >> 8u ) * ( 2.0 / 16777215.0 ) - 1.0;
-}
+// lattice gradients: periodic table of TS_GRAD_N^3 points (precision.ts gradientTable), x2 - 1
+uniform sampler3D uTsGrad;
+#define TS_GRAD_MASK ${GRAD_N - 1}
+#define tsGrad( x, y, z ) ( texelFetch( uTsGrad, ivec3( x, y, z ), 0 ).xyz * 2.0 - 1.0 )
 
 // 3D gradient noise with analytic derivatives (after I. Quilez, MIT). Returns (value, d/dq).
 vec4 tsNoised( ivec3 i, vec3 f ) {
   vec3 u = f * f * f * ( f * ( f * 6.0 - 15.0 ) + 10.0 );
   vec3 du = 30.0 * f * f * ( f * ( f - 2.0 ) + 1.0 );
-  vec3 ga = tsGrad( i );
-  vec3 gb = tsGrad( i + ivec3( 1, 0, 0 ) );
-  vec3 gc = tsGrad( i + ivec3( 0, 1, 0 ) );
-  vec3 gd = tsGrad( i + ivec3( 1, 1, 0 ) );
-  vec3 ge = tsGrad( i + ivec3( 0, 0, 1 ) );
-  vec3 gf = tsGrad( i + ivec3( 1, 0, 1 ) );
-  vec3 gg = tsGrad( i + ivec3( 0, 1, 1 ) );
-  vec3 gh = tsGrad( i + ivec3( 1, 1, 1 ) );
+  ivec3 i0 = i & TS_GRAD_MASK;
+  ivec3 i1 = ( i + 1 ) & TS_GRAD_MASK;
+  vec3 ga = tsGrad( i0.x, i0.y, i0.z );
+  vec3 gb = tsGrad( i1.x, i0.y, i0.z );
+  vec3 gc = tsGrad( i0.x, i1.y, i0.z );
+  vec3 gd = tsGrad( i1.x, i1.y, i0.z );
+  vec3 ge = tsGrad( i0.x, i0.y, i1.z );
+  vec3 gf = tsGrad( i1.x, i0.y, i1.z );
+  vec3 gg = tsGrad( i0.x, i1.y, i1.z );
+  vec3 gh = tsGrad( i1.x, i1.y, i1.z );
   float va = dot( ga, f );
   float vb = dot( gb, f - vec3( 1.0, 0.0, 0.0 ) );
   float vc = dot( gc, f - vec3( 0.0, 1.0, 0.0 ) );
@@ -449,7 +444,7 @@ export interface ShaderLike {
 /** Patch a MeshPhysicalMaterial shader in place. Returns the include points that were not found. */
 export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, { value: unknown }>): string[] {
   Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS);
-  shader.uniforms.uTsLightSoft = LIGHT_SOFT;
+  bindLightUniforms(shader.uniforms);
 
   const v = new ChunkPatcher(shader.vertexShader);
   v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS);

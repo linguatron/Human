@@ -58,7 +58,7 @@ export function detailLevel(distance: number, detail = 40): number {
 type F = (x: number) => number;
 const id: F = (x) => x;
 
-/** PCG3D hash (Jarzynski & Olano), identical to tsPcg3d in the shader. */
+/** PCG3D hash (Jarzynski & Olano): fills the gradient table (gradientTable). */
 export function pcg3d(x: number, y: number, z: number): [number, number, number] {
   let a = (Math.imul(x >>> 0, 1664525) + 1013904223) >>> 0;
   let b = (Math.imul(y >>> 0, 1664525) + 1013904223) >>> 0;
@@ -69,10 +69,43 @@ export function pcg3d(x: number, y: number, z: number): [number, number, number]
   return [a, b, c];
 }
 
-function grad(ix: number, iy: number, iz: number): [number, number, number] {
-  const h = pcg3d(ix | 0, iy | 0, iz | 0);
+/**
+ * Lattice gradients of the relief noise: a periodic table (GRAD_N³ lattice points, RGBA8: x, y, z
+ * as unorm8 of (g + 1) / 2, alpha unused) uploaded as a 3D texture; the shader fetches the 8
+ * corners of a cell with texelFetch at (cell & (GRAD_N − 1)). Hashing every corner per fragment
+ * (PCG3D: ~24 integer ops per corner, ~1/3 of the relief cost and the relief is ~80 % of the GPU
+ * time inside the body) cost more than the eight fetches. The table holds the same PCG3D gradients
+ * (quantised to 8 bits) for the cells of one period; the pattern repeats every GRAD_N cells of a
+ * band, i.e. every ≈ 1.6 screen heights of its coarsest visible band (and bands of other levels
+ * never line up with it), so no tiling is visible.
+ */
+export const GRAD_N = 64;
+const GRAD_MASK = GRAD_N - 1;
+
+let gradTable: Uint8Array | null = null;
+
+/** The gradient table (GRAD_N³ RGBA8 texels, x fastest), built once. */
+export function gradientTable(): Uint8Array {
+  if (gradTable) return gradTable;
+  const t = new Uint8Array(GRAD_N * GRAD_N * GRAD_N * 4);
   const k = 2 / 16777215;
-  return [(h[0] >>> 8) * k - 1, (h[1] >>> 8) * k - 1, (h[2] >>> 8) * k - 1];
+  for (let z = 0; z < GRAD_N; z++)
+    for (let y = 0; y < GRAD_N; y++)
+      for (let x = 0; x < GRAD_N; x++) {
+        const h = pcg3d(x, y, z);
+        const o = ((z * GRAD_N + y) * GRAD_N + x) * 4;
+        for (let i = 0; i < 3; i++) t[o + i] = Math.round((((h[i] >>> 8) * k - 1) + 1) * 127.5);
+        t[o + 3] = 255;
+      }
+  gradTable = t;
+  return t;
+}
+
+/** Gradient of lattice point (ix, iy, iz) as the shader reads it: table texel × 2 − 1. */
+function grad(ix: number, iy: number, iz: number): [number, number, number] {
+  const t = gradientTable();
+  const o = ((((iz & GRAD_MASK) * GRAD_N) + (iy & GRAD_MASK)) * GRAD_N + (ix & GRAD_MASK)) * 4;
+  return [t[o] / 127.5 - 1, t[o + 1] / 127.5 - 1, t[o + 2] / 127.5 - 1];
 }
 
 /** Gradient noise with analytic derivatives: [value, d/dx, d/dy, d/dz] (lattice units). */

@@ -32,6 +32,15 @@ import { FACE_CLASSES, INTERIOR, type ChunkMeshData } from './chunkMesher';
 
 export { DEPTH_CAP, OPEN_NONE } from './chunkMesher';
 
+/**
+ * Draw order of the chunks of the solid layers: before every other object of the scene at the default
+ * order 0 (micro-structures, ...), so that the hardware occlusion queries, issued right after them
+ * (occlusionQuery.ts QUERY_RENDER_ORDER), test against the depth of the anatomy only — a chunk hidden
+ * behind a micro-structure that then vanishes is never culled by a stale result. (Glass: 1, drawn
+ * with the transparent objects.)
+ */
+export const CHUNK_RENDER_ORDER = -1;
+
 /** For a 7-bit set of differing +neighbours (bit o = offset o ∈ 1..7, o = x | y<<1 | z<<2) → class mask. */
 export const CLASSES_FOR_DIFF: Uint8Array = (() => {
   const t = new Uint8Array(256);
@@ -94,7 +103,7 @@ export class ChunkMesh {
     m.matrixAutoUpdate = false;
     m.updateMatrix();
     m.frustumCulled = true;
-    m.renderOrder = layer === 'glass' ? 1 : 0;
+    m.renderOrder = layer === 'glass' ? 1 : CHUNK_RENDER_ORDER;
     m.name = `lod:${layer}`;
     m.userData.layer = layer;
     this.mesh = m;

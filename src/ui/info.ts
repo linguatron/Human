@@ -1,6 +1,7 @@
 /**
  * Info card (non-modal): description and facts of the structure the observer is in / near.
  */
+import type { LabelDef } from '../anatomy/types';
 import type { AimTarget, Region } from '../app/state';
 import { h, nextId, setFlag, setText } from './dom';
 import { describeRegion, systemColor, systemName } from './format';
@@ -29,13 +30,21 @@ export class InfoCard {
     );
   }
 
+  /** The card of a guided-tour stop (the structure the narration is about). */
+  renderLabel(label: LabelDef, kicker: string): void {
+    this.show(`label|${label.key}|${kicker}`, kicker, label.name, label, null);
+  }
+
   render(region: Region, far = false, aim: AimTarget | null = null): void {
     const w = describeRegion(region, far, aim);
-    const label = w.label;
     // rebuild the body only when the place (or the aimed structure) really changed
-    const key = `${region.where}|${region.lid}|${label?.key ?? ''}|${far ? 1 : 0}|${w.aimed ? 1 : 0}`;
-    setText(this.kicker, w.kicker.replace(/:$/, ''));
-    setText(this.title, w.title);
+    const key = `${region.where}|${region.lid}|${w.label?.key ?? ''}|${far ? 1 : 0}|${w.aimed ? 1 : 0}`;
+    this.show(key, w.kicker.replace(/:$/, ''), w.title, w.label, region);
+  }
+
+  private show(key: string, kicker: string, title: string, label: LabelDef | null, region: Region | null): void {
+    setText(this.kicker, kicker);
+    setText(this.title, title);
     const sys = systemName(label?.system);
     setText(this.chipText, sys);
     this.chipDot.style.background = systemColor(label?.system);
@@ -45,7 +54,7 @@ export class InfoCard {
     if (!label) {
       this.body.replaceChildren(
         h('p', { class: 'hv-muted' },
-          region.where === 'outside'
+          region?.where === 'outside'
             ? 'Подлетите ближе к телу или телепортируйтесь (T) — здесь появится описание ближайшей структуры.'
             : 'Для этого места описания пока нет. Двигайтесь дальше — карточка обновится сама.'),
       );

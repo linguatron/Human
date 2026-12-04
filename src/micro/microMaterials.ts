@@ -5,7 +5,7 @@
  * depth of the instance, written by MicroSystem).
  */
 import * as THREE from 'three';
-import { ChunkPatcher, LIGHT_SOFT, LIGHTS_PARS_SCALE_FREE, LIGHT_PATCH_OK, patchVertexLogDepth, warnMissing } from '../render/shaderUtil';
+import { bindLightUniforms, ChunkPatcher, LIGHTS_PARS_SCALE_FREE, LIGHT_PATCH_OK, patchVertexLogDepth, warnMissing } from '../render/shaderUtil';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from '../render/cavity';
 
 /** Subtle wet rim highlight so cells read as soft, moist bodies even in flat lamp light. */
@@ -25,7 +25,7 @@ export function createMicroMaterial(open: boolean): THREE.MeshStandardMaterial {
     side: open ? THREE.DoubleSide : THREE.FrontSide,
   });
   m.onBeforeCompile = (shader) => {
-    shader.uniforms.uTsLightSoft = LIGHT_SOFT;
+    bindLightUniforms(shader.uniforms);
     Object.assign(shader.uniforms, CAVITY_UNIFORMS);
     const v = new ChunkPatcher(shader.vertexShader);
     const f = new ChunkPatcher(shader.fragmentShader);

@@ -41,7 +41,25 @@ export class ChunkPatcher {
 }
 
 const ATTENUATION_ORIGINAL = 'max( pow( lightDistance, decayExponent ), 0.01 )';
-const ATTENUATION_PATCHED = 'max( pow( lightDistance, decayExponent ) + uTsLightSoft, 1e-24 )';
+const ATTENUATION_PATCHED = 'max( pow( lightDistance, decayExponent ) + uTsLightSoft, 1e-24 ) * tsReachGain( lightDistance )';
+
+/**
+ * Reach of the scaled lights (the endoscope lamp and its fill), shared like LIGHT_SOFT and set by
+ * Lighting each frame: (d0, k, gMax). Beyond the distance d0 of the nearest wall (the one the
+ * auto-exposure normalises) the falloff is compensated by (d / d0)^k, capped at gMax — far walls of
+ * a large cavity (the vitreous body seen from the retina, the stomach, the nasal cavity) fall off as
+ * 1/d^(2 − k) instead of 1/d² and stay readable; the near walls keep their light. gMax ≤ 1: off (an
+ * unset uniform reads 0 = off).
+ */
+export const LIGHT_REACH: { value: THREE.Vector3 } = { value: new THREE.Vector3(1, 0, 0) };
+
+const REACH_PARS = /* glsl */ `
+uniform float uTsLightSoft;
+uniform vec3 uTsReach;
+float tsReachGain( const in float d ) {
+  return uTsReach.z > 1.0 ? min( pow( max( d / uTsReach.x, 1.0 ), uTsReach.y ), uTsReach.z ) : 1.0;
+}
+`;
 
 /**
  * Squared "lamp size" of the scaled lights (m²), shared by every patched material and set by
@@ -59,8 +77,14 @@ export const LIGHT_SOFT: { value: number } = { value: 0 };
  * (an unset uniform reads 0 = plain 1/d²).
  */
 export const LIGHTS_PARS_SCALE_FREE: string = THREE.ShaderChunk.lights_pars_begin.includes(ATTENUATION_ORIGINAL)
-  ? 'uniform float uTsLightSoft;\n' + THREE.ShaderChunk.lights_pars_begin.replace(ATTENUATION_ORIGINAL, ATTENUATION_PATCHED)
+  ? REACH_PARS + THREE.ShaderChunk.lights_pars_begin.replace(ATTENUATION_ORIGINAL, ATTENUATION_PATCHED)
   : THREE.ShaderChunk.lights_pars_begin;
+
+/** Bind the shared uniforms of LIGHTS_PARS_SCALE_FREE (lamp softening and reach). */
+export function bindLightUniforms(uniforms: Record<string, { value: unknown }>): void {
+  uniforms.uTsLightSoft = LIGHT_SOFT;
+  uniforms.uTsReach = LIGHT_REACH;
+}
 
 /** True when the attenuation patch could be applied to this three.js version. */
 export const LIGHT_PATCH_OK = LIGHTS_PARS_SCALE_FREE !== THREE.ShaderChunk.lights_pars_begin;
@@ -184,7 +208,7 @@ export function warnMissing(where: string, missing: string[]): void {
  * uniforms to also bind the shared LIGHT_SOFT uniform.
  */
 export function patchLightAttenuation(fragmentShader: string, uniforms?: Record<string, { value: unknown }>): { src: string; missing: string[] } {
-  if (uniforms) uniforms.uTsLightSoft = LIGHT_SOFT;
+  if (uniforms) bindLightUniforms(uniforms);
   const p = new ChunkPatcher(fragmentShader);
   p.replace('lights_pars_begin', LIGHTS_PARS_SCALE_FREE);
   if (!LIGHT_PATCH_OK) p.missing.push('lights_pars_begin:getDistanceAttenuation');

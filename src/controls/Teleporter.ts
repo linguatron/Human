@@ -1,17 +1,32 @@
 /**
- * Teleport transitions (fade out → jump → fade in) with a "back" history.
+ * Teleport transitions (fade out → jump → [hold] → fade in) with a "back" history.
  *
  * A new teleport/back while another transition is running supersedes it: the fade continues from
  * the current alpha (no flash), a superseded transition that has not jumped yet is dropped, and its
  * promise resolves together with the transition that replaced it. Rapid "back" presses accumulate
  * (two Backspaces = two steps back).
+ *
+ * Arrival (optional `arrival` hooks): `begin(target)` runs when a transition starts — the destination
+ * can be prepared during the fade-out (App: the LOD meshes it) — and after the jump the screen stays
+ * black until `progress()` reports 1 (the view there is complete), at least `holdMin` and at most
+ * `holdMax` seconds; the fade function gets the progress as its second argument meanwhile (a cue for
+ * longer waits).
  */
 
-export type FadeFn = (alpha: number) => void;
+/** Overlay alpha (0 = clear, 1 = black); `progress` in [0, 1] only while holding black for the arrival. */
+export type FadeFn = (alpha: number, progress?: number) => void;
 
 export interface TeleportHost<P> {
   getPose(): P;
   setPose(p: P): void;
+}
+
+/** Preparation of the destination (see the header). */
+export interface ArrivalHooks<P> {
+  /** A transition towards `target` starts (at the start of the fade-out). */
+  begin?(target: P): void;
+  /** After the jump: readiness of the destination in [0, 1]; the fade-in starts at 1 (or holdMax). */
+  progress?(): number;
 }
 
 /** Frame clock: `raf` schedules a callback for the next frame, `now` returns milliseconds. */
@@ -46,6 +61,18 @@ export class Teleporter<P> {
   fadeOutTime = 0.2;
   fadeInTime = 0.25;
   maxHistory = 30;
+  /** Longest wait at full black for the arrival (s); then the view fades in anyway. */
+  holdMax = 1.5;
+  /**
+   * Shortest wait at full black with arrival hooks (s): the auto-exposure snaps at the jump and then
+   * meters the new view from the rendered frames (render/exposureMeter.ts: a reading every 4 frames,
+   * fetched a few frames later) — even with everything already meshed the first frames are metered
+   * for the old view's brightness.
+   */
+  holdMin = 0.2;
+  arrival: ArrivalHooks<P> | null = null;
+  /** Duration of the last arrival hold (s; diagnostics). */
+  lastHold = 0;
 
   private readonly stack: P[] = [];
   private gen = 0;
@@ -92,6 +119,11 @@ export class Teleporter<P> {
   private async run(tr: Transition<P>, fade: FadeFn): Promise<void> {
     const id = (tr.id = ++this.gen);
     this.cur = tr;
+    // the destination is known now: let the host prepare it during the fade-out
+    const dest = tr.kind === 'teleport' ? tr.target : this.stack[this.stack.length - tr.backSteps];
+    if (dest !== undefined && dest !== null && this.arrival?.begin) {
+      try { this.arrival.begin(dest); } catch (e) { console.error('[controls] arrival.begin failed', e); }
+    }
     if (!(await this.animate(1, this.fadeOutTime, fade, id))) return this.awaitLatest();
 
     tr.jumped = true;
@@ -110,8 +142,30 @@ export class Teleporter<P> {
       try { tr.onJump(); } catch (e) { console.error('[controls] onJump failed', e); }
     }
 
+    if (!(await this.hold(id, fade))) return this.awaitLatest();
     if (!(await this.animate(0, this.fadeInTime, fade, id))) return this.awaitLatest();
     if (this.cur === tr) this.cur = null;
+  }
+
+  /** Stay black until the arrival progress reaches 1 or holdMax passed; false if superseded. */
+  private hold(id: number, fade: FadeFn): Promise<boolean> {
+    const progress = this.arrival?.progress;
+    this.lastHold = 0;
+    if (!progress || !(this.holdMax > 0)) return Promise.resolve(id === this.gen);
+    const t0 = this.sched.now();
+    return new Promise<boolean>((resolve) => {
+      const tick = () => {
+        if (id !== this.gen) { resolve(false); return; }
+        let p = 1;
+        try { p = progress(); } catch (e) { console.error('[controls] arrival.progress failed', e); }
+        const t = (this.sched.now() - t0) / 1000;
+        this.lastHold = t;
+        if ((!(p < 1) && t >= this.holdMin) || t >= this.holdMax) { resolve(true); return; }
+        fade(1, Math.max(0, p));
+        this.sched.raf(tick);
+      };
+      this.sched.raf(tick);
+    });
   }
 
   /** Resolve when the transition(s) that superseded us have finished. */

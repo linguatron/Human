@@ -108,18 +108,26 @@ export function urinary(): UrinaryOut {
   const under = S.offset(domeBodyNoCradle(), -DIAPHRAGM_GAP);
   const trim = (n: SdfNode) => S.smoothInter(0.003, n, under);
   const kShape = kidneyShape(f);
-  const kidneys = S.union(
-    S.tag(trim(kShape), 'kidney', 'dig_kidney_left'),
-    S.tag(trim(mirrorDrop(kShape)), 'kidney', 'dig_kidney_right'),
-  );
-
-  // renal pelvis: funnel from inside the sinus out through the hilum, continuing as the ureter
+  // renal hilum → renal sinus: the medial notch opens into the sinus, which is filled with fat around
+  // the pelvis and the vessels. The extrarenal pelvis funnels out of the sinus fat, down and back,
+  // into the ureter; the kidney, the sinus fat and the pelvis are joined with smooth blends, so their
+  // borders are soft tissue transitions instead of hard creases.
   const pIn = W([-r[0] * 0.35, 0.000, -0.002]);
   const pOut = W(PELVIS_OUT);
+  const sinusFat = S.ellipsoid(W([-r[0] + 0.0070, -0.0030, 0.0010]), [0.0062, 0.0135, 0.0078], { m: f.m });
+  const pelvisOut = S.cone(pIn, pOut, 0.0075, 0.0030);
+  // (each side is trimmed to its own dome: the right kidney is mirrored first)
+  const hilum = (k: SdfNode, fat: SdfNode, pel: SdfNode, l: string) => S.smooth(0.0030,
+    S.tag(trim(k), 'kidney', l), S.tag(fat, 'fat', l), S.tag(pel, 'ureter', 'dig_renal_pelvis'));
+  const kidneys = S.union(
+    hilum(kShape, sinusFat, pelvisOut, 'dig_kidney_left'),
+    hilum(mirrorDrop(kShape), mirrorDrop(sinusFat), mirrorDrop(pelvisOut), 'dig_kidney_right'),
+  );
+
+  // intrarenal part: the major calyces converge on the pelvis inside the sinus
   const calyxU = W([-r[0] * 0.25, 0.022, 0.0]);
   const calyxL = W([-r[0] * 0.25, -0.020, 0.0]);
   const pelvisL = S.tag(S.smooth(0.003,
-    S.cone(pIn, pOut, 0.0075, 0.0030),
     S.cone(pIn, calyxU, 0.0050, 0.0030),
     S.cone(pIn, calyxL, 0.0050, 0.0030),
   ), 'ureter', 'dig_renal_pelvis');

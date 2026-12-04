@@ -14,7 +14,11 @@ import { add, sub, mul, dot, cross, norm, lerp, catmullRom, catmullRomRadii, fra
 import { compile } from '../../../sdf/compile';
 import { evalD } from '../../../sdf/evalScalar';
 import { arcLengths, pointAt, tangentAt, toWorld, halfSpace } from './util';
-import { MOUTH as MOUTH0, UPPER_ARCH as UPPER_ARCH0, LOWER_ARCH as LOWER_ARCH0, LOWER_CREST_R, PHARYNX_PROXY } from './layout';
+import {
+  MOUTH as MOUTH0, UPPER_ARCH, UPPER_ALVEOLAR_RS, UPPER_ALVEOLAR_LINE, LOWER_ARCH, LOWER_ARCH_OCC, LOWER_CREST_RS,
+  LOWER_CREST_LINE, PHARYNX_PROXY,
+  UPPER_TIPS, LOWER_TIPS_OCC, jawRest, jawRestDir,
+} from './layout';
 import { DIGESTIVE } from '../../landmarks';
 import { PHARYNX } from '../respiratory/pharynx';
 
@@ -33,40 +37,19 @@ import { PHARYNX } from '../respiratory/pharynx';
 export const ORAL_LIFT = 0.012;
 const lifted = (n: SdfNode): SdfNode => S.translate(n, [0, ORAL_LIFT, 0]);
 
-// ───────────────────────── dental arches behind the lips ─────────────────────────
+// ───────────────────────── dental arches & occlusion ─────────────────────────
 /*
- * Face pass: with the arches of layout.ts the incisors stood only ~8 mm behind the front of the
- * lips and their edges reached into the lip gap, so they showed through the slightly open mouth.
- * The arches are set back here by up to 5 mm at the incisors (tapering to 0 at the maxillary
- * tuberosity / retromolar region); the lower front is lowered by up to 2.2 mm (the jaw is a little
- * open: ≈ 11 mm between the incisal edges, enough to fly through; a wider opening made the lower
- * face too long) and the upper front raised by 1.6 mm, so at rest the lips cover the teeth (≈ 2.7 mm
- * behind each lip edge) and only a dark gap shows between them. skeleton/skull.ts carries the same arches (UPPER_ALVEOLAR / MANDIBLE_CREST,
- * generated with these functions) — keep both in sync.
+ * The arches, tooth heights and the jaw's rest position come from layout.ts (shared with
+ * skeleton/skull.ts, whose alveolar processes follow the same curves). The upper teeth stand on
+ * UPPER_ARCH; the lower ones are placed on the occlusion arch LOWER_ARCH_OCC (overbite / overjet
+ * ≈ 2 mm) and turned with the mandible into the rest position (jawRest): ≈ 3 mm between the incisal
+ * edges, the upper incisors showing ≈ 2 mm below the upper lip.
  */
-const sstep = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-/** Backward shift of the arch at depth z (m). */
-export const archSetback = (z: number) => 0.005 * sstep(0.022, 0.075, z);
-/** Upward shift of the upper front teeth / alveolar process at (set-back) depth z. */
-export const upperRaise = (z: number) => 0.0016 * sstep(0.045, 0.072, z);
-/** Downward shift (negative) of the lower front teeth / alveolar crest at (set-back) depth z. */
-export const lowerDrop = (z: number) => -0.0022 * sstep(0.026, 0.068, z);
-/** Arch control point after the set-back. */
-export function setBackArch(p: V3, upper: boolean): V3 {
-  const z = p[2] - archSetback(p[2]);
-  return [p[0], p[1] + (upper ? upperRaise(z) : lowerDrop(z)), z];
-}
-const UPPER_ARCH = UPPER_ARCH0.map((p) => setBackArch(p, true));
-const LOWER_ARCH = LOWER_ARCH0.map((p) => setBackArch(p, false));
-/** Alveolar process radius along the upper arch control points (thinner at the incisors). */
-export const UPPER_ALVEOLAR_RS = [0.0054, 0.0055, 0.0058, 0.0060, 0.0062, 0.0062, 0.0062, 0.0062];
-/** Oral cavity volumes set back with the arches (palatal vault, floor). */
+/** Oral cavity volumes (palatal vault, floor); the front of the vault follows the arch (1 mm back). */
 const MOUTH = {
   ...MOUTH0,
-  vault: { c: [0, MOUTH0.vault.c[1], MOUTH0.vault.c[2] - 0.003] as V3, r: MOUTH0.vault.r },
-  floor: { c: [0, MOUTH0.floor.c[1], MOUTH0.floor.c[2] - 0.003] as V3, r: MOUTH0.floor.r },
-  upperIncisalY: MOUTH0.upperIncisalY + 0.0016,
-  lowerIncisalY: MOUTH0.lowerIncisalY - 0.0028,
+  vault: { c: [0, MOUTH0.vault.c[1], MOUTH0.vault.c[2] - 0.001] as V3, r: MOUTH0.vault.r },
+  floor: { c: [0, MOUTH0.floor.c[1], MOUTH0.floor.c[2] - 0.001] as V3, r: MOUTH0.floor.r },
 };
 /**
  * Faucial isthmus and the link into the oropharynx in the TRUE frame (not lifted): under the
@@ -91,26 +74,28 @@ interface ToothSpec {
   cusps?: number;
 }
 
+/** Upper teeth (I1 → M3); incisal edges / cusp tips from layout.ts UPPER_TIPS. */
 const UPPER_TEETH: ToothSpec[] = [
-  { kind: 'incisor', w: 0.0075, t: 0.0062, h: 0.0092, root: 0.0092, tilt: 0.22, tip: 1.5560 },
-  { kind: 'incisor', w: 0.0058, t: 0.0054, h: 0.0080, root: 0.0086, tilt: 0.18, tip: 1.5562 },
-  { kind: 'canine', w: 0.0067, t: 0.0070, h: 0.0090, root: 0.0100, tilt: 0.10, tip: 1.5557 },
-  { kind: 'premolar', w: 0.0062, t: 0.0078, h: 0.0072, root: 0.0086, tilt: 0.05, tip: 1.5556 },
-  { kind: 'premolar', w: 0.0058, t: 0.0078, h: 0.0068, root: 0.0084, tilt: 0.04, tip: 1.5555 },
-  { kind: 'molar', w: 0.0090, t: 0.0096, h: 0.0062, root: 0.0078, tilt: 0.0, tip: 1.5553, cusps: 4 },
-  { kind: 'molar', w: 0.0080, t: 0.0092, h: 0.0060, root: 0.0072, tilt: -0.02, tip: MOUTH.upperMolarY + 0.0002, cusps: 4 },
-  { kind: 'molar', w: 0.0072, t: 0.0088, h: 0.0056, root: 0.0064, tilt: -0.04, tip: MOUTH.upperMolarY, cusps: 4 },
+  { kind: 'incisor', w: 0.0075, t: 0.0062, h: 0.0092, root: 0.0110, tilt: 0.22, tip: UPPER_TIPS[0] },
+  { kind: 'incisor', w: 0.0058, t: 0.0054, h: 0.0080, root: 0.0100, tilt: 0.18, tip: UPPER_TIPS[1] },
+  { kind: 'canine', w: 0.0067, t: 0.0070, h: 0.0090, root: 0.0110, tilt: 0.10, tip: UPPER_TIPS[2] },
+  { kind: 'premolar', w: 0.0062, t: 0.0078, h: 0.0072, root: 0.0086, tilt: 0.05, tip: UPPER_TIPS[3] },
+  { kind: 'premolar', w: 0.0058, t: 0.0078, h: 0.0068, root: 0.0084, tilt: 0.04, tip: UPPER_TIPS[4] },
+  { kind: 'molar', w: 0.0090, t: 0.0096, h: 0.0062, root: 0.0078, tilt: 0.0, tip: UPPER_TIPS[5], cusps: 4 },
+  { kind: 'molar', w: 0.0080, t: 0.0092, h: 0.0060, root: 0.0072, tilt: -0.02, tip: UPPER_TIPS[6], cusps: 4 },
+  { kind: 'molar', w: 0.0072, t: 0.0088, h: 0.0056, root: 0.0064, tilt: -0.04, tip: UPPER_TIPS[7], cusps: 4 },
 ];
 
+/** Lower teeth (I1 → M3) in occlusion; tips from layout.ts LOWER_TIPS_OCC (turned to rest later). */
 const LOWER_TEETH: ToothSpec[] = [
-  { kind: 'incisor', w: 0.0046, t: 0.0052, h: 0.0080, root: 0.0085, tilt: 0.25, tip: 1.5496 },
-  { kind: 'incisor', w: 0.0050, t: 0.0055, h: 0.0082, root: 0.0088, tilt: 0.22, tip: 1.5497 },
-  { kind: 'canine', w: 0.0060, t: 0.0068, h: 0.0092, root: 0.0100, tilt: 0.10, tip: 1.5500 },
-  { kind: 'premolar', w: 0.0061, t: 0.0068, h: 0.0072, root: 0.0088, tilt: 0.03, tip: 1.5503 },
-  { kind: 'premolar', w: 0.0062, t: 0.0071, h: 0.0070, root: 0.0088, tilt: 0.0, tip: 1.5506 },
-  { kind: 'molar', w: 0.0097, t: 0.0092, h: 0.0066, root: 0.0082, tilt: -0.06, tip: 1.5509, cusps: 5 },
-  { kind: 'molar', w: 0.0090, t: 0.0088, h: 0.0064, root: 0.0078, tilt: -0.08, tip: 1.5512, cusps: 4 },
-  { kind: 'molar', w: 0.0086, t: 0.0085, h: 0.0060, root: 0.0068, tilt: -0.10, tip: MOUTH.lowerMolarY, cusps: 4 },
+  { kind: 'incisor', w: 0.0046, t: 0.0052, h: 0.0085, root: 0.0100, tilt: 0.25, tip: LOWER_TIPS_OCC[0] },
+  { kind: 'incisor', w: 0.0050, t: 0.0055, h: 0.0087, root: 0.0105, tilt: 0.22, tip: LOWER_TIPS_OCC[1] },
+  { kind: 'canine', w: 0.0060, t: 0.0068, h: 0.0095, root: 0.0110, tilt: 0.10, tip: LOWER_TIPS_OCC[2] },
+  { kind: 'premolar', w: 0.0061, t: 0.0068, h: 0.0074, root: 0.0090, tilt: 0.03, tip: LOWER_TIPS_OCC[3] },
+  { kind: 'premolar', w: 0.0062, t: 0.0071, h: 0.0072, root: 0.0090, tilt: 0.0, tip: LOWER_TIPS_OCC[4] },
+  { kind: 'molar', w: 0.0097, t: 0.0092, h: 0.0066, root: 0.0082, tilt: -0.06, tip: LOWER_TIPS_OCC[5], cusps: 5 },
+  { kind: 'molar', w: 0.0090, t: 0.0088, h: 0.0064, root: 0.0078, tilt: -0.08, tip: LOWER_TIPS_OCC[6], cusps: 4 },
+  { kind: 'molar', w: 0.0086, t: 0.0085, h: 0.0060, root: 0.0068, tilt: -0.10, tip: LOWER_TIPS_OCC[7], cusps: 4 },
 ];
 
 const LABEL: Record<Kind, string> = {
@@ -152,9 +137,7 @@ function placeTeeth(arch: Arch, specs: ToothSpec[], upper: boolean): PlacedTooth
     const P = arch.at(sc);
     const nrm = arch.normal(sc);
     const axis = norm(add([0, upper ? -1 : 1, 0], mul(nrm, sp.tilt)));
-    // incisal edges follow the raised / lowered front of the arch (incisors 0.6 mm extra down)
-    const tip = sp.tip + (upper ? upperRaise(P[2]) : lowerDrop(P[2]) - (sp.kind === 'incisor' ? 0.0006 : 0));
-    const C: V3 = [P[0], tip - axis[1] * sp.h, P[2]];
+    const C: V3 = [P[0], sp.tip - axis[1] * sp.h, P[2]];
     const ez = norm(sub(nrm, mul(axis, dot(nrm, axis))));
     const ex = cross(axis, ez);
     out.push({ spec: sp, C, m: frame(ex, axis, ez), axis, labial: ez, s: sc });
@@ -287,6 +270,11 @@ function topY(root: ReturnType<typeof compile>, x: number, z: number, y0: number
 
 const RES = { tissue: () => 0, label: () => 0 };
 const mixN = (a: number, b: number, u: number) => a + (b - a) * u;
+/** A lower tooth placed in occlusion, turned with the mandible into the rest position. */
+const restTooth = (t: PlacedTooth): PlacedTooth => {
+  const r = (k: number) => jawRestDir([t.m[k], t.m[k + 1], t.m[k + 2]]);
+  return { ...t, C: jawRest(t.C), m: frame(r(0), r(3), r(6)), axis: jawRestDir(t.axis), labial: jawRestDir(t.labial) };
+};
 const mirrorTooth = (t: PlacedTooth): PlacedTooth => ({
   ...t,
   C: [-t.C[0], t.C[1], t.C[2]],
@@ -296,21 +284,19 @@ const mirrorTooth = (t: PlacedTooth): PlacedTooth => ({
 
 function tongue(): { solid: SdfNode; body: SdfNode } {
   const T = { t: 'tongue', l: 'dig_tongue' };
-  // the tongue follows the set-back, slightly lowered lower arch (apex stays behind the incisors);
-  // its oral part rises with the oral complex (ORAL_LIFT), the back less: it slopes down to the
-  // unchanged oropharynx, vallecula and hyoid
-  const zb = (z: number) => z - archSetback(z);
+  // the tongue rests in the lower jaw (layout frame, lifted with the oral complex by ORAL_LIFT): the
+  // apex just behind the lower incisors, the dorsum a little below the occlusal plane; the back less
+  // lifted: it slopes down to the unchanged oropharynx, vallecula and hyoid
   const L = ORAL_LIFT;
   const up = (c: V3, k = 1): V3 => [c[0], c[1] + k * L, c[2]];
-  const mv = (c: V3): V3 => up([c[0], c[1] + lowerDrop(zb(c[2])), zb(c[2])]);
   const raw = S.smooth(0.006,
-    // apex resting behind the lower incisors (front ≈ 1 mm behind their lingual surfaces)
-    S.ellipsoid(up([0, 1.5385, 0.0640]), [0.0120, 0.0040, 0.0060], T),
+    // apex resting behind the lower incisors (front ≈ 2 mm behind their lingual surfaces)
+    S.ellipsoid(up([0, 1.5412, 0.0678]), [0.0120, 0.0040, 0.0060], T),
     // oral (anterior two-thirds) part
-    S.ellipsoid(up([0, 1.5355, 0.0545]), [0.0200, 0.0080, 0.0160], T),
-    S.ellipsoid(mv([0, 1.5355, 0.0460]), [0.0222, 0.0110, 0.0175], T),
-    // dorsum curving back towards the oropharynx (behind the arches: not set back)
-    S.ellipsoid(up([0, 1.5345, 0.0335], 0.8), [0.0180, 0.0085, 0.0090], T),
+    S.ellipsoid(up([0, 1.5380, 0.0570]), [0.0200, 0.0080, 0.0160], T),
+    S.ellipsoid(up([0, 1.5365, 0.0450]), [0.0222, 0.0110, 0.0175], T),
+    // dorsum curving back towards the oropharynx
+    S.ellipsoid(up([0, 1.5355, 0.0335], 0.8), [0.0180, 0.0085, 0.0090], T),
     // root (pharyngeal part) descending to the hyoid (keeps clear of the larynx corridor)
     S.ellipsoid(up([0, 1.5240, 0.0420], 0.6), [0.0165, 0.0110, 0.0110], T),
   );
@@ -319,12 +305,12 @@ function tongue(): { solid: SdfNode; body: SdfNode } {
   const papillae: SdfNode[] = [];
   const vPts: [number, number][] = [[0, 0.0318], [0.0042, 0.0336], [0.0083, 0.0356], [0.0120, 0.0378]];
   for (const [x, z0] of vPts) for (const sx of x === 0 ? [1] : [1, -1]) {
-    const z = zb(z0);
+    const z = z0;
     const y = topY(C, sx * x, z, 1.520, 1.580);
     papillae.push(S.sphere([sx * x, y + 0.0002, z], 0.0011, T));
   }
   // median sulcus on the dorsum
-  const zs0 = zb(0.072), zs1 = zb(0.042);
+  const zs0 = 0.0710, zs1 = 0.0420;
   const sulcus = S.capsule([0, topY(C, 0, zs0, 1.52, 1.58) + 0.0006, zs0], [0, topY(C, 0, zs1, 1.52, 1.58) + 0.0006, zs1], 0.0011, T);
   const body = S.subtract(S.smooth(0.0008, raw, ...papillae), sulcus, 0.0008);
   // keep clear of the respiratory pharynx lumen (oropharynx, vallecula, laryngopharynx)
@@ -338,6 +324,9 @@ function tongue(): { solid: SdfNode; body: SdfNode } {
   return { solid, body: solid };
 }
 
+/** The upper arch front lies 1 mm behind the arch of the first layout (rugae positions are given in it). */
+const ARCH_BACK = 0.0010;
+
 /** Transverse palatine folds, incisive papilla and median raphe on the anterior palate. */
 function palatalRugae(): SdfNode[] {
   const V = MOUTH.vault;
@@ -349,13 +338,13 @@ function palatalRugae(): SdfNode[] {
   const out: SdfNode[] = [];
   const rows: [number, number, number][] = [[0.0790, 0.0020, 0.0105], [0.0745, 0.0022, 0.0125], [0.0700, 0.0025, 0.0140]];
   for (const [z0, x0, x1] of rows) for (const s of [1, -1]) {
-    const z = z0 - archSetback(z0);
+    const z = z0 - ARCH_BACK;
     const a: V3 = [s * x0, roof(x0, z) - 0.0002, z + 0.0006];
     const m: V3 = [s * (x0 + x1) / 2, roof((x0 + x1) / 2, z - 0.0012) - 0.0002, z - 0.0012];
     const b: V3 = [s * x1, roof(x1, z - 0.0004) - 0.0002, z - 0.0004];
     out.push(S.tube([a, m, b], [0.0008, 0.0010, 0.0007], { ...o, smooth: 3 }));
   }
-  const zi = 0.0815 - archSetback(0.0815), zr0 = 0.077 - archSetback(0.077), zr1 = 0.045 - archSetback(0.045);
+  const zi = 0.0815 - ARCH_BACK, zr0 = 0.077 - ARCH_BACK, zr1 = 0.045 - ARCH_BACK;
   out.push(S.ellipsoid([0, roof(0, zi) - 0.0003, zi], [0.0018, 0.0012, 0.0024], o));
   out.push(S.capsule([0, roof(0, zr0) - 0.0002, zr0], [0, roof(0, zr1) - 0.0002, zr1], 0.0006, o));
   return out;
@@ -372,7 +361,7 @@ export function buildMouth(): MouthParts {
   const ua = archCurve(UPPER_ARCH);
   const la = archCurve(LOWER_ARCH);
   const upper = placeTeeth(ua, UPPER_TEETH, true);
-  const lower = placeTeeth(la, LOWER_TEETH, false);
+  const lower = placeTeeth(archCurve(LOWER_ARCH_OCC), LOWER_TEETH, false).map(restTooth);
 
   // ── teeth (left quadrants authored, mirrored) ──
   const teethL = S.union(...upper.map((t) => toothNode(t, true)), ...lower.map((t) => toothNode(t, false)));
@@ -394,8 +383,8 @@ export function buildMouth(): MouthParts {
   const gums = lifted(S.union(S.tag(S.bilateral(S.smooth(0.0008, ...gumParts)), G.t, G.l), midPapillae));
   // alveolar ridges covered by mucosa (they enclose the skeleton's alveolar bone with ≥ 1 mm)
   const ridges = lifted(S.union(
-    horseshoe(UPPER_ARCH, UPPER_ALVEOLAR_RS.map((r) => r + 0.0010), G),
-    horseshoe(LOWER_ARCH, LOWER_CREST_R + 0.0010, G),
+    horseshoe(UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS.map((r) => r + 0.0010), G),
+    horseshoe(LOWER_CREST_LINE, LOWER_CREST_RS.map((r) => r + 0.0010), G),
   ));
 
   const tg = tongue();
@@ -406,15 +395,17 @@ export function buildMouth(): MouthParts {
   const sEnd = 0.058;
   const upperVest = archBand(ua, 0.0, sEnd, 0.0045, (u, s) => ({
     rIn: mixN(0.0021, 0.0040, u),
-    rOut: mixN(0.0094, 0.0094, u),
+    // the lip rests ≈ 2.5 mm in front of the incisors (the cheeks further out at the molars)
+    rOut: mixN(0.0056, 0.0094, Math.min(1, 1.6 * u)),
     yBot: occMid(u) - 0.0015,
-    yTop: mixN(1.5735, 1.5700, u) + upperRaise(ua.at(s)[2]),
+    // labial / buccal fornix relative to the alveolar centre line
+    yTop: ua.yAt(s) + mixN(0.0040, -0.0012, u),
     along: 0.0046,
   }), OM('dig_vestibule'));
   const lowerVest = archBand(la, 0.0, sEnd - 0.002, 0.0045, (u, s) => ({
     rIn: mixN(0.0016, 0.0034, u),
-    rOut: mixN(0.0086, 0.0092, u),
-    yBot: mixN(1.5418, 1.5385, u) + lowerDrop(la.at(s)[2]),
+    rOut: mixN(0.0056, 0.0092, Math.min(1, 1.6 * u)),
+    yBot: la.yAt(s) + mixN(0.0038, -0.0021, u),
     yTop: occMid(u) + 0.0015,
     along: 0.0046,
   }), OM('dig_vestibule'));

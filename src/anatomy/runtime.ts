@@ -6,7 +6,7 @@
  * tissues are read from the full trees.
  */
 import type { Box, CNode, V3 } from '../sdf/types';
-import { evalD, evalInfo, type Info } from '../sdf/evalScalar';
+import { evalD, evalInfo, evalBelow, BELOW_SLACK, type Info } from '../sdf/evalScalar';
 import type { Anatomy } from './registry';
 import type { LabelDef, LayerId } from './types';
 import { LAYERS } from './types';
@@ -219,13 +219,26 @@ export class AnatomyRuntime {
     return out;
   }
 
-  /** Distance to the nearest visible solid surface (positive = free space). */
+  /** Index (in solidRoots()) of the layer that was nearest at the last free() query. */
+  private freeFirst = 0;
+
+  /**
+   * Distance to the nearest visible solid surface (positive = free space). The layers are a min-query:
+   * the last nearest layer first (queries come in nearby bursts: collision, gradients), then the
+   * others only below the best value so far (evalBelow: exact there, so the minimum is bit-identical
+   * to evaluating every layer).
+   */
   free(x: number, y: number, z: number): number {
-    let best = Infinity;
-    for (const L of this.solidRoots()) {
-      const d = evalD(L.geo, x, y, z);
-      if (d < best) best = d;
+    const roots = this.solidRoots(), n = roots.length;
+    if (!n) return Infinity;
+    const f = this.freeFirst < n ? this.freeFirst : 0;
+    let best = evalD(roots[f].geo, x, y, z), win = f;
+    for (let i = 0; i < n; i++) {
+      if (i === f) continue;
+      const d = evalBelow(roots[i].geo, x, y, z, best + BELOW_SLACK);
+      if (d < best) { best = d; win = i; }
     }
+    this.freeFirst = win;
     return best;
   }
 
@@ -277,7 +290,7 @@ export class AnatomyRuntime {
       const L = A.layers[id];
       if (!L.solid || !L.root || !this.state.layers[id]) continue;
       // inside the drawn surface (geometry-only: cheap); then the label from the full tree
-      if (!(evalD(L.geo ?? L.root, x, y, z) < 0)) continue;
+      if (!(evalBelow(L.geo ?? L.root, x, y, z, BELOW_SLACK) < 0)) continue;
       evalInfo(L.root, x, y, z, this.info, true);
       return { lid: this.info.lid, label: lab(this.info.lid), where: 'solid', layer: id };
     }
@@ -292,7 +305,7 @@ export class AnatomyRuntime {
     const consider = (root: CNode | null | undefined, geo: CNode | null | undefined) => {
       if (!root) return;
       const g = geo ?? root;
-      const d = evalD(g, x, y, z);
+      const d = evalBelow(g, x, y, z, best + BELOW_SLACK);
       if (d < best) { best = d; bestRoot = root; bestGeo = g; }
     };
     const inside = this.hullD(x, y, z) < 0;

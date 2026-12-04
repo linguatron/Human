@@ -6,15 +6,17 @@
  * intercostal muscles, fat) on its side of the midline, minus
  *  - the mediastinum: a replica of the cardio module's heart + pericardium, great vessels, trachea,
  *    oesophagus, vagus nerves, spine with the rib necks, lung roots, sternum (see neighbors.ts),
- *  - the diaphragm (the lung base rests on the dome).
+ *  - the diaphragm (the lung base rests on the dome),
+ *  - the costal impressions of the 2nd–10th ribs (shallow grooves on the costal surface, lobes only).
  * Fissures are thin (≈1.8 mm) gaps between lobes, given by tilted planes.
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { norm } from '../../../sdf/math';
+import { norm, catmullRom } from '../../../sdf/math';
 import { AIRWAY, CLEARANCE, LUNGS, TORSO, VERTEBRAE, VESSELS, mx } from '../../landmarks';
 import { ESOPHAGUS } from '../digestive/layout';
-import { dot } from './util';
+import { dot, probe, add, sub, mul } from './util';
+import { ribPath, cartilagePath } from '../skeleton/thorax';
 import { PULM_MEDIASTINAL, NECK_BASE, AURICLES, MEDIASTINAL_THIN, vesselCaps, heartReplica } from './neighbors';
 import { IVC_IN, SVC_IN } from '../cardio/heart';
 
@@ -143,6 +145,31 @@ export function crura(): SdfNode {
   );
 }
 
+/**
+ * Posterior keep-outs of the muscle sheet (it arches over them as the arcuate ligaments): the
+ * transverse processes of T12–L2, the spinal nerves leaving the foramina T11/T12–L1/L2, the 12th
+ * ribs and the sympathetic trunks on the sides of the vertebral bodies (nervous/cord.ts), each with
+ * ≥ 1.5 mm to spare.
+ */
+function posteriorKeepOut(): SdfNode {
+  const parts: SdfNode[] = [];
+  for (const s of [1, -1]) {
+    for (let i = 18; i <= 20; i++) {
+      const v = VERTEBRAE[i];
+      parts.push(S.capsule([s * 0.016, v.c[1], v.c[2] - 0.020], [s * 0.046, v.c[1] - 0.002, v.c[2] - 0.023], 0.0090));
+      // spinal nerve leaving the intervertebral foramen below this vertebra (with its ganglion)
+      const w = VERTEBRAE[i - 1];
+      const ym = (v.c[1] + w.c[1]) / 2, zm = (v.c[2] + w.c[2]) / 2 - 0.020;
+      parts.push(S.capsule([s * 0.022, ym, zm], [s * 0.040, ym - 0.006, zm - 0.002], 0.0065));
+    }
+    const trunk = VERTEBRAE.slice(15, 22).map((v, j) => [s * (15 + j < 19 ? v.rx + 0.004 : v.rx * 0.97 + 0.003), v.c[1], v.c[2] + v.rz * 0.25] as V3);
+    parts.push(S.tube(trunk, 0.0021 + CLEARANCE + 0.0010));
+    // the 12th rib with its short cartilaginous tip
+    parts.push(S.tube(catmullRom([...ribPath(12, s), ...cartilagePath(12, s).slice(1)], 3), 0.0055 + CLEARANCE));
+  }
+  return S.union(...parts);
+}
+
 export function diaphragm(): SdfNode {
   const sheet = S.inter(
     S.shell(domeBody(), 0.0015),
@@ -152,8 +179,8 @@ export function diaphragm(): SdfNode {
     S.plane([0, -1, 0], -1.060),
   );
   return S.tag(S.union(
-    S.subtract(sheet, S.union(diaphragmOpenings(0.0045), spineColumn(0.026, 16, 21)), 0.002),
-    S.subtract(crura(), S.union(diaphragmOpenings(CLEARANCE + 0.0005), spineColumn(0.0255, 16, 21)), 0.0015),
+    S.subtract(sheet, S.union(diaphragmOpenings(0.0045), spineColumn(0.0285, 16, 21), posteriorKeepOut()), 0.002),
+    S.subtract(crura(), S.union(diaphragmOpenings(CLEARANCE + 0.0005), spineColumn(0.0270, 16, 21)), 0.0015),
   ), 'diaphragm', 'resp_diaphragm');
 }
 
@@ -286,9 +313,47 @@ export function lungShape(side: 1 | -1): SdfNode {
   return lungBody(side);
 }
 
+/**
+ * Costal impressions: the shallow grooves (≈ 1.3 mm deep, ≈ 1 cm wide) the ribs leave on the costal
+ * surface of a lung. Each rib (2nd–10th, from the angle to the costochondral junction, the skeleton
+ * module's centrelines) is projected along the surface normal onto the pleural cavity (CHEST, which
+ * forms the costal surface), and a tube of radius R rides on the surface, sunk by the groove depth
+ * (fading out at both ends). Plain geometry: a few short tube leaves under the lung's BVH; the
+ * bronchial tree keeps using the smooth lung shape.
+ */
+const GROOVE = { R: 0.0080, depth: 0.0017, ribs: [2, 3, 4, 5, 6, 7, 8, 9, 10], blend: 0.0025 };
+function costalImpressions(side: 1 | -1): SdfNode {
+  const cav = probe(S.ellipsoid(CHEST.c, CHEST.r));
+  const e = 1e-4;
+  const grad = (p: V3): V3 => norm([
+    cav([p[0] + e, p[1], p[2]]) - cav([p[0] - e, p[1], p[2]]),
+    cav([p[0], p[1] + e, p[2]]) - cav([p[0], p[1] - e, p[2]]),
+    cav([p[0], p[1], p[2] + e]) - cav([p[0], p[1], p[2] - e]),
+  ]);
+  const grooves: SdfNode[] = [];
+  for (const n of GROOVE.ribs) {
+    // from between the tubercle and the angle to the costochondral junction
+    const P = catmullRom(ribPath(n, side), 4).slice(9);
+    const pts: V3[] = [];
+    for (let i = 0; i < P.length; i += 3) {
+      let q = P[i];
+      for (let k = 0; k < 5; k++) q = sub(q, mul(grad(q), cav(q)));
+      const t = pts.length / Math.max(1, Math.ceil(P.length / 3) - 1);
+      // full depth in the middle, ≈ 0 at both ends
+      const dep = GROOVE.depth * Math.min(1, 4 * Math.min(t, 1 - t)) - 0.0004;
+      pts.push(add(q, mul(grad(q), GROOVE.R - dep)));
+    }
+    grooves.push(S.tube(pts, GROOVE.R));
+  }
+  return S.union(...grooves);
+}
+
 /** Lung lobes as separate solids (organs layer), with fissure gaps between them. */
 export function lungLobes(): { id: LobeId; node: SdfNode }[] {
-  const body = { [-1]: lungBody(-1), [1]: lungBody(1) } as Record<1 | -1, SdfNode>;
+  const body = {
+    [-1]: S.subtract(lungBody(-1), costalImpressions(-1), GROOVE.blend),
+    [1]: S.subtract(lungBody(1), costalImpressions(1), GROOVE.blend),
+  } as Record<1 | -1, SdfNode>;
   return LOBES.map(({ id, side, cuts }) => ({
     id,
     node: S.tag(S.inter(body[side], ...cuts.map((h) => S.plane(h.n, h.o))), 'lung', LOBE_LABEL[id]),

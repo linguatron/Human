@@ -89,6 +89,22 @@ const actions: UIActions = {
   setAutoScale: (on) => state.set('autoScale', on),
   setHeadlamp: (on) => state.set('headlamp', on),
   resume: () => { log('resume'); state.set('flying', true); },
+  // tours / bookmarks are not simulated in the UI playground
+  getTours: () => [],
+  warmTours: () => {},
+  startTour: (id) => log('startTour', id),
+  stopTour: () => log('stopTour'),
+  pauseTour: () => log('pauseTour'),
+  nextStop: () => log('nextStop'),
+  setTourSpeed: (k) => log('setTourSpeed', k),
+  setTourVoice: (on) => log('setTourVoice', on),
+  activeTourId: () => null,
+  getBookmarks: () => [],
+  saveBookmark: () => null,
+  goBookmark: (b) => log('goBookmark', b.id),
+  renameBookmark: () => {},
+  deleteBookmark: () => {},
+  viewLink: () => location.href,
 };
 
 const ui = new UI(uiRoot, state, anatomy, actions);

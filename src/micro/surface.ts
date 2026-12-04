@@ -13,7 +13,7 @@
  */
 import type { Box, CNode, V3 } from '../sdf/types';
 import { evalD, evalInfo, type Info } from '../sdf/evalScalar';
-import { prune, EMPTY, FULL } from '../sdf/prune';
+import { cull, EMPTY, FULL } from '../meshing/cull';
 import { materialTree } from '../sdf/geometry';
 import type { Anatomy } from '../anatomy/registry';
 import type { LayerId } from '../anatomy/types';
@@ -42,7 +42,7 @@ export interface LumenQuery {
 /**
  * Main-thread SDF queries restricted to the visible solid layers.
  *
- * All queries go through trees pruned to a "focus region" around the observer (sdf/prune, the same
+ * All queries go through trees pruned to a "focus region" around the observer (meshing/cull, the same
  * mechanism the meshing workers use per chunk): near the face the full body layer costs ~40 µs per
  * evaluation, the pruned one a few µs, and layers without surface nearby cost nothing. The region
  * is re-pruned (< 1 ms per layer) only when the observer leaves its inner zone or the scale changes.
@@ -108,9 +108,9 @@ export class SurfaceProbe implements LumenQuery {
     const H = 1.35 * R; // queries at ≤ reach from c stay inside while c moves ≤ 0.3 R
     const box: Box = [c[0] - H, c[1] - H, c[2] - H, c[0] + H, c[1] + H, c[2] + H];
     const M = R;
-    this.work = this.roots.map((r) => prune(r, box, M));
+    this.work = this.roots.map((r) => cull(r, box, M));
     const L = this.anatomy.lumens;
-    this.lumWork = L ? prune(L, box, M) : null;
+    this.lumWork = L ? cull(L, box, M) : null;
     if (L && this.lumWork === FULL) this.lumFullTid = evalInfo(L, c[0], c[1], c[2], this.info).tid;
     this.center = [c[0], c[1], c[2]];
     this.reach = R;

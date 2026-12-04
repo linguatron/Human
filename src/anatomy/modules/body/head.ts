@@ -88,8 +88,8 @@ function jawArch(): SdfNode {
   const half1: [V3, number][] = [
     [[0.0468, 1.5530, 0.000], 0.0110],
     [[0.0398, 1.5402, 0.040], 0.0115],
-    [[0.0225, 1.5365, 0.059], 0.0124],
-    [[0.0, 1.5375, 0.0675], 0.0126],
+    [[0.0225, 1.5352, 0.0595], 0.0124],
+    [[0.0, 1.5352, 0.0685], 0.0126],
   ];
   const pts: V3[] = [], rs: number[] = [];
   for (const [p, r] of half1) { pts.push(p); rs.push(r); }
@@ -134,14 +134,14 @@ function cheekDetailL(): SdfNode[] {
 function lowerFaceDetail(): SdfNode[] {
   return [
     // base of the lower lip
-    S.ellipsoid([0, 1.5554, 0.0700], [0.025, 0.0100, 0.0215], { l: 'body_chin' }),
+    S.ellipsoid([0, 1.5550, 0.0712], [0.025, 0.0100, 0.0215], { l: 'body_chin' }),
     // mandible front below the lower lip (mentolabial region)
     S.ellipsoid([0, 1.5477, 0.0605], [0.035, 0.0182, 0.0245], { l: 'body_chin' }),
-    // chin (pogonion ≈ HEAD.chin, ≈ 12 mm in front of the mental protuberance): it projects in front
+    // chin (pogonion ≈ HEAD.chin, ≈ 11 mm in front of the mental protuberance): it projects in front
     // of the mentolabial sulcus
     S.ellipsoid([0, HEAD.chin[1] - 0.0005, HEAD.chin[2] - 0.0142], [0.0175, 0.0140, 0.0140], { l: 'body_chin' }),
-    // underside of the chin (menton ≈ 7 mm below the mandible's lower border)
-    S.ellipsoid([0, 1.5317, 0.0690], [0.0215, 0.0095, 0.0160], { l: 'body_chin' }),
+    // underside of the chin (soft-tissue menton ≈ 7 mm below the bony menton)
+    S.ellipsoid([0, 1.5264, 0.0700], [0.0215, 0.0095, 0.0165], { l: 'body_chin' }),
   ];
 }
 
@@ -182,9 +182,10 @@ function nose(): SdfNode {
     // tip: the paired domes of the alar cartilages (pronasale ≈ HEAD.noseTip)
     S.sphere([0.0040, HEAD.noseTip[1], 0.1106], 0.0062, { l }),
     S.sphere([-0.0040, HEAD.noseTip[1], 0.1106], 0.0062, { l }),
-    // alae (nostril wings)
-    ellRot([0.0121, 1.5922, 0.0950], [0.0060, 0.0070, 0.0090], 0, -0.38, 0, { l }),
-    ellRot([-0.0121, 1.5922, 0.0950], [0.0060, 0.0070, 0.0090], 0, 0.38, 0, { l }),
+    // alae (nostril wings): thickest at the free alar rim beside the nostril (≥ 2 mm of tissue
+    // lateral to the naris down to the base, where the margin is rounded)
+    ellRot([0.0121, 1.5900, 0.0985], [0.0064, 0.0070, 0.0105], 0, -0.38, 0, { l }),
+    ellRot([-0.0121, 1.5900, 0.0985], [0.0064, 0.0070, 0.0105], 0, 0.38, 0, { l }),
   );
   // flat underside through the nostril centres (tilted ≈ 20°: columella–lip angle ≈ 105°); the
   // respiratory module carves the nares there. A 1.5 mm rounding keeps the alar rim soft.
@@ -217,9 +218,11 @@ const lipHalfGap = (x: number) => 0.5 * (UPPER_LIP_Y - LOWER_LIP_Y) * Math.pow(M
 const lipLineY = (x: number) => LIP_MID + (HEAD.mouthCornerL[1] - LIP_MID) * Math.min(1, (x / 0.0255) ** 2);
 
 /**
- * Upper or lower lip vermilion as a tapered tube following the dental arch. The upper lip projects
- * ≈ 1 mm in front of the subnasale (the lip leans slightly forward: columella–lip angle ≈ 105°),
- * the lower lip ≈ 4 mm behind it; both stay behind the E-line (pronasale → pogonion).
+ * Upper or lower lip vermilion as a tapered tube following the dental arch. The upper lip (labrale
+ * superius) projects ≈ 2.5 mm in front of the subnasale (the lip leans slightly forward: columella–lip
+ * angle ≈ 102°), the lower lip ≈ 3 mm behind it; vermilion heights ≈ 9 / 10 mm. Measured on the
+ * profile: ≈ 4 / 3 mm in front of the Sn–Pg′ line (Burstone: 3.5 / 2.2 ± 1.5 mm) and ≈ 6 / 4 mm
+ * behind the E-line (pronasale → pogonion; the long nose, 18 mm of projection, moves that line forward).
  */
 function lip(upper: boolean): SdfNode {
   const xs = [-0.0246, -0.0215, -0.019, -0.016, -0.012, -0.008, -0.004, 0, 0.004, 0.008, 0.012, 0.016, 0.019, 0.0215, 0.0246];
@@ -229,14 +232,14 @@ function lip(upper: boolean): SdfNode {
     const body = Math.pow(Math.max(0, 1 - u * u), 0.6);
     if (upper) {
       const r = 0.0013 + 0.0033 * body;
-      const zf = 0.0727 + Math.sqrt(0.028 * 0.028 - x * x);           // front of the lip
+      const zf = 0.0735 + Math.sqrt(0.028 * 0.028 - x * x);           // front of the lip
       const yEdge = lipLineY(x) + lipHalfGap(x);                        // lower edge of the upper lip
       // Cupid's bow: slight dip of the upper border at the midline
       pts.push([x, yEdge + r - 0.0004 * Math.exp(-(x * x) / 0.00002), zf - r]);
       rs.push(r);
     } else {
-      const r = 0.0011 + 0.0029 * body;
-      const zf = 0.0700 + Math.sqrt(0.027 * 0.027 - x * x);
+      const r = 0.0012 + 0.0035 * body;
+      const zf = 0.0716 + Math.sqrt(0.027 * 0.027 - x * x);
       const yEdge = lipLineY(x) - lipHalfGap(x);                        // upper edge of the lower lip
       pts.push([x, yEdge - r, zf - r]);
       rs.push(r);

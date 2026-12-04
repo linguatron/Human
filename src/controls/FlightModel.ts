@@ -28,7 +28,16 @@ export interface MoveInput {
   /** +1 = up (Space), −1 = down (Shift). World Y. */
   up: number;
   sprint: boolean;
+  /**
+   * Guided motion (autopilot, src/tours): target velocity in WORLD space, observer sizes per second.
+   * When set, forward/right/up/sprint are ignored; acceleration, auto-scale and collision act on it
+   * exactly as on keyboard input (its length is capped at MAX_GUIDED sizes/s).
+   */
+  world?: V3 | null;
 }
+
+/** Cap of the guided velocity (observer sizes per second): 4 × the cruise speed. */
+export const MAX_GUIDED = 16;
 
 export const NO_INPUT: Readonly<MoveInput> = Object.freeze({ forward: 0, right: 0, up: 0, sprint: false });
 
@@ -249,15 +258,24 @@ export class FlightModel {
     const collide = s.collision && !this.ghost;
 
     // ── input target velocity (observer sizes / s)
-    const fw = clamp(input.forward, -1, 1), rt = clamp(input.right, -1, 1), up = clamp(input.up, -1, 1);
-    const hl = Math.hypot(fw, rt);
-    const hn = hl > 1 ? 1 / hl : 1;
-    const sp = P.speed * (input.sprint ? P.sprint : 1);
-    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
-    // forward = (−sin yaw, 0, −cos yaw), right = (cos yaw, 0, −sin yaw)
-    const tx = (-fw * sy + rt * cy) * hn * sp;
-    const tz = (-fw * cy - rt * sy) * hn * sp;
-    const ty = up * sp;
+    let tx: number, ty: number, tz: number;
+    const w = input.world;
+    if (w) {
+      // guided (autopilot): world-space velocity, finite and bounded
+      tx = Number.isFinite(w[0]) ? w[0] : 0; ty = Number.isFinite(w[1]) ? w[1] : 0; tz = Number.isFinite(w[2]) ? w[2] : 0;
+      const wl = Math.hypot(tx, ty, tz);
+      if (wl > MAX_GUIDED) { const k = MAX_GUIDED / wl; tx *= k; ty *= k; tz *= k; }
+    } else {
+      const fw = clamp(input.forward, -1, 1), rt = clamp(input.right, -1, 1), up = clamp(input.up, -1, 1);
+      const hl = Math.hypot(fw, rt);
+      const hn = hl > 1 ? 1 / hl : 1;
+      const sp = P.speed * (input.sprint ? P.sprint : 1);
+      const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+      // forward = (−sin yaw, 0, −cos yaw), right = (cos yaw, 0, −sin yaw)
+      tx = (-fw * sy + rt * cy) * hn * sp;
+      tz = (-fw * cy - rt * sy) * hn * sp;
+      ty = up * sp;
+    }
 
     // ── effective scale
     const prev = this.scale;

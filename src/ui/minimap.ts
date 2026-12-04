@@ -25,11 +25,15 @@ type V3 = [number, number, number];
 
 interface Marker { g: SVGGElement; dot: SVGCircleElement; tick: SVGLineElement }
 
+/** Fewer points than this per route polyline (the mini-map is ≈ 150 px wide). */
+const ROUTE_MAX_POINTS = 240;
+
 export class MiniMap {
   readonly el: HTMLElement;
   private readonly modeBtn: HTMLButtonElement;
   private readonly content = {} as Record<MapView, SVGGElement>;
   private readonly markers = {} as Record<MapView, Marker>;
+  private readonly routes = {} as Record<MapView, SVGPathElement>;
   private mode: MiniMapMode = 'auto';
   private visible = false;
   private cur: Record<MapView, MapWindow> | null = null;
@@ -69,6 +73,10 @@ export class MiniMap {
         }, s('title', null, o.name)));
       }
       content.appendChild(org);
+      // guided tour route (setRoute)
+      const route = s('path', { class: 'hv-mm-route', d: '', 'vector-effect': 'non-scaling-stroke' });
+      content.appendChild(route);
+      this.routes[v] = route;
       this.content[v] = content;
       const tick = s('line', { class: 'hv-mm-tick', x1: 0, y1: 0, x2: 0, y2: 0 });
       const dot = s('circle', { class: 'hv-mm-dot', r: 3.6, cx: 0, cy: 0 });
@@ -101,6 +109,20 @@ export class MiniMap {
     this.el.toggleAttribute('hidden', !on);
     if (on) { this.cur = null; this.retarget(); }
     else this.stop();
+  }
+
+  /** Draw the route of the running guided tour (null / empty: none). */
+  setRoute(lines: readonly V3[][] | null): void {
+    for (const v of MAP_VIEWS) {
+      let d = '';
+      for (const line of lines ?? []) {
+        if (line.length < 2) continue;
+        const step = Math.max(1, Math.ceil(line.length / ROUTE_MAX_POINTS));
+        const pts = line.filter((_, i) => i % step === 0 || i === line.length - 1).map((p) => project(v, p));
+        d += shapePath({ pts, closed: false });
+      }
+      this.routes[v].setAttribute('d', d);
+    }
   }
 
   private cycleMode(): void {

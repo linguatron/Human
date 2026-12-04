@@ -13,9 +13,12 @@
  */
 import * as S from '../../../sdf/build';
 import type { SdfNode, V3 } from '../../../sdf/types';
-import { frameX, catmullRom, lerp } from '../../../sdf/math';
+import { frameX, catmullRom, catmullRomRadii, lerp } from '../../../sdf/math';
 import { brainEnvelope, HEAD, FORAMEN_MAGNUM, CORRIDORS, CLEARANCE, mx } from '../../landmarks';
 import { BONE, halfBox, plate, corridorKeepout, add, norm, polyAt } from './util';
+import { UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS, LOWER_CREST_LINE, LOWER_CREST_RS } from '../digestive/layout';
+import { frontalSinusShape } from '../respiratory/frontalSinus';
+import { OLFACTORY_CLEFT } from '../respiratory/nose';
 
 // ───────────────────────── shared skull-base geometry ─────────────────────────
 
@@ -23,8 +26,8 @@ import { BONE, halfBox, plate, corridorKeepout, add, norm, polyAt } from './util
 export const ORBIT_APEX_L: V3 = [0.016, HEAD.eyeL[1] + 0.0025, 0.040];
 /** Radius of the bony orbit around the eyeball centre (eyeball r = 12 mm → 2.5 mm clearance). */
 export const ORBIT_R = HEAD.eyeRadius + 0.0025;
-/** Optic chiasm position (nervous module). */
-export const CHIASM: V3 = [0, 1.636, 0.028];
+/** Optic chiasm position (nervous module): over the sella, ≈ 10 mm of intracranial optic nerve behind the optic canals. */
+export const CHIASM: V3 = [0, 1.6395, 0.0215];
 /** Jugular foramen (left): the vagus nerve leaves the skull here. */
 export const JUGULAR_FORAMEN_L: V3 = [0.025, 1.604, -0.023];
 /** Pituitary fossa (sella turcica) centre. */
@@ -40,39 +43,24 @@ const side = (p: V3, s: number): V3 => (s > 0 ? p : mx(p));
 const ORAL_LIFT = 0.012;
 const lift = (pts: V3[]): V3[] => pts.map((p) => [p[0], p[1] + ORAL_LIFT, p[2]]);
 /**
- * Earlier positions of the eyes / orbit apex (before the face-proportion pass lowered the upper face
- * by 12 mm). The frontal lobes still rest where these orbits were: anteriorFossaKeepout() keeps the
- * bone between the lowered orbital roofs and the brain (the brain is not carved any differently).
+ * Upper alveolar process centre line (left half) = digestive/layout.ts UPPER_ARCH + ORAL_LIFT, with
+ * its radii: the upper teeth (digestive module) stand on exactly this curve, their crown necks ≈ 1 mm
+ * below the alveolar margin.
  */
-const OLD_EYE_L: V3 = [0.032, 1.645, 0.066];
-const OLD_APEX_L: V3 = [0.016, 1.640, 0.040];
-/**
- * Upper alveolar process centre line (left half) = digestive/layout.ts UPPER_ARCH after
- * digestive/mouth.ts setBackArch() (incisors 5 mm further back and 1.6 mm higher than the layout
- * arch so the lips cover the teeth) and the ORAL_LIFT. The teeth (digestive module) sit on exactly this curve.
- */
-const UPPER_ALVEOLAR: V3[] = lift([[0, 1.5711, 0.08], [0.01, 1.5711, 0.0778], [0.017, 1.5711, 0.0725], [0.0215, 1.57089, 0.06305],
-  [0.0245, 1.5703, 0.05247], [0.0263, 1.5702, 0.04213], [0.0268, 1.5705, 0.03244], [0.025, 1.5712, 0.02495]]);
+const UPPER_ALVEOLAR: V3[] = lift(UPPER_ALVEOLAR_LINE);
 const sstep = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /**
- * digestive/layout.ts LOWER_ARCH after digestive/mouth.ts setBackArch(): front 5 mm back (archSetback)
- * and up to 2.2 mm lower (lowerDrop: the jaw is a little open) — keep in sync with mouth.ts.
+ * Mandibular alveolar crest (left half) = digestive/layout.ts LOWER_ARCH (the occlusion arch turned
+ * open about the condylar axis into the rest position) + ORAL_LIFT; the lower teeth stand on it.
  */
-const MANDIBLE_CREST_SET_BACK: V3[] = ([
-  [0, 1.5380, 0.0788], [0.0095, 1.5382, 0.0766], [0.0165, 1.5387, 0.0710], [0.0205, 1.5392, 0.0613],
-  [0.0228, 1.5398, 0.0503], [0.0250, 1.5406, 0.0388], [0.0290, 1.5420, 0.0290], [0.0360, 1.5480, 0.0270],
-] as V3[]).map((p) => {
-  const z = p[2] - 0.005 * sstep(0.022, 0.075, p[2]);
-  return [p[0], p[1] - 0.0022 * sstep(0.026, 0.068, z), z] as V3;
-});
-/** Mandibular alveolar crest (left half) = layout LOWER_ARCH after setBackArch() (front 5 mm back, 2.2 mm lower) + ORAL_LIFT. */
-const MANDIBLE_CREST: V3[] = lift(MANDIBLE_CREST_SET_BACK);
+const MANDIBLE_CREST: V3[] = lift(LOWER_CREST_LINE);
 /**
- * Lift of the mandible's lower border: ≈ 17.5 mm at the chin (oral lift + the less open jaw + 2.5 mm),
- * fading to ≈ 2 mm at the angle (gonion); follows the lifted lower border of the body hull
- * (body/head.ts jawArch) so the soft tissue under the border keeps ≥ 4 mm.
+ * Lift of the mandible's lower border: ≈ 16 mm at the chin, fading to ≈ 2 mm at the angle
+ * (gonion); follows the lower border of the body hull (body/head.ts jawArch) so the soft tissue
+ * under the border keeps ≥ 4 mm (≈ 7 mm under the menton). The symphysis (alveolar crest →
+ * menton) is ≈ 31 mm tall.
  */
-const baseLift = (z: number) => 0.0105 * sstep(-0.012, 0.060, z) + 0.0070 * sstep(0.010, 0.068, z);
+const baseLift = (z: number) => 0.0105 * sstep(-0.012, 0.060, z) + 0.0070 * sstep(0.010, 0.068, z) - 0.0008 * sstep(0.030, 0.070, z);
 
 /** Bony orbit cavity (left s=1 / right s=-1): apex cone + sphere around the eye + forward opening. */
 export function orbitCavity(s: number, eyeL: V3 = HEAD.eyeL, apexL: V3 = ORBIT_APEX_L): SdfNode {
@@ -101,20 +89,35 @@ function petrousMass(s: number): SdfNode {
   );
 }
 
+/** Thickness of the orbital plates of the frontal bone (orbital roofs) over the orbit cavities. */
+const ORBITAL_PLATE = 0.0018;
+/** Upper surface of the cribriform plate (floor of the olfactory fossae, ≈ AIRWAY.nasalCavity.yMax). */
+export const CRIBRIFORM_Y = 1.6415;
+
 /**
- * Orbit roofs + cribriform/ethmoid roof: bone inside the brain envelope under the frontal lobes.
- * The orbits at their earlier, 12 mm higher position stay in the keep-out: the anterior cranial fossa
- * floor (and with it the frontal lobes, nervous/brain.ts) keeps its height and the bone between it
- * and the lowered orbital roofs is solid.
+ * Floor of the anterior cranial fossa: the orbital roofs (thin orbital plates over the orbit cavities,
+ * dome-shaped, sloping down to the lesser wings and the optic canals), the cribriform plate between
+ * them (lower than the roofs: the olfactory fossae; the ethmoid under it is solid) and the inner table
+ * behind the frontal sinuses. The cranial cavity (brainEnvelope({ base: true }) + 2 mm) excludes it and
+ * the frontal lobes keep 3 mm above it (nervous/brain.ts). The crista galli (cristaGalli()) is not part
+ * of the keep-out: it projects into the longitudinal fissure between the gyri recti.
  */
 export function anteriorFossaKeepout(): SdfNode {
   return S.union(
-    S.offset(orbitCavity(1), 0.002),
-    S.offset(orbitCavity(-1), 0.002),
-    S.offset(orbitCavity(1, OLD_EYE_L, OLD_APEX_L), 0.002),
-    S.offset(orbitCavity(-1, OLD_EYE_L, OLD_APEX_L), 0.002),
-    // roof of the nasal cavity (cribriform plate) between the orbits
-    S.box([0, 1.6105, 0.066], [0.0175, 0.0375, 0.038], { round: 0.003 }),
+    S.offset(orbitCavity(1), ORBITAL_PLATE),
+    S.offset(orbitCavity(-1), ORBITAL_PLATE),
+    // cribriform plate and ethmoid between the orbits (its top: the olfactory fossae)
+    S.box([0, CRIBRIFORM_Y - 0.020, 0.058], [0.0125, 0.020, 0.0245], { round: 0.0025 }),
+    // inner table behind the frontal sinuses (the cavities with their lining + ≥ 1.5 mm of bone)
+    S.offset(frontalSinusShape(), 0.0030),
+  );
+}
+
+/** Crista galli: a thin midline crest on the cribriform plate (attachment of the falx cerebri). */
+export function cristaGalli(): SdfNode {
+  return S.inter(
+    S.ellipsoid([0, CRIBRIFORM_Y + 0.0010, 0.0645], [0.0011, 0.0095, 0.0095]),
+    S.plane([0, -1, 0], -(CRIBRIFORM_Y - 0.003)),
   );
 }
 
@@ -189,10 +192,10 @@ function faceHalf(): SdfNode {
     // zygomatic buttress (zygoma → alveolar process above the first molar)
     S.capsule([0.0430, 1.6093, 0.0585], [0.0275, 1.5880, 0.0480], 0.0062, T('skel_maxilla')),
     // anterior maxilla around the incisor/canine roots, below the piriform aperture
-    // (set back with the dental arch so the upper lip keeps 11–13 mm of soft tissue)
-    S.ellipsoid([0.0105, 1.5920, 0.0725], [0.0150, 0.0125, 0.0085], T('skel_maxilla')),
+    // (follows the dental arch; ≈ 14 mm of soft tissue in front of point A)
+    S.ellipsoid([0.0105, 1.5905, 0.0750], [0.0150, 0.0125, 0.0085], T('skel_maxilla')),
     // upper alveolar process along the dental arch (teeth are built by the digestive module)
-    S.tube(UPPER_ALVEOLAR, [0.0054, 0.0055, 0.0058, 0.0060, 0.0062, 0.0062, 0.0062, 0.0062], { smooth: 3, ...T('skel_maxilla') }),
+    S.tube(UPPER_ALVEOLAR, UPPER_ALVEOLAR_RS, { smooth: 3, ...T('skel_maxilla') }),
   );
   return S.union(
     mass,
@@ -241,8 +244,9 @@ function condyles(): SdfNode {
 }
 
 function carve(): SdfNode {
-  const env = brainEnvelope();
-  const cavity = S.tag(S.subtract(S.offset(env, 0.002), skullBaseKeepout()), BONE, 'skel_cranium');
+  // the cranial cavity reaches down to the orbital roofs and the cribriform plate (base envelope)
+  const env = brainEnvelope({ base: true });
+  const cavity = S.tag(S.subtract(S.offset(env, 0.002), S.union(skullBaseKeepout(), cristaGalli())), BONE, 'skel_cranium');
   const orbits = S.tag(S.union(orbitCavity(1), orbitCavity(-1)), BONE, 'skel_orbit');
   // optic canals: orbit apex → middle cranial fossa
   // optic canals: orbit apex → chiasmatic sulcus, along the intracranial optic nerves
@@ -253,10 +257,26 @@ function carve(): SdfNode {
     S.ellipsoid([0, 1.6093, 0.0965], [0.0098, 0.0170, 0.0240]),
     S.ellipsoid([0, 1.6005, 0.0960], [0.0118, 0.0088, 0.0240]),
   ), BONE, 'skel_nasal_aperture');
-  // bony nasal cavity (inside AIRWAY.nasalCavity; the respiratory lumen and its wall sit inside it)
-  const nasal = S.tag(S.union(
-    S.box([0, 1.6065, 0.0520], [0.0150, 0.0160, 0.0220], { round: 0.005 }),
-    S.box([0, 1.6310, 0.0600], [0.0085, 0.0135, 0.0200], { round: 0.003 }),
+  // bony nasal cavity (inside AIRWAY.nasalCavity; the respiratory lumen and its wall sit inside it),
+  // under a roof ≈ 2.5 mm above the airway's (flat under the sphenoid, rising towards the cribriform
+  // plate): the ethmoid above it is solid, without an empty gap over the olfactory region. The
+  // olfactory clefts beside the septum (the slits of respiratory nose.ts OLFACTORY_CLEFT, 1.5 mm wider
+  // and higher for the mucosa) reach up to the cribriform plate: 1.5 mm of bone under CRIBRIFORM_Y.
+  const roofN = norm([0, 1, -0.917]);
+  const cl = OLFACTORY_CLEFT;
+  const clN = norm([0, 1, -cl.backSlope]), clL = norm([1, cl.taper, 0]), clR = norm([-1, cl.taper, 0]);
+  const cleft = S.inter(
+    S.plane(clL, clL[0] * cl.x + clL[1] * cl.baseY + 0.0015),
+    S.plane(clR, -clR[0] * cl.x + clR[1] * cl.baseY + 0.0015),
+    S.plane([0, 1, 0], cl.roofY + 0.0015),
+    S.plane(clN, clN[1] * cl.backY + clN[2] * cl.backZ + 0.0015),
+  );
+  const nasal = S.tag(S.inter(
+    S.union(
+      S.box([0, 1.6065, 0.0520], [0.0150, 0.0160, 0.0220], { round: 0.005 }),
+      S.box([0, 1.6310, 0.0600], [0.0085, 0.0135, 0.0200], { round: 0.003 }),
+    ),
+    S.union(S.plane([0, 1, 0], 1.6120), S.plane(roofN, roofN[1] * 1.6120 + roofN[2] * 0.045), cleft),
   ), BONE, 'skel_nasal_cavity');
   // foramen magnum + removal of the envelope's brainstem "collar" below the skull base
   const fm = FORAMEN_MAGNUM;
@@ -299,23 +319,34 @@ export function skull(): SdfNode {
 export function mandible(): SdfNode {
   const T = { t: BONE, l: 'skel_mandible' };
   // body: inferior border curve and alveolar crest curve (left half, from the midline back)
-  // the alveolar crest is set back (≈ 5 mm at the incisors; soft tissue of the lower lip ≈ 11 mm) and
-  // lowered by up to 5 mm (jaw slightly open); the lower border rises towards the chin with the oral
-  // complex (mandibular plane ≈ 26°) and the symphysis is nearly upright: the mental protuberance
-  // (bony pogonion) lies ≈ 2 mm in front of the concavity below the incisors (point B), ≈ 12 mm
-  // behind the soft-tissue chin
+  // the alveolar crest follows the lower teeth in the rest position (jaw slightly open; thin over the
+  // incisor roots, ≈ 0.8 mm below their crown necks); the lower border rises towards the chin with the
+  // oral complex (mandibular plane ≈ 26°); the symphysis (≈ 31 mm) leans back along the incisor roots
+  // to point B and the mental protuberance (bony pogonion) lies ≈ 2 mm in front of it, ≈ 11 mm behind
+  // the soft-tissue chin
   const baseC: V3[] = ([[0, 1.5125, 0.0700], [0.0120, 1.5135, 0.0668], [0.0230, 1.5160, 0.0575], [0.0312, 1.5200, 0.0447],
     [0.0368, 1.5240, 0.0328], [0.0410, 1.5310, 0.0212], [0.0436, 1.5390, 0.0125], [0.0452, 1.5470, 0.0075]] as V3[])
     .map((p) => [p[0], p[1] + baseLift(p[2]), p[2]] as V3);
   const crestC: V3[] = MANDIBLE_CREST;
   const base = catmullRom(baseC, 3), crest = catmullRom(crestC, 3);
+  const crestR = catmullRomRadii(LOWER_CREST_RS, 3);
+  // crest radius at arc-length fraction t (the crest polyline and its radii have the same samples)
+  const cum: number[] = [0];
+  for (let i = 1; i < crest.length; i++) cum.push(cum[i - 1] + Math.hypot(crest[i][0] - crest[i - 1][0], crest[i][1] - crest[i - 1][1], crest[i][2] - crest[i - 1][2]));
+  const rAt = (t: number) => {
+    const s = t * cum[cum.length - 1];
+    let i = 1;
+    while (i < cum.length - 1 && cum[i] < s) i++;
+    const u = Math.min(1, Math.max(0, (s - cum[i - 1]) / (cum[i] - cum[i - 1] || 1)));
+    return crestR[i - 1] + (crestR[i] - crestR[i - 1]) * u;
+  };
   // vertical "ribs" between the two curves fill the body into a continuous plate
   const parts: SdfNode[] = [];
   const n = 15;
   for (let i = 0; i <= n; i++) {
     const t = i / n;
     const b = polyAt(base, t * 0.93), c = polyAt(crest, t);
-    parts.push(S.cone(b, c, 0.0056, 0.0045, T));
+    parts.push(S.cone(b, c, 0.0056, rAt(t), T));
   }
   // ramus plane through gonion G, condylar neck C, coronoid tip K and anterior-inferior point A
   // (C and K are lowered with the jaw joint / zygomatic arch, which follow the ear: EAR landmarks)
@@ -329,9 +360,13 @@ export function mandible(): SdfNode {
   const half = S.smooth(0.004,
     ...parts,
     S.tube(base, 0.0050, T),
-    S.tube(crest, 0.0045, T),
-    // mental protuberance (chin)
-    S.ellipsoid([0.0040, 1.5180 + baseLift(0.0730), 0.0730], [0.0085, 0.0072, 0.0050], T),
+    S.tube(crest, crestR, T),
+    // mental protuberance (chin): a low triangular eminence, its apex up at the midline, its base on
+    // the lower border between the mental tubercles (broad soft blend: no knob)
+    S.smooth(0.006,
+      S.ellipsoid([0, 1.5180 + baseLift(0.0730), 0.0768], [0.0070, 0.0085, 0.0046], T),
+      S.ellipsoid([0.0080, 1.5140 + baseLift(0.0730), 0.0738], [0.0050, 0.0042, 0.0038], T),
+    ),
     // ramus: thin plate + thick posterior and anterior borders
     ...ramusRibs,
     S.tube([G, lerp(G, C, 0.35), lerp(G, C, 0.7), C], [0.0046, 0.0042, 0.0037, 0.0033], T),
@@ -339,7 +374,9 @@ export function mandible(): SdfNode {
     // condylar process (head sits in the mandibular fossa just in front of the ear canal)
     S.ellipsoid([0.0580, 1.6080, 0.0080], [0.0092, 0.0047, 0.0054], { ...T, m: frameX(norm([1, 0, -0.3])) }),
   );
-  return S.smooth(0.003, half, S.mirrorX(half));
+  // point B: the shallow concavity of the symphysis below the incisor roots, above the chin
+  const B = S.ellipsoid([0, 1.5460, 0.0860], [0.0150, 0.0052, 0.0065], T);
+  return S.subtract(S.smooth(0.003, half, S.mirrorX(half)), B, 0.003);
 }
 
 // ───────────────────────── hyoid ─────────────────────────

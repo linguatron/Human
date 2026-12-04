@@ -29,6 +29,7 @@ export class Hud {
   private rulerGhost = h('span', { class: 'hv-ruler-ghost', 'aria-hidden': 'true' });
   private badges = {} as Record<BadgeId, HTMLElement>;
   private tech = h('div', { class: 'hv-hud-tech' });
+  private tour = h('div', { class: 'hv-hud-tour', hidden: true });
   private fpsEl = h('span', { class: 'hv-fps' });
   private techRest = h('span');
 
@@ -50,6 +51,7 @@ export class Hud {
     }
     this.tech.append(this.fpsEl, this.techRest);
     this.el = h('section', { class: 'hv-hud hv-glass', 'aria-label': 'Где вы находитесь' },
+      this.tour,
       this.kicker,
       this.title,
       this.system,
@@ -87,6 +89,12 @@ export class Hud {
     setText(this.sysName, name);
     this.sysDot.style.background = systemColor(sys);
     setFlag(this.system, 'hidden', !name);
+  }
+
+  /** Running guided tour line («Экскурсия · остановка 3 из 11»), or null to hide it. */
+  setTour(text: string | null): void {
+    setText(this.tour, text ?? '');
+    setFlag(this.tour, 'hidden', !text);
   }
 
   renderModes(): void {

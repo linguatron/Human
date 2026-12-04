@@ -13,8 +13,9 @@
  *     smooth unions (the body hull nests 8 levels with k up to 24 mm, i.e. ~10 cm of margin) no
  *     longer keep every leaf within 10 cm of the box.
  *  3. Margin pruning as in prune(): subtrees provably beyond ±margin (accumulating k / t / r / amp)
- *     become EMPTY / FULL. In an n-ary smooth union the margin also grows by k per later child that
- *     may blend near the box (the fold is a chain of nested binary unions, see recUnion).
+ *     become EMPTY / FULL. In an n-ary smooth union or intersection the margin also grows by k per
+ *     later child that may blend near the box (the fold is a chain of nested binary operations, see
+ *     recUnion / recInter).
  *
  * It also understands the thin-wall `sub` extension used by the mesher (see evalDist.ts): T, the
  * optional skin field `h`, and `bFull` (the carved field is −∞ over the box).
@@ -59,7 +60,15 @@ interface Info {
   L: number;
 }
 
-const INFO = new WeakMap<object, Info>();
+/**
+ * Info cache: a NON-enumerable property on the node (like sdf/bounds.ts): faster than a WeakMap
+ * lookup, skipped by object spread (a reduced copy derives its own, tighter info) and by structured
+ * clone.
+ */
+type WithInfo = { ci?: Info };
+function setInfo(n: CNode, f: Info): void {
+  Object.defineProperty(n, 'ci', { value: f, writable: true, configurable: true, enumerable: false });
+}
 
 function tubeLipschitz(p: Extract<CPrim, { k: 'tube' }>): number {
   const amp = Math.abs(p.ringAmp ?? 0), per = p.ringPeriod ?? 1;
@@ -75,7 +84,7 @@ function tubeLipschitz(p: Extract<CPrim, { k: 'tube' }>): number {
 }
 
 function info(n: CNode): Info {
-  let f = INFO.get(n);
+  let f = (n as WithInfo).ci;
   if (f) return f;
   if (isCPrim(n)) {
     if (n.k === 'ellipsoid') f = { lam: Math.min(n.r[0], n.r[1], n.r[2]) / Math.max(n.r[0], n.r[1], n.r[2]), e: 0, L: 1 };
@@ -118,7 +127,7 @@ function info(n: CNode): Info {
       default: f = { lam: 0, e: 0, L: 1 }; // inter, neg: no bounding-box bound
     }
   }
-  INFO.set(n, f);
+  setInfo(n, f);
   return f;
 }
 
@@ -141,18 +150,33 @@ let qx0 = 0, qy0 = 0, qz0 = 0, qx1 = 0, qy1 = 0, qz1 = 0;
 let cx = 0, cy = 0, cz = 0, qr = 0;
 /** Interval of the last rec() result. */
 let LO = 0, HI = 0;
+/** Gap of the node of the last quickLo() call. */
+let QG = 0;
 
-// scratch stacks for union / inter children (one set per recursion depth, reused)
-const kidStack: CNode[][] = [];
-const loStack: number[][] = [];
-const hiStack: number[][] = [];
+// Scratch frames for union / inter children, one per recursion depth (reused). Counters instead of
+// array lengths: truncating a JS array (length = 0) and pushing again reallocates its backing store,
+// which was the single hottest spot of the culling.
+interface Frame {
+  kids: CNode[];
+  /** Child lower bounds (quick bound in the smooth fold's first pass, then interval ends). */
+  los: Float64Array;
+  /** Child margins (smooth fold) or interval upper ends (hard union / intersection). */
+  his: Float64Array;
+  /** Gaps from the query box to the children's bounding boxes (smooth fold). */
+  gaps: Float64Array;
+}
+const frames: Frame[] = [];
 
-function ensureDepth(depth: number): void {
-  while (kidStack.length <= depth) {
-    kidStack.push([]);
-    loStack.push([]);
-    hiStack.push([]);
+function frame(depth: number, n: number): Frame {
+  while (frames.length <= depth) frames.push({ kids: [], los: new Float64Array(16), his: new Float64Array(16), gaps: new Float64Array(16) });
+  const f = frames[depth];
+  if (f.los.length < n) {
+    const c = Math.max(n, 2 * f.los.length);
+    f.los = new Float64Array(c);
+    f.his = new Float64Array(c);
+    f.gaps = new Float64Array(c);
   }
+  return f;
 }
 
 function gapTo(bb: Box): number {
@@ -167,7 +191,7 @@ function gapTo(bb: Box): number {
  * lets far children be skipped without evaluating anything.
  */
 function quickLo(n: CNode): number {
-  const g = gapTo(n.bb);
+  const g = (QG = gapTo(n.bb));
   if (!(g > 0)) return -Infinity;
   if (isCPrim(n)) {
     if (n.k !== 'ellipsoid') return g;
@@ -214,8 +238,13 @@ function primBounds(p: CPrim, g: number): void {
 }
 
 function rec(n: CNode, M: number, depth: number): Pruned {
+  return recG(n, M, depth, -1);
+}
+
+/** rec() with the gap to the node's bounding box already known (g ≥ 0) or not (g < 0). */
+function recG(n: CNode, M: number, depth: number, g: number): Pruned {
   if (isCPrim(n)) {
-    const g = gapTo(n.bb);
+    if (g < 0) g = gapTo(n.bb);
     if (g > M && n.k !== 'ellipsoid') {
       LO = g;
       HI = Infinity;
@@ -230,15 +259,15 @@ function rec(n: CNode, M: number, depth: number): Pruned {
   if (o.lo) {
     // a reduced label-only subtree keeps its marker (sdf/geometry.ts); the mesher culls trees that
     // were stripped before (geometryOnly / materialTree), so this only serves other callers
-    const r = recOp(o, M, depth);
+    const r = recOp(o, M, depth, g);
     return typeof r === 'string' ? r : marked(r, o.lo);
   }
-  return recOp(o, M, depth);
+  return recOp(o, M, depth, g);
 }
 
-function recOp(o: COp, M: number, depth: number): Pruned {
+function recOp(o: COp, M: number, depth: number, g: number): Pruned {
   switch (o.op) {
-    case 'union': return recUnion(o, M, depth);
+    case 'union': return recUnion(o, M, depth, g < 0 ? gapTo(o.bb) : g);
     case 'inter': return recInter(o, M, depth);
     case 'sub': return recSub(o as XSub, M, depth);
     case 'shell': {
@@ -287,15 +316,15 @@ function recOp(o: COp, M: number, depth: number): Pruned {
   }
 }
 
-function sameKids(a: CNode[], b: CNode[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+/** The first n entries of kids equal ch (same objects, same order). */
+function sameKids(kids: CNode[], n: number, ch: CNode[]): boolean {
+  if (n !== ch.length) return false;
+  for (let i = 0; i < n; i++) if (kids[i] !== ch[i]) return false;
   return true;
 }
 
-function recUnion(o: Extract<COp, { op: 'union' }>, M: number, depth: number): Pruned {
+function recUnion(o: Extract<COp, { op: 'union' }>, M: number, depth: number, g: number): Pruned {
   const k = o.k;
-  const g = gapTo(o.bb);
   if (g > 0) {
     const f = info(o);
     if (f.lam > 0) {
@@ -307,9 +336,10 @@ function recUnion(o: Extract<COp, { op: 'union' }>, M: number, depth: number): P
       }
     }
   }
-  if (depth >= kidStack.length) ensureDepth(depth);
-  const kids = kidStack[depth], los = loStack[depth], his = hiStack[depth];
-  kids.length = 0; los.length = 0; his.length = 0;
+  const ch = o.ch, n = ch.length;
+  const fr = frame(depth, n);
+  const kids = fr.kids, los = fr.los, his = fr.his;
+  let nk = 0;
   const Mc = M + k;
   let rlo = 0, rhi = 0, emptyLo = Infinity;
   if (k > 0) {
@@ -325,57 +355,58 @@ function recUnion(o: Extract<COp, { op: 'union' }>, M: number, depth: number): P
     // R_i + k — M + k for the last child and for children followed only by far ones, as for a
     // binary union. (The same M + k for every child let a far first child of the head's
     // k ≈ 2 cm unions move the surface by up to 0.4 mm: stair seams on the cheek and eyelid.)
-    const ch = o.ch, n = ch.length;
-    // scratch per depth: los = quick lower bound, his = margin of each child
+    // scratch: los = quick lower bound, his = margin of each child, gaps = box gap
+    const gaps = fr.gaps;
     let R = M;
     for (let j = n - 1; j >= 0; j--) {
       const ql = quickLo(ch[j]);
       los[j] = ql;
+      gaps[j] = QG;
       his[j] = R + k;
       if (!(ql >= R + k)) R += k;
     }
     for (let i = 0; i < n; i++) {
-      const c = ch[i];
       const ql = los[i], Mi = his[i];
-      if (ql > Mi || (kids.length && ql >= rhi + k)) continue;
-      const r = rec(c, Mi, depth + 1);
+      if (ql > Mi || (nk > 0 && ql >= rhi + k)) continue;
+      const r = recG(ch[i], Mi, depth + 1, gaps[i]);
       if (r === FULL) { LO = -Infinity; HI = -M; return FULL; }
       if (r === EMPTY) { if (LO < emptyLo) emptyLo = LO; continue; }
-      if (!kids.length) { kids.push(r); rlo = LO; rhi = HI; continue; }
+      if (nk === 0) { kids[nk++] = r; rlo = LO; rhi = HI; continue; }
       if (LO >= rhi + k) continue;
-      if (HI <= rlo - k) { kids.length = 0; kids.push(r); rlo = LO; rhi = HI; continue; }
-      kids.push(r);
+      if (HI <= rlo - k) { nk = 0; kids[nk++] = r; rlo = LO; rhi = HI; continue; }
+      kids[nk++] = r;
       rlo = smin(rlo, LO, k);
       rhi = smin(rhi, HI, k);
     }
   } else {
     // hard union: min is associative — drop every child that is ≥ the best upper bound
     let best = -1, bestHi = Infinity;
-    for (const c of o.ch) {
+    for (let i = 0; i < n; i++) {
+      const c = ch[i];
       const ql = quickLo(c);
       if (ql > Mc || ql >= bestHi) continue;
-      const r = rec(c, Mc, depth + 1);
+      const r = recG(c, Mc, depth + 1, QG);
       if (r === FULL) { LO = -Infinity; HI = -M; return FULL; }
       if (r === EMPTY) { if (LO < emptyLo) emptyLo = LO; continue; }
       if (LO >= bestHi) continue;
-      kids.push(r); los.push(LO); his.push(HI);
-      if (HI < bestHi) { bestHi = HI; best = kids.length - 1; }
+      los[nk] = LO; his[nk] = HI; kids[nk++] = r;
+      if (HI < bestHi) { bestHi = HI; best = nk - 1; }
     }
-    if (kids.length > 1) {
+    if (nk > 1) {
       let w = 0;
       rlo = Infinity;
-      for (let i = 0; i < kids.length; i++) {
+      for (let i = 0; i < nk; i++) {
         if (i !== best && los[i] >= bestHi) continue;
         if (los[i] < rlo) rlo = los[i];
         kids[w++] = kids[i];
       }
-      kids.length = w;
-    } else if (kids.length === 1) {
+      nk = w;
+    } else if (nk === 1) {
       rlo = los[0];
     }
     rhi = bestHi;
   }
-  if (!kids.length) {
+  if (nk === 0) {
     LO = emptyLo;
     HI = Infinity;
     return EMPTY;
@@ -384,55 +415,81 @@ function recUnion(o: Extract<COp, { op: 'union' }>, M: number, depth: number): P
   HI = rhi;
   if (rlo > M) return EMPTY;
   if (rhi < -M) return FULL;
-  if (kids.length === 1) return kids[0];
-  if (sameKids(kids, o.ch)) return o;
-  return { ...o, ch: kids.slice() };
+  if (nk === 1) return kids[0];
+  if (sameKids(kids, nk, ch)) return o;
+  return reduced(o, kids, nk);
+}
+
+/**
+ * Copy of a union / intersection with the first n of kids as children (an explicit literal: object
+ * spread of the many node shapes was a hot spot). Union / intersection nodes carry op, ch, k, bb and
+ * the label-only marker lo (see sdf/types.ts COp).
+ */
+function reduced<T extends Extract<COp, { op: 'union' | 'inter' }>>(o: T, kids: CNode[], n: number): T {
+  const ch = kids.slice(0, n);
+  return (o.lo ? { op: o.op, ch, k: o.k, bb: o.bb, lo: o.lo } : { op: o.op, ch, k: o.k, bb: o.bb }) as T;
 }
 
 function recInter(o: Extract<COp, { op: 'inter' }>, M: number, depth: number): Pruned {
   const k = o.k;
-  if (depth >= kidStack.length) ensureDepth(depth);
-  const kids = kidStack[depth], los = loStack[depth], his = hiStack[depth];
-  kids.length = 0; los.length = 0; his.length = 0;
+  const ch = o.ch, n = ch.length;
+  const fr = frame(depth, n);
+  const kids = fr.kids, los = fr.los, his = fr.his;
+  let nk = 0;
   const Mc = M + k;
   let rlo = 0, rhi = 0;
   if (k > 0) {
-    for (const c of o.ch) {
-      const r = rec(c, Mc, depth + 1);
+    // smooth intersection: the fold v_i = smax(v_{i−1}, c_i) mirrors the smooth union (see
+    // recUnion). A child culled at margin m changes the running value only where it is ≤ −m + k,
+    // and every later child that blends with it can carry the change UP by another k. Margins by
+    // position, from the last child back: R_last = M, child i gets R_i + k, and R_{i−1} = R_i + k
+    // unless child i is provably ≤ −(R_i + k) over the box (its interval from rec(), so the children
+    // are culled last to first). A child above its margin makes the whole fold EMPTY (smax ≥ each
+    // child), wherever it stands.
+    const res = kids as Pruned[];
+    let R = M;
+    for (let j = n - 1; j >= 0; j--) {
+      const r = rec(ch[j], R + k, depth + 1);
       if (r === EMPTY) { HI = Infinity; return EMPTY; }
+      res[j] = r; los[j] = LO; his[j] = HI;
+      if (!(HI <= -(R + k))) R += k;
+    }
+    for (let i = 0; i < n; i++) {
+      const r = res[i];
       if (r === FULL) continue;
-      if (!kids.length) { kids.push(r); rlo = LO; rhi = HI; continue; }
-      if (HI <= rlo - k) continue;
-      if (LO >= rhi + k) { kids.length = 0; kids.push(r); rlo = LO; rhi = HI; continue; }
-      kids.push(r);
-      rlo = smax(rlo, LO, k);
-      rhi = smax(rhi, HI, k);
+      const lo = los[i], hi = his[i];
+      if (nk === 0) { kids[nk++] = r as CNode; rlo = lo; rhi = hi; continue; }
+      if (hi <= rlo - k) continue;
+      if (lo >= rhi + k) { nk = 0; kids[nk++] = r as CNode; rlo = lo; rhi = hi; continue; }
+      kids[nk++] = r as CNode;
+      rlo = smax(rlo, lo, k);
+      rhi = smax(rhi, hi, k);
     }
   } else {
     let best = -1, bestLo = -Infinity;
-    for (const c of o.ch) {
-      const r = rec(c, Mc, depth + 1);
+    for (let i = 0; i < n; i++) {
+      const r = rec(ch[i], Mc, depth + 1);
       if (r === EMPTY) { HI = Infinity; return EMPTY; }
       if (r === FULL) continue;
       if (HI <= bestLo) continue;
-      kids.push(r); los.push(LO); his.push(HI);
-      if (LO > bestLo) { bestLo = LO; best = kids.length - 1; }
+      los[nk] = LO; his[nk] = HI; kids[nk++] = r;
+      if (LO > bestLo) { bestLo = LO; best = nk - 1; }
     }
-    if (kids.length > 1) {
+    if (nk > 1) {
       let w = 0;
       rhi = -Infinity;
-      for (let i = 0; i < kids.length; i++) {
+      for (let i = 0; i < nk; i++) {
         if (i !== best && his[i] <= bestLo) continue;
         if (his[i] > rhi) rhi = his[i];
         kids[w++] = kids[i];
       }
-      kids.length = w;
-    } else if (kids.length === 1) {
+      nk = w;
+    } else if (nk === 1) {
       rhi = his[0];
     }
     rlo = bestLo;
   }
-  if (!kids.length) {
+  if (nk === 0) {
     LO = -Infinity;
     HI = -M;
     return FULL;
@@ -441,9 +498,9 @@ function recInter(o: Extract<COp, { op: 'inter' }>, M: number, depth: number): P
   HI = rhi;
   if (rlo > M) return EMPTY;
   if (rhi < -M) return FULL;
-  if (kids.length === 1) return kids[0];
-  if (sameKids(kids, o.ch)) return o;
-  return { ...o, ch: kids.slice() };
+  if (nk === 1) return kids[0];
+  if (sameKids(kids, nk, ch)) return o;
+  return reduced(o, kids, nk);
 }
 
 function recSub(o: XSub, M: number, depth: number): Pruned {

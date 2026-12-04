@@ -22,6 +22,7 @@ import { tracheaLumen, trachealCartilages, thyroidGland, TRACHEA, TRACHEA_DIR } 
 import { lungLobes, diaphragm } from './respiratory/thorax';
 import { buildTree, branchNode, routeTo, sacCentre, type Branch } from './respiratory/bronchi';
 import { RESP_LABELS, RESP_TISSUES } from './respiratory/labels';
+import { frontalSinusLumen, frontalSinusPaths, frontalSinusPois, FRONTAL_SINUS_LABELS } from './respiratory/frontalSinus';
 import { add, mul, sub, norm, at } from './respiratory/util';
 
 /** Pick the child leading to the deepest terminal (ties → more tips). */
@@ -150,7 +151,7 @@ export const respiratoryModule: AnatomyModule = {
         // overview with semi-transparent skin and hidden bones
         pos: [0.10, 1.30, 0.36], look: [-0.0075, 1.285, 0.015], scale: 0.02,
         layers: { body: true, skeleton: false }, xray: true,
-        desc: 'Органы грудной полости при полупрозрачной коже (кости скрыты). Сердце лежит в средостении между лёгкими и опирается на сухожильный центр диафрагмы. Правое лёгкое косой и горизонтальной щелями разделено на три доли, левое — косой щелью на две; у сердца на переднем крае левого лёгкого — сердечная вырезка. Под правым куполом диафрагмы — печень.',
+        desc: 'Органы грудной полости при полупрозрачной коже (кости скрыты). Сердце лежит в средостении между лёгкими и опирается на сухожильный центр диафрагмы. Правое лёгкое косой и горизонтальной щелями разделено на три доли, левое — косой щелью на две; у сердца на переднем крае левого лёгкого — сердечная вырезка. На рёберной поверхности лёгких видны неглубокие вдавления от рёбер. Под правым куполом диафрагмы — печень.',
       },
     ];
 
@@ -158,7 +159,7 @@ export const respiratoryModule: AnatomyModule = {
       lumens: [{
         id: 'airway', name: 'Дыхательные пути', node: airway,
         wall: 0.002, wallLayer: 'body', wallTissue: 'airway_wall', clipToHull: true,
-      }],
+      }, frontalSinusLumen()],
       solids: [
         { layer: 'skeleton', node: S.union(larynxCartilages(), trachealCartilages(), conchaeBones()) },
         // soft-tissue bodies of the soft palate and the laryngeal folds (part of the airway walls)
@@ -167,10 +168,10 @@ export const respiratoryModule: AnatomyModule = {
         { layer: 'organs', node: diaphragm() },
         { layer: 'organs', node: thyroidGland() },
       ],
-      labels: RESP_LABELS,
+      labels: [...RESP_LABELS, ...FRONTAL_SINUS_LABELS],
       tissues: RESP_TISSUES,
-      pois,
-      paths,
+      pois: [...pois, ...frontalSinusPois()],
+      paths: [...paths, ...frontalSinusPaths()],
     };
   },
 };

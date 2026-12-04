@@ -89,6 +89,90 @@ function hardUnion(ch: CNode[], x: number, y: number, z: number): number {
   return best;
 }
 
+/**
+ * evalD(n) where it is below `cap` — bit-identical — and otherwise SOME value ≥ cap (a lower bound,
+ * a partial result): the caller only learns that the value is not below cap. Branch and bound for
+ * the nearest of several trees (AnatomyRuntime.free / region: the best value so far is the cap of
+ * the next tree): nodes whose static lower bound reaches the cap are not evaluated, hard unions
+ * evaluate their children against the running minimum, a subtraction (or an intersection) whose
+ * minuend (a child) is not below the cap is not below it either (smax ≥ max), so the lumens are not
+ * evaluated for a layer that is farther than the cap anyway. Smooth unions, offsets etc. evaluate
+ * exactly (evalD). The ≥-cap results may exceed the true value by rounding (an ulp of smax), so a
+ * caller comparing them with a value v passes cap = v + a small slack (see BELOW_SLACK) — as the
+ * hard unions here do with their running minimum.
+ */
+export function evalBelow(n: CNode, x: number, y: number, z: number, cap: number): number {
+  if (!(cap < Infinity)) return evalD(n, x, y, z);
+  const lb = lowerBound(n, x, y, z);
+  if (lb >= cap) return lb;
+  if (isCPrim(n)) return primDist(n, x, y, z);
+  switch (n.op) {
+    case 'union': {
+      const k = n.k, ch = n.ch;
+      if (k > 0) return evalD(n, x, y, z);
+      if (ch.length <= MAX_FAN) return hardUnionBelow(ch, x, y, z, cap);
+      // min over the children: each against the running minimum (exact below it; + slack: a child
+      // reported "not below" must be provably ≥ best, see BELOW_SLACK)
+      let best = cap;
+      for (let i = 0; i < ch.length; i++) {
+        const c = ch[i];
+        if (lowerBound(c, x, y, z) >= best) continue;
+        const d = evalBelow(c, x, y, z, best + BELOW_SLACK);
+        if (d < best) best = d;
+      }
+      return best;
+    }
+    case 'inter': {
+      // smax / max ≥ every child: one child not below the cap settles it; otherwise all are exact
+      const k = n.k, ch = n.ch;
+      let best = evalBelow(ch[0], x, y, z, cap);
+      if (best >= cap) return best;
+      for (let i = 1; i < ch.length; i++) {
+        const d = evalBelow(ch[i], x, y, z, cap);
+        if (d >= cap) return d;
+        if (k > 0) best = smax(best, d, k);
+        else if (d > best) best = d;
+      }
+      return best;
+    }
+    case 'sub': {
+      const a = evalBelow(n.a, x, y, z, cap);
+      if (a >= cap) return a; // smax(a, −b, k) ≥ a
+      const b0 = n.b;
+      if (atLeast(b0, x, y, z, n.k - a)) return a;
+      const b = -evalD(b0, x, y, z);
+      return n.k > 0 ? smax(a, b, n.k) : Math.max(a, b);
+    }
+    default: return evalD(n, x, y, z);
+  }
+}
+
+/**
+ * Slack for evalBelow caps (m): a result reported as "not below cap" may exceed the true value by a
+ * few ulps (smax(a, −b) rounds to within an ulp of a), so min-queries pass cap = best + BELOW_SLACK —
+ * the values below `best` are then exact, and the rest provably ≥ best.
+ */
+export const BELOW_SLACK = 1e-9;
+
+/** hardUnion() starting from cap: exact when the minimum is below cap, otherwise cap. */
+function hardUnionBelow(ch: CNode[], x: number, y: number, z: number, cap: number): number {
+  const n = ch.length;
+  const lb = lbPool[lbTop] ?? (lbPool[lbTop] = new Float64Array(MAX_FAN));
+  lbTop++;
+  for (let i = 0; i < n; i++) lb[i] = lowerBound(ch[i], x, y, z);
+  let best = cap;
+  for (;;) {
+    let j = -1, m = Infinity;
+    for (let i = 0; i < n; i++) if (lb[i] < m) { m = lb[i]; j = i; }
+    if (j < 0 || m >= best) break;
+    lb[j] = Infinity;
+    const d = evalBelow(ch[j], x, y, z, best + BELOW_SLACK);
+    if (d < best) best = d;
+  }
+  lbTop--;
+  return best;
+}
+
 export function smin(a: number, b: number, k: number): number {
   let h = 0.5 + (0.5 * (b - a)) / k;
   h = h < 0 ? 0 : h > 1 ? 1 : h;

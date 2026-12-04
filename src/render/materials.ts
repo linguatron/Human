@@ -29,7 +29,7 @@ import type { LayerId } from '../anatomy/types';
 import { LAYERS } from '../anatomy/types';
 import { hexToLinear } from '../anatomy/tissues';
 import type { AppState } from '../app/state';
-import { splitCoord } from './precision';
+import { GRAD_N, gradientTable, splitCoord } from './precision';
 import { patchTissueShader } from './tissueShader';
 import { LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
 import { CAVITY, updateCavity } from './cavity';
@@ -47,6 +47,24 @@ interface SharedUniforms {
   uTsTime: U<number>;
   uTsScale: U<number>;
   uTsBackTint: U<THREE.Color>;
+  /** Lattice gradients of the relief noise (precision.ts gradientTable). */
+  uTsGrad: U<THREE.Data3DTexture>;
+}
+
+/** The relief noise's gradient table as a 3D texture (texelFetch only: no filtering, no mipmaps). */
+export function createGradientTexture(): THREE.Data3DTexture {
+  const t = new THREE.Data3DTexture(gradientTable(), GRAD_N, GRAD_N, GRAD_N);
+  t.format = THREE.RGBAFormat;
+  t.type = THREE.UnsignedByteType;
+  t.colorSpace = THREE.NoColorSpace;
+  t.minFilter = THREE.NearestFilter;
+  t.magFilter = THREE.NearestFilter;
+  t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
+  t.generateMipmaps = false;
+  t.unpackAlignment = 1;
+  t.name = 'tissue:gradients';
+  t.needsUpdate = true;
+  return t;
 }
 
 /** Seconds for the X-ray fade. */
@@ -97,6 +115,7 @@ export class TissueMaterials {
       uTsScale: { value: 0.25 },
       // a darker, redder variant of the subcutis colour for the inside of cut tissue
       uTsBackTint: { value: new THREE.Color(bc[0] * 0.55, bc[1] * 0.22, bc[2] * 0.18) },
+      uTsGrad: { value: createGradientTexture() },
     };
 
     const layers = {} as Record<LayerId, THREE.Material>;
@@ -310,6 +329,7 @@ export class TissueMaterials {
     LIGHT_SET.listeners.delete(this.onLightSet);
     for (const m of Object.values(this.layers)) m.dispose();
     this.glassDepth.dispose();
+    this.shared.uTsGrad.value.dispose();
     const d = this.dummy?.children[0] as THREE.Mesh | undefined;
     d?.geometry.dispose();
     this.dummy = null;

@@ -16,7 +16,7 @@ import type { AnatomyRuntime } from '../anatomy/runtime';
 import { LAYERS, type LayerId } from '../anatomy/types';
 import { MIN_SCALE, MAX_SCALE, type AppState } from '../app/state';
 import { FlightModel, NO_INPUT, type FlightSettings, type MoveInput } from './FlightModel';
-import { InputState, isMetaKey } from './InputState';
+import { InputState, isMetaKey, isTakeOverKey } from './InputState';
 import { Teleporter, type FadeFn } from './Teleporter';
 
 export interface Pose {
@@ -35,6 +35,19 @@ export interface Pose {
 /** Observer size step for Q/E/wheel. */
 export const SCALE_STEP = 1.25;
 
+/**
+ * Autopilot hook (src/tours): while set, it drives the flight model instead of the keyboard. Each
+ * frame `drive` fills `input.world` (target velocity, observer sizes / s, world space) and may turn
+ * the model's view; it returns the observer size cap (m) for auto-scale. Collision and auto-scale
+ * stay in the flight model — the autopilot can never move the observer through a wall.
+ */
+export interface Pilot {
+  drive(dt: number, model: FlightModel, input: MoveInput): number;
+}
+
+/** What the user did to take control back from the autopilot. */
+export type TakeOverKind = 'key' | 'look' | 'wheel';
+
 const now = () => performance.now();
 
 function isEditable(t: EventTarget | null): boolean {
@@ -42,6 +55,15 @@ function isEditable(t: EventTarget | null): boolean {
   if (!el || typeof el.tagName !== 'string') return false;
   const tag = el.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
+}
+
+/** A focused control where Space/Enter mean "press me", not "fly": buttons, links, list options. */
+function isControl(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || typeof el.tagName !== 'string') return false;
+  if (el.tagName === 'BUTTON' || el.tagName === 'A' || el.tagName === 'SUMMARY') return true;
+  const role = typeof el.getAttribute === 'function' ? el.getAttribute('role') : null;
+  return role === 'button' || role === 'option' || role === 'radio' || role === 'switch' || role === 'tab';
 }
 
 export class FlyControls {
@@ -57,7 +79,16 @@ export class FlyControls {
   readonly input = new InputState();
   readonly teleporter: Teleporter<Pose>;
 
+  /** Autopilot driving the observer (null: the user flies). */
+  pilot: Pilot | null = null;
+  /**
+   * Called when the user moves (flight key, mouse look while flying, wheel) while a pilot drives.
+   * The handler is expected to stop the autopilot; the input itself then acts normally.
+   */
+  onTakeOver: ((kind: TakeOverKind) => void) | null = null;
+
   private readonly move: MoveInput = { forward: 0, right: 0, up: 0, sprint: false };
+  private readonly guided: MoveInput = { forward: 0, right: 0, up: 0, sprint: false, world: [0, 0, 0] };
   private readonly settings: FlightSettings = { collision: true, autoScale: true, userScale: 0.25 };
   private readonly written = new THREE.Vector3(NaN, NaN, NaN);
   private readonly writtenQ = new THREE.Quaternion(NaN, NaN, NaN, NaN);
@@ -157,7 +188,21 @@ export class FlyControls {
     st.collision = s.collision;
     st.autoScale = s.autoScale;
     st.userScale = s.userScale;
-    const inp = locked ? this.input.move(this.move) : NO_INPUT;
+    let inp: Readonly<MoveInput>;
+    const pilot = this.pilot;
+    if (pilot) {
+      // guided flight: the pilot's velocity and size cap, auto-scale always on (collision as set)
+      let cap = pilot.drive(dt, this.model, this.guided);
+      cap = THREE.MathUtils.clamp(Number.isFinite(cap) && cap > 0 ? cap : s.userScale, MIN_SCALE, MAX_SCALE);
+      st.userScale = cap;
+      st.autoScale = true;
+      // the size the user ends up with when the tour stops = the size flown now (no state event:
+      // nobody listens to userScale; the HUD reads it 10×/s)
+      s.userScale = cap;
+      inp = this.guided;
+    } else {
+      inp = locked ? this.input.move(this.move) : NO_INPUT;
+    }
     this.model.update(dt, inp, st);
     this.applyCamera();
     this.updateFov(dt, inp.sprint && this.model.relSpeed > this.model.params.speed * 1.3);
@@ -182,6 +227,19 @@ export class FlyControls {
     this.publish(true);
   }
 
+  /**
+   * Move the observer to `pos` (looking at `look`) without a fade, keeping the user's size and
+   * the view settings. Used by the autopilot to put a stuck observer back on its validated path.
+   */
+  nudge(pos: V3, look: V3): void {
+    const s = this.state;
+    this.model.place([pos[0], pos[1], pos[2]], [look[0], look[1], look[2]], s.userScale, {
+      collision: s.collision, autoScale: true, userScale: s.userScale,
+    });
+    this.applyCamera();
+    this.publish(true);
+  }
+
   getPose(): Pose {
     this.syncExternalCamera();
     const m = this.model;
@@ -196,14 +254,14 @@ export class FlyControls {
    * Optional `onJump` runs right after the jump while the screen is black (switch layers unseen).
    * The promise resolves after the fade-in (or with the transition that superseded this one).
    */
-  teleport(p: Pose, fade: (a: number) => void, onJump?: () => void): Promise<void> {
+  teleport(p: Pose, fade: FadeFn, onJump?: () => void): Promise<void> {
     const copy: Pose = { pos: [p.pos[0], p.pos[1], p.pos[2]], look: [p.look[0], p.look[1], p.look[2]], scale: p.scale };
-    return this.teleporter.teleport(copy, fade as FadeFn, onJump);
+    return this.teleporter.teleport(copy, fade, onJump);
   }
 
   /** Return to the pose before the last teleport. */
-  back(fade: (a: number) => void): Promise<void> {
-    return this.teleporter.back(fade as FadeFn);
+  back(fade: FadeFn): Promise<void> {
+    return this.teleporter.back(fade);
   }
 
   /** Change the user's observer size by `n` steps of ×1.25 (negative = smaller). */
@@ -349,12 +407,25 @@ export class FlyControls {
       if (this.pseudo && !(this.dragging && (e.buttons & 1))) return;
       const mx = e.movementX, my = e.movementY;
       if (!this.input.acceptLook(mx, my, now())) return;
+      if (this.pilot && (mx !== 0 || my !== 0)) this.onTakeOver?.('look');
       const k = this.sensitivity;
       this.model.look(-mx * k, (this.invertY ? my : -my) * k);
     });
 
     this.on(window, 'keydown', (e) => {
       if (isEditable(e.target)) return;
+      // (Space on a focused button presses the button — e.g. «Пауза» of the tour bar — it does not fly)
+      if (this.pilot && isTakeOverKey(e.code) && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey
+        && !(e.code === 'Space' && isControl(e.target))) {
+        // a movement key during the autopilot: the user takes over and flies right away
+        this.onTakeOver?.('key');
+        if (!this.locked) {
+          this.lock();
+          this.input.keyDown(e, now());
+          e.preventDefault();
+          return;
+        }
+      }
       if (!this.locked) {
         if (isMetaKey(e.code)) this.input.releaseAll();
         return;
@@ -389,6 +460,7 @@ export class FlyControls {
     this.on(this.dom, 'wheel', (e) => {
       if (!this.locked) return;
       e.preventDefault(); // also stops Ctrl+wheel page zoom while sprinting
+      if (this.pilot) this.onTakeOver?.('wheel');
       const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
       const step = this.input.wheel(px, now());
       if (step) this.stepScale(step);

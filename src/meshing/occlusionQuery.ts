@@ -7,8 +7,10 @@
  * interest. The occlusion model (occlusion.ts) and the line of sight (sight.ts) are conservative
  * by design and only hold such chunks coarse; this pass removes them from the draw:
  *
- *  - After the opaque chunks of a frame are drawn (a hook object drawn last in three.js's opaque
- *    list, before the transparent glass and its depth prepass), the dilated bounding box of every
+ *  - After the opaque chunks of a frame are drawn (a hook object drawn right after them in three.js's
+ *    opaque list — before the other opaque objects such as the micro-structures, whose depth must not
+ *    hide anything: they come and go while the camera stands — and before the transparent glass and
+ *    its depth prepass), the dilated bounding box of every
  *    candidate chunk is drawn into an ANY_SAMPLES_PASSED_CONSERVATIVE query against that depth buffer
  *    (no colour / depth writes, front faces at a conservative per-vertex depth: see VS).
  *  - The queries go out in batches (each candidate once per batch), every QUERY_EVERY frames while
@@ -28,8 +30,11 @@
  *  - Only boxes entirely inside the view frustum are tested: the part of a box off screen cannot be
  *    tested, and turning brings it into view at once (rotation alone never changes what hides what,
  *    so a box tested whole stays valid while turning).
- *  - Small chunks (< MIN_TRIS triangles), chunks the camera is in or near, transparent layers and
- *    the glass layer are always drawn.
+ *  - Small chunks (< MIN_TRIS triangles) and chunks the camera is in or near are always drawn.
+ *    Transparent chunks (the X-ray skin layer, the glass membranes) are tested like the others: the
+ *    queries see the opaque depth only, so a transparent chunk is culled only when opaque surfaces
+ *    hide it (in X-ray, the walls of the bronchial tree inside the opaque lungs), never because of
+ *    another transparent surface in front of it.
  *
  * Errors only ever cost triangles: no result, a stale result or an unsupported context ⇒ drawn.
  */
@@ -38,6 +43,11 @@ import type { ChunkMesh } from './chunkMesh';
 
 /** Chunks with fewer triangles are always drawn (a query costs about as much CPU as their draw). */
 const MIN_TRIS = 400;
+/**
+ * Draw order of the hook that issues the queries: after the opaque chunks (chunkMesh.ts
+ * CHUNK_RENDER_ORDER = −1), before every other opaque object (order 0).
+ */
+export const QUERY_RENDER_ORDER = -0.5;
 /** Box growth: cells of the chunk's mesh and radians of the camera distance (plus the motion margin). */
 const GROW_CELLS = 1;
 const GROW_ANGLE = 0.01;
@@ -216,7 +226,7 @@ export class QueryCuller {
     this.hook = new THREE.Mesh(g, m);
     this.hook.name = 'lod:occlusion-queries';
     this.hook.frustumCulled = false;
-    this.hook.renderOrder = Number.MAX_SAFE_INTEGER;
+    this.hook.renderOrder = QUERY_RENDER_ORDER;
     this.hook.matrixAutoUpdate = false;
     this.hook.onAfterRender = (renderer, _scene, camera) => this.issue(renderer, camera);
   }
@@ -287,7 +297,7 @@ export class QueryCuller {
   test(c: ChunkMesh, frustum: THREE.Frustum, cellSize: number): boolean {
     if (!this.active || this.growAngle > MAX_GROW_ANGLE) return true;
     const tris = c.triangles;
-    if (tris < MIN_TRIS || Array.isArray(c.mesh.material) || (c.mesh.material as THREE.Material).transparent) return true;
+    if (tris < MIN_TRIS || Array.isArray(c.mesh.material)) return true;
     // dilated world box of the mesh
     const bb = c.geometry.boundingBox;
     if (!bb) return true;

@@ -24,17 +24,21 @@
  * jumps / while the lamp is off, so there is no visible pumping. A second, image-based stage
  * (ExposureMeter: non-blocking readback of a few rows of the frame) corrects for how bright the
  * walls are — pale skin of the ear canal vs dark-red myocardium — within ×0.3…×3 (METER).
+ * In cavities much larger than the observer a third stage extends the lamp's reach (range, fog and a
+ * gentler falloff beyond the nearest wall) to the far walls the depth meter measures, as far as the
+ * image needs it (LIGHT.reach*).
  *
  * The light set is constant (lights are faded via intensity, never added/removed or hidden), so
  * toggling never triggers shader recompilation.
  */
 import * as THREE from 'three';
 import type { AppState } from '../app/state';
-import { getActiveRenderer } from './renderer';
+import { getActiveOutput, getActiveRenderer } from './renderer';
+import { aaForQuality, decodeDepthTexel, type FrameOutput } from './output';
 import { StudioBackground } from './background';
 import { createStudioEnvironment, STUDIO_DIRS } from './environment';
-import { LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
-import { ExposureMeter } from './exposureMeter';
+import { LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
+import { ExposureMeter, METER } from './exposureMeter';
 import { eyeApexDepth, eyeStrength } from './cavity';
 
 /** Tunables (exported for tests). */
@@ -73,6 +77,38 @@ export const LIGHT = {
   exposureDown: 0.12,
   /** A camera jump of more than this (× scale) in one frame snaps the exposure (teleport). */
   exposureSnapJump: 6,
+  /**
+   * Reach of the lamp in large cavities. The scale-relative range (rangeK) and fog (fogK) hid
+   * everything beyond ~60 observer sizes, and the 1/d² falloff left the far walls of a cavity much
+   * larger than the observer black (the vitreous seen from the retina: ≈ 38 % of the frame; the
+   * far parts of the stomach and the nasal cavity). The depth meter (output.ts) measures the
+   * distances in view; their METER.depthQ percentile — the far walls — is the reach R (smoothed in
+   * log space, snapped to the first measurement after a jump). Then
+   *  - beyond the nearest wall d0 (the distance the auto-exposure normalises; Lighting.litDistance) the lamp falls off as
+   *    1/d^(2 − reachK), up to the gain (R/d0)^reachK ≤ reachGainMax (shaderUtil.ts LIGHT_REACH):
+   *    the near walls keep exactly their light, a wall 8× farther gets 1/2.8 instead of 1/64;
+   *  - the light range is ≥ reachRange · R, the fog distance ≥ reachFog · R.
+   * R is at most d0 · reachGainMax^(1/reachK) (as far as the compensation can light), so far walls
+   * beyond reach stay in the fog. With R ≤ d0 (a narrow lumen) nothing changes.
+   */
+  reachK: 1.5,
+  reachGainMax: 24,
+  reachRange: 3,
+  reachFog: 1.6,
+  /**
+   * The reach is applied with a strength σ ∈ [0, 1] (effective reach d0 · (R/d0)^σ) that only grows
+   * while the exposure meter is range-limited (frame darker than its target while the near walls'
+   * highlights already are at their limit: exposureMeter.ts meterPush) and shrinks while the frame is
+   * brighter than the target — views the lamp already lights well (the eardrum, a short tube) stay as
+   * they were. Time (s) for σ to cross its range, normally and in the first second after a jump.
+   */
+  reachRate: 1.2,
+  reachRateFast: 0.3,
+  /** Upper bound of the reach (× scale). */
+  reachMax: 2000,
+  /** Reach adaptation time constants (s): growing / shrinking. */
+  reachUp: 0.5,
+  reachDown: 0.25,
   /**
    * Studio lights (× (1 − inside)) or headlamp (× inside × lampOn) at or below this share of their
    * full intensity are compiled out of the tissue programs (LIGHT_SETS; < 1/1000: invisible).
@@ -120,9 +156,22 @@ export class Lighting {
   exposure = 1;
   /** Exposure the lamp is adapting to (diagnostics). */
   exposureTarget = 1;
+  /** Tunables, live from the console (app.lighting.tune.light.reachK = 1.5; app.lighting.tune.meter.depthQ). */
+  readonly tune = { light: LIGHT, meter: METER };
+  /** Far walls of the cavity in view (m, depth meter; see LIGHT.reach*); 0 = not measured. */
+  reachFar = 0;
+  /** Strength of the reach compensation (0…1, see LIGHT.reachRate). */
+  reachStrength = 0;
+  /** Effective reach of the lamp (m): d0 · (reachFar / d0)^reachStrength. */
+  reach = 0;
+  private reachFast = 0;
+  /** Waiting for the first depth measurement after a jump (snap the reach to it). */
+  private reachSnap = true;
+  private lastDepth: unknown = null;
   /** Image-based metering (null without a WebGL2 renderer, e.g. in tests). */
   readonly meter: ExposureMeter | null = null;
-  private readonly prevAfterRender: THREE.Object3D['onAfterRender'] | null = null;
+  /** Meter capture registered with the frame output (removed on dispose). */
+  private readonly capture: (() => void) | null = null;
   private readonly lastCam = new THREE.Vector3(NaN, NaN, NaN);
   private lastScale = NaN;
   private initialised = false;
@@ -171,14 +220,11 @@ export class Lighting {
       const gl = r.getContext();
       if (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext) {
         const meter = new ExposureMeter(gl);
+        meter.decodeDepth = decodeDepthTexel;
         this.meter = meter;
-        // capture right after the scene was drawn (into the canvas: no render target bound)
-        const prev = scene.onAfterRender;
-        this.prevAfterRender = prev;
-        scene.onAfterRender = function (this: THREE.Scene, renderer, sc, cam, ...rest) {
-          prev.call(this, renderer, sc, cam, ...rest);
-          if (renderer.getRenderTarget() === null) meter.capture();
-        } as THREE.Object3D['onAfterRender'];
+        // capture right after the frame reached the canvas, with the frame's depth meter
+        this.capture = () => meter.capture(getActiveOutput());
+        getActiveOutput()?.onOutput.add(this.capture);
       }
       // A restored WebGL context gets fresh, EMPTY render targets: the pre-filtered studio
       // environment would light everything black. three.js re-initialises itself in its own
@@ -188,6 +234,11 @@ export class Lighting {
   }
 
   private renderer: THREE.WebGLRenderer | null = null;
+
+  /** Frame output (anti-aliasing path; diagnostics: app.lighting.output.force = 'msaa'). */
+  get output(): FrameOutput | null {
+    return getActiveOutput();
+  }
 
   private buildEnvironment(): void {
     const r = this.renderer;
@@ -216,6 +267,9 @@ export class Lighting {
     if (this.lamp.parent !== camera) {
       camera.add(this.lamp, this.lamp.target, this.lampFill);
     }
+
+    // anti-aliasing path of the quality preset (output.ts)
+    getActiveOutput()?.setMode(aaForQuality(state.quality.id));
 
     camera.getWorldPosition(this.tmpV);
     // teleport / big jump / big scale step (also the first frame): snap instead of adapting
@@ -272,15 +326,21 @@ export class Lighting {
     this.updateExposure(state, s, lamp, dt, jumped);
     const metered = this.meter ? this.meter.update(dt, lamp > 0.9, jumped) : 1;
     const lampI = LIGHT.lampIrradiance * (ref * ref + r0 * r0) * this.exposure * metered;
+    // reach in large cavities (far walls from the depth meter)
+    const d0 = Lighting.litDistance(this.exposure, s);
+    this.updateReach(d0, s, lamp, dt, jumped);
+    const gain = Lighting.reachGain(this.reach, d0);
+    LIGHT_REACH.value.set(d0, LIGHT.reachK, gain > 1.0001 ? gain : 0);
+    const range = Math.max(s * LIGHT.rangeK, this.reach * LIGHT.reachRange);
     this.lamp.intensity = lampI * lamp;
-    this.lamp.distance = s * LIGHT.rangeK;
+    this.lamp.distance = range;
     this.lamp.decay = 2;
     const lo = LIGHT.lampOffset, fo = LIGHT.fillOffset;
     this.lamp.position.set(lo[0] * s, lo[1] * s, lo[2] * s);
     // beam parallel to the view axis
     this.lamp.target.position.set(lo[0] * s, lo[1] * s, lo[2] * s - 1);
     this.lampFill.intensity = lampI * LIGHT.lampFill * lamp;
-    this.lampFill.distance = s * LIGHT.rangeK * 0.5;
+    this.lampFill.distance = range * 0.5;
     this.lampFill.decay = 2;
     this.lampFill.position.set(fo[0] * s, fo[1] * s, fo[2] * s);
     this.ambient.intensity = inside * THREE.MathUtils.lerp(LIGHT.ambientLampOff, LIGHT.ambientLampOn, this.lampOn);
@@ -288,7 +348,7 @@ export class Lighting {
     setLightSet(Lighting.lightSetFor(inside, this.lampOn));
 
     // ── fog + background ──
-    this.fog.density = inside / (s * LIGHT.fogK);
+    this.fog.density = inside / Math.max(s * LIGHT.fogK, this.reach * LIGHT.reachFog);
     this.fog.color.copy(IN_FOG);
     const top = this.tmpC.copy(OUT_TOP).lerp(IN_FOG, inside);
     const hor = this.tmpC2.copy(OUT_HORIZON).lerp(IN_FOG, inside);
@@ -332,6 +392,54 @@ export class Lighting {
     return THREE.MathUtils.clamp(x, LIGHT.exposureMin, LIGHT.exposureMax);
   }
 
+  /**
+   * Distance (m) at which the lamp with auto-exposure factor `exposure` delivers the reference
+   * irradiance (the inverse of exposureFor): the nearest wall, unless the exposure is clamped — a wall
+   * hundreds of observer sizes away (a red cell in the aorta) is not lit, and the reach must not lift
+   * the fog off it.
+   */
+  static litDistance(exposure: number, s: number): number {
+    const ref = LIGHT.lampRef * s, r0 = LIGHT.lampSoft * s;
+    return Math.sqrt(Math.max(exposure * (ref * ref + r0 * r0) / LIGHT.exposureTarget - r0 * r0, 1e-4 * s * s));
+  }
+
+  /** Cap of the lamp's falloff compensation for a reach R and the normalised wall distance d0 (≥ 1). */
+  static reachGain(reach: number, d0: number): number {
+    if (!(reach > d0 && d0 > 0)) return 1;
+    return Math.min(Math.pow(reach / d0, LIGHT.reachK), LIGHT.reachGainMax);
+  }
+
+  /** Reach of the lamp: far walls in view (depth meter), smoothed; snaps to the first measurement after a jump. */
+  private updateReach(d0: number, s: number, lamp: number, dt: number, jumped: boolean): void {
+    const dep = this.meter?.depth ?? null;
+    if (jumped || lamp < 0.02) this.reachSnap = true;
+    // no farther than the compensated falloff reaches (d0 · gainMax^(1/k)): extending the fog and
+    // the range beyond it would only turn fog-coloured far walls black (micrometre observers in a
+    // bronchus or the aorta, hundreds of sizes from the opposite wall)
+    const lit = d0 * Math.pow(LIGHT.reachGainMax, 1 / Math.max(LIGHT.reachK, 1e-3));
+    let target = d0;
+    if (dep && dep.open < 0.8) target = THREE.MathUtils.clamp(dep.far, d0, Math.min(lit, LIGHT.reachMax * s));
+    const fresh = dep !== null && dep !== this.lastDepth;
+    this.lastDepth = dep;
+    if (jumped || lamp < 0.02) { this.reachStrength = 0; this.reachFast = 1; }
+    if (!(this.reachFar > 0) || (this.reachSnap && fresh) || lamp < 0.02) {
+      this.reachFar = target;
+      if (fresh && lamp >= 0.02) this.reachSnap = false;
+    } else if (this.reachSnap) {
+      this.reachFar = Math.min(this.reachFar, target);
+    } else {
+      const tau = target > this.reachFar ? LIGHT.reachUp : LIGHT.reachDown;
+      const k = 1 - Math.exp(-Math.max(dt, 0) / tau);
+      this.reachFar = Math.exp(Math.log(this.reachFar) + (Math.log(target) - Math.log(this.reachFar)) * k);
+    }
+    // strength: grows while the meter is range-limited, shrinks while the frame is too bright
+    const push = lamp >= 0.9 ? this.meter?.push ?? 0 : 0;
+    const rate = this.reachFast > 0 ? LIGHT.reachRateFast : LIGHT.reachRate;
+    if (lamp >= 0.9) this.reachFast = Math.max(0, this.reachFast - dt);
+    this.reachStrength = THREE.MathUtils.clamp(this.reachStrength + push * Math.max(dt, 0) / rate, 0, 1);
+    this.reach = d0 * Math.pow(Math.max(this.reachFar / d0, 1), this.reachStrength);
+  }
+
   /** True on the first frame, a teleport / big jump (> exposureSnapJump × scale) or a big scale step. */
   private detectJump(p: THREE.Vector3, s: number): boolean {
     const jump = p.distanceTo(this.lastCam);
@@ -355,7 +463,7 @@ export class Lighting {
   }
 
   dispose(): void {
-    if (this.prevAfterRender) this.scene.onAfterRender = this.prevAfterRender;
+    if (this.capture) getActiveOutput()?.onOutput.delete(this.capture);
     this.meter?.dispose();
     this.renderer?.domElement.removeEventListener?.('webglcontextrestored', this.onContextRestored);
     this.renderer = null;

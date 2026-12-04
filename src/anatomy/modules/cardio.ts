@@ -190,11 +190,13 @@ function pois(w: Record<string, V3>, line: (id: string) => V3[], aorta: V3[]): P
       desc: 'Ствол левой коронарной артерии делится на переднюю межжелудочковую и огибающую ветви, питающие миокард.',
     },
     {
-      // free pocket (≈ 9 mm) in the left anterior costodiaphragmatic recess, behind the 7th–8th ribs and
-      // the costal cartilages, beside the apex (the heart rests on the diaphragm: nothing is free below it)
+      // ≈ 7 cm in front of the sternocostal surface, outside the chest (skin, bones and the intercostal
+      // nerves hidden; the pericardium and the gap behind the sternum are only a few mm deep), slightly
+      // from the left so the anterior interventricular sulcus and the diagonal branches face the viewer
       id: 'cardio_heart_outside', name: 'Сердце снаружи', group: 'cardio',
-      pos: [0.104, 1.204, 0.078], look: [0.022, 1.250, 0.070], scale: 0.0016,
-      desc: 'Вид на сердце из левой половины грудной полости, сбоку и снизу: левый желудочек с верхушкой сердца, по его переднему краю — передняя межжелудочковая борозда с одноимённой ветвью левой коронарной артерии и большой веной сердца. Спереди — ребро и рёберные хрящи, сзади — левое лёгкое.',
+      pos: [0.072, 1.252, 0.158], look: [0.034, 1.238, 0.058], scale: 0.008,
+      layers: { body: false, skeleton: false, nervous: false },
+      desc: 'Грудинно-рёберная (передняя) поверхность сердца; кожа, кости и нервы скрыты. Большую её часть образует правый желудочек, у левого края — полоска левого желудочка, справа — правое предсердие с ушком. Между желудочками, в жировой клетчатке передней межжелудочковой борозды, к верхушке спускаются передняя межжелудочковая ветвь левой коронарной артерии и большая вена сердца. От ветви к левому краю отходят диагональные ветви; истончаясь, концевые веточки уходят в толщу миокарда. По бокам сердце прикрывают передние края лёгких, снизу — диафрагма.',
     },
     {
       id: 'cardio_heart_front', name: 'Сердце в грудной клетке (без кожи и костей)', group: 'cardio',

@@ -58,8 +58,9 @@ export const HEAD = {
   mouthCornerR: [-0.025, 1.565, 0.083] as V3,
   upperLipY: 1.568,
   lowerLipY: 1.560,
-  /** Soft-tissue pogonion (≈ 5 mm behind the lower lip, in front of the mentolabial sulcus); menton ≈ 46 mm below the stomion. */
-  chin: [0, 1.534, 0.0905] as V3,
+  /** Soft-tissue pogonion (≈ 4 mm behind the lower lip, in front of the mentolabial sulcus; ≈ 11 mm in
+   *  front of the bony chin); soft-tissue menton ≈ 49 mm below the stomion. */
+  chin: [0, 1.5325, 0.0928] as V3,
   /** Ear canal entrance (porus acusticus externus) on the skin, ≈ 18 mm below the eye centres (the
    *  porion lies about level with the orbitale: Frankfurt horizontal). */
   earCanalEntryL: [0.071, 1.615, -0.008] as V3,
@@ -90,9 +91,11 @@ export const EAR = {
  * Brain envelope (shared by skull, brain and scalp). The brain fills it (minus ~1–2 mm);
  * the skull vault is roughly offset(envelope, +0.0085) minus offset(envelope, +0.002);
  * the scalp/head skin is ≈ offset(envelope, +0.0145) over the vault.
+ * `{ base: true }` adds FRONTAL_BASE (the orbital surfaces of the frontal lobes): the cranial cavity
+ * (skull) and the brain use it, the scalp (body/head.ts) uses the plain envelope.
  */
-export function brainEnvelope(): SdfNode {
-  return S.smooth(0.012,
+export function brainEnvelope(opts: { base?: boolean } = {}): SdfNode {
+  const env = S.smooth(0.012,
     // cerebrum
     S.ellipsoid([0, 1.680, -0.010], [0.066, 0.058, 0.084]),
     // frontal pole slightly lower
@@ -105,8 +108,35 @@ export function brainEnvelope(): SdfNode {
     // brainstem down to the foramen magnum
     S.capsule([0, 1.648, -0.022], [0, 1.598, -0.034], 0.012),
   );
+  if (!opts.base) return env;
+  return S.smooth(0.010, env, FRONTAL_BASE());
 }
+/**
+ * Orbital surfaces of the frontal lobes (part of `brainEnvelope({ base: true })`): they rest on the
+ * orbital roofs and the cribriform plate, which lie as low as the eyes (HEAD.eyeL; ≈ 1–2 mm of bone
+ * + 3 mm to the brain). Tucked under the frontal poles (front ≈ level with them). The scalp keeps the
+ * plain envelope: this part lies deep under the brows, and its 14.5 mm offset would reach the upper lids.
+ */
+export const FRONTAL_BASE = (): SdfNode => S.ellipsoid([0, 1.6570, 0.0520], [0.0460, 0.0130, 0.0220]);
 export const FORAMEN_MAGNUM: V3 = [0, 1.597, -0.035];
+
+/**
+ * Frontal sinus (left half; the right one is its mirror image): an air cavity in the frontal bone
+ * behind the glabella and the superciliary arch, above the medial orbital roof, separated from its
+ * partner by a bony septum at the midline. It drains through the frontonasal duct into the front of
+ * the middle nasal meatus (respiratory/frontalSinus.ts). The skull keeps ≥ 2 mm of bone between it and
+ * the anterior cranial fossa (skeleton/skull.ts anteriorFossaKeepout).
+ */
+export const FRONTAL_SINUS = {
+  /** Vertical part behind the glabella: centre, radii (x, y, z) and the forward lean of its long axis
+   *  (dz/dy: it follows the forehead, whose bone surface leans forward from the nasion upwards). */
+  vertical: { c: [0.0085, 1.6585, 0.0792] as V3, r: [0.0062, 0.0125, 0.0024] as V3, lean: 0.16 },
+  /** Lower lateral part over the medial orbital roof (supraorbital recess). */
+  lateral: { c: [0.0135, 1.6530, 0.0762] as V3, r: [0.0070, 0.0040, 0.0030] as V3 },
+  /** Frontonasal duct: from the sinus floor down to its opening in the front of the middle meatus. */
+  duct: [[0.0090, 1.6500, 0.0784], [0.0119, 1.6385, 0.0755], [0.0128, 1.6260, 0.0755], [0.0133, 1.6160, 0.0752], [0.0128, 1.6085, 0.0745]] as V3[],
+  ductRadius: 0.0013,
+};
 
 // ───────────────────────────── NECK / AIRWAY ─────────────────────────────
 export const AIRWAY = {
@@ -208,21 +238,29 @@ export const URINARY = {
 };
 
 // ───────────────────────────── HEART & GREAT VESSELS ─────────────────────────────
+/**
+ * Heart in its pose (cardio/heart.ts POSE): the long axis (base → apex) runs ≈ 51° to the left of the
+ * sagittal plane and ≈ 27° below the horizontal; the diaphragmatic surface (ventricles back to the
+ * coronary sinus) lies on the central tendon, the left atrium in front of the oesophagus.
+ */
 export const HEART = {
-  center: [0.020, 1.245, 0.045] as V3,
+  center: [0.0186, 1.2385, 0.0459] as V3,
   /** Apex points down-left-forward. */
-  apex: [0.075, 1.205, 0.080] as V3,
+  apex: [0.0790, 1.2129, 0.0852] as V3,
   /** Approximate chamber centres. */
-  RA: [-0.018, 1.258, 0.040] as V3,
-  RV: [0.018, 1.235, 0.072] as V3,
-  LA: [0.020, 1.282, 0.012] as V3,
-  LV: [0.045, 1.230, 0.050] as V3,
+  RA: [-0.0209, 1.2444, 0.0397] as V3,
+  RV: [0.0180, 1.2319, 0.0740] as V3,
+  LA: [0.0130, 1.2705, 0.0084] as V3,
+  LV: [0.0457, 1.2286, 0.0526] as V3,
 };
 
 export const VESSELS = {
-  /** Canonical aorta centreline: root → ascending → arch → descending → abdominal → bifurcation. lumen r ≈ 11.5 mm, wall 2 mm. */
+  /**
+   * Canonical aorta centreline: root → ascending → arch → descending → abdominal → bifurcation. lumen r ≈ 11.5 mm, wall 2 mm.
+   * The first point is 9 mm above the aortic valve (cardio/heart.ts AV + 9 mm · AVn).
+   */
   aorta: [
-    [0.004, 1.272, 0.046], [-0.006, 1.305, 0.050], [-0.006, 1.335, 0.048], [0.010, 1.360, 0.040],
+    [-0.0015, 1.2625, 0.0445], [-0.0065, 1.2985, 0.0485], [-0.006, 1.335, 0.048], [0.010, 1.360, 0.040],
     [0.030, 1.372, 0.012], [0.036, 1.358, -0.018], [0.032, 1.330, -0.040], [0.030, 1.260, -0.046],
     [0.026, 1.180, -0.042], [0.018, 1.130, -0.036], [0.012, 1.060, -0.023], [0.006, 1.000, -0.017],
   ] as V3[],
@@ -230,15 +268,16 @@ export const VESSELS = {
   /** Inferior vena cava: from iliac confluence up through the liver to the right atrium. lumen r ≈ 11 mm. */
   ivc: [
     [-0.024, 0.975, -0.018], [-0.026, 1.040, -0.019], [-0.025, 1.100, -0.016], [-0.022, 1.160, -0.002],
-    [-0.020, 1.205, 0.022],
+    [-0.0205, 1.1960, 0.0210],
   ] as V3[],
   /** Superior vena cava down into the right atrium. lumen r ≈ 9 mm. */
-  svc: [[-0.034, 1.375, 0.036], [-0.032, 1.330, 0.038], [-0.026, 1.282, 0.040]] as V3[],
+  svc: [[-0.034, 1.375, 0.036], [-0.032, 1.330, 0.038], [-0.031, 1.278, 0.0385]] as V3[],
   /**
-   * Pulmonary trunk from the pulmonary valve up, back and to the left to the bifurcation in the
-   * concavity of the aortic arch (wall ≈ 1.5 cm below its underside; lumen r ≈ 11 mm, ≥ 3 mm behind the sternum).
+   * Pulmonary trunk from the pulmonary valve (cardio/heart.ts PV) up, back and to the left to the
+   * bifurcation in the concavity of the aortic arch (wall ≈ 1.5 cm below its underside; lumen r ≈ 11 mm,
+   * ≥ 3 mm behind the sternum).
    */
-  pulmonaryTrunk: [[0.0285, 1.2760, 0.0675], [0.0330, 1.2915, 0.0650], [0.0365, 1.3060, 0.0590], [0.0385, 1.3190, 0.0505], [0.0390, 1.3285, 0.0410]] as V3[],
+  pulmonaryTrunk: [[0.0218, 1.2732, 0.0641], [0.0275, 1.2890, 0.0630], [0.0330, 1.3040, 0.0585], [0.0370, 1.3175, 0.0505], [0.0390, 1.3285, 0.0410]] as V3[],
   carotidL: [[0.022, 1.365, 0.014], [0.024, 1.45, 0.014], [0.024, 1.52, 0.010], [0.020, 1.585, -0.008]] as V3[],
   jugularL: [[0.036, 1.38, 0.008], [0.037, 1.46, 0.006], [0.036, 1.54, 0.000], [0.032, 1.595, -0.016]] as V3[],
 };

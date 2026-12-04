@@ -25,6 +25,13 @@ const META_CODES = new Set(['MetaLeft', 'MetaRight', 'OSLeft', 'OSRight']);
 export function isFlightKey(code: string): boolean { return MOVE_CODES.has(code); }
 export function isMetaKey(code: string): boolean { return META_CODES.has(code); }
 
+/**
+ * Keys that take control back from the autopilot: movement and size keys. Ctrl alone does not
+ * (it is also the modifier of browser shortcuts such as Ctrl+C on a caption).
+ */
+const TAKE_OVER_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'KeyQ', 'KeyE']);
+export function isTakeOverKey(code: string): boolean { return TAKE_OVER_CODES.has(code); }
+
 export interface KeyResult {
   /** The event is a flight key and was consumed (caller should preventDefault while locked). */
   handled: boolean;

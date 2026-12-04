@@ -13,32 +13,96 @@ import { DIGESTIVE, HEAD } from '../../landmarks';
 
 // ───────────────────────────── mouth ─────────────────────────────
 
+/*
+ * Dental arches and teeth heights are in the LAYOUT frame of the oral complex: digestive/mouth.ts and
+ * skeleton/skull.ts lift the whole complex by ORAL_LIFT (12 mm) into place, so world y = layout y + 0.012.
+ *
+ * Occlusion: the upper incisal edges lie ≈ 2.3 mm below the upper lip edge (incisor show at rest,
+ * world 1.5645), the occlusal plane rises ≈ 3 mm from the incisors to the molars. The lower arch is
+ * built in centric occlusion (overbite ≈ 2 mm, overjet ≈ 2 mm, molar cusps in contact) and the whole
+ * lower jaw is then turned open about the condylar axis into the rest position (freeway space):
+ * the incisal edges ≈ 3 mm apart, the molars ≈ 1–2 mm — the lips stay apart and the observer can fly
+ * in between the teeth. The alveolar crests lie ≈ 1 mm beyond the crown necks (cemento-enamel junction).
+ */
+
 /**
- * Upper dental arch = centre line of the maxillary alveolar process (left half from the midline).
- * Kept identical to the skeleton module's alveolar tube so the teeth sit in their sockets.
+ * Upper dental arch = centre line of the maxillary alveolar process (left half from the midline):
+ * the crown necks of the upper teeth stand on it, the skeleton's alveolar tube follows it exactly.
  */
 export const UPPER_ARCH: V3[] = [
-  [0.000, 1.5695, 0.0850], [0.010, 1.5695, 0.0828], [0.017, 1.5695, 0.0775], [0.0215, 1.5697, 0.0678],
-  [0.0245, 1.5700, 0.0560], [0.0263, 1.5702, 0.0440], [0.0268, 1.5705, 0.0330], [0.0250, 1.5712, 0.0250],
+  [0.000, 1.5677, 0.0840], [0.010, 1.5676, 0.0818], [0.017, 1.5682, 0.0765], [0.0215, 1.5682, 0.06685],
+  [0.0245, 1.5684, 0.0553], [0.0263, 1.5685, 0.0436], [0.0268, 1.5686, 0.0329], [0.0250, 1.5688, 0.0250],
 ];
-/** Skeleton's alveolar tube radius; our gum ridge covers it with ≥ 1 mm to spare. */
+/** Skeleton's alveolar tube radius (molars); our gum ridge covers it with ≥ 1 mm to spare. */
 export const UPPER_ALVEOLAR_R = 0.0062;
 
-/** Lower dental arch = mandibular alveolar crest of the skeleton module (left half). */
-export const LOWER_ARCH: V3[] = [
-  [0, 1.5380, 0.0788], [0.0095, 1.5382, 0.0766], [0.0165, 1.5387, 0.0710], [0.0205, 1.5392, 0.0613],
-  [0.0228, 1.5398, 0.0503], [0.0250, 1.5406, 0.0388], [0.0290, 1.5420, 0.0290], [0.0360, 1.5480, 0.0270],
+/**
+ * Alveolar bone line of an arch: the tooth line moved `lingual[i]` towards the tongue (horizontal
+ * inward normal) and vertically by sign · `dy[i]` (the tooth lines carry the centre of a thicker tube;
+ * a thinner one keeps its margin at the crown necks: the upper line moves down, the lower one up) —
+ * the front alveolar processes are thin and hug the incisor roots.
+ */
+function alveolarLine(arch: V3[], lingual: number[], dy: number[], sign: number): V3[] {
+  return arch.map((p, i) => {
+    const a = arch[Math.max(0, i - 1)], b = arch[Math.min(arch.length - 1, i + 1)];
+    const tx = b[0] - a[0], tz = b[2] - a[2], l = Math.hypot(tx, tz) || 1;
+    return [p[0] + (lingual[i] * tz) / l, p[1] + sign * dy[i], p[2] - (lingual[i] * tx) / l];
+  });
+}
+/**
+ * Upper alveolar process: radii along the control points (thin labial plate over the incisor roots)
+ * and its centre line; the alveolar margin stays ≈ 0.8 mm above the crown necks.
+ */
+export const UPPER_ALVEOLAR_RS = [0.0038, 0.0040, 0.0048, 0.0056, 0.0062, 0.0062, 0.0062, 0.0062];
+export const UPPER_ALVEOLAR_LINE: V3[] = alveolarLine(UPPER_ARCH,
+  [0.0010, 0.0009, 0.0006, 0.0002, 0, 0, 0, 0], [0.0016, 0.0015, 0.0010, 0.0004, 0, 0, 0, 0], -1);
+
+/**
+ * Jaw hinge: the condylar axis (mandibular fossae ≈ (±0.058, 1.608, 0.008) in the world, i.e.
+ * 1.596 in the layout frame) and the rest-position opening angle (≈ 3.7°).
+ */
+export const JAW = { pivot: [0, 1.596, 0.008] as V3, rest: 0.065 };
+/** Rotate a point of the closed (occlusion) lower jaw into the rest position (layout frame). */
+export function jawRest(p: V3, a = JAW.rest): V3 {
+  const dz = p[2] - JAW.pivot[2], dy = p[1] - JAW.pivot[1];
+  const c = Math.cos(a), s = Math.sin(a);
+  return [p[0], JAW.pivot[1] - dz * s + dy * c, JAW.pivot[2] + dz * c + dy * s];
+}
+/** Rotate a direction of the closed lower jaw into the rest position. */
+export function jawRestDir(v: V3, a = JAW.rest): V3 {
+  const c = Math.cos(a), s = Math.sin(a);
+  return [v[0], -v[2] * s + v[1] * c, v[2] * c + v[1] * s];
+}
+
+/**
+ * Lower dental arch in centric occlusion = mandibular alveolar crest line (left half): the lower
+ * incisal edges 2 mm above the upper ones and touching their lingual faces, the lower incisors'
+ * labial faces ≈ 2 mm behind the upper incisal edges (overbite / overjet ≈ 2 mm).
+ */
+export const LOWER_ARCH_OCC: V3[] = [
+  [0, 1.5410, 0.0815], [0.0095, 1.5412, 0.0793], [0.0165, 1.5419, 0.0736], [0.0205, 1.5426, 0.06357],
+  [0.0228, 1.5434, 0.05131], [0.0250, 1.5443, 0.03888], [0.0290, 1.5455, 0.0290], [0.0360, 1.5514, 0.0270],
 ];
+/** Lower dental arch in the rest position: the mandibular alveolar crest of the skeleton module. */
+export const LOWER_ARCH: V3[] = LOWER_ARCH_OCC.map((p) => jawRest(p));
+/** Mandibular alveolar crest (bone, rest position): radii along the control points and centre line. */
 export const LOWER_CREST_R = 0.0045;
+export const LOWER_CREST_RS = [0.0032, 0.0033, 0.0038, 0.0043, 0.0045, 0.0045, 0.0045, 0.0045];
+export const LOWER_CREST_LINE: V3[] = alveolarLine(LOWER_ARCH,
+  [0.0008, 0.0007, 0.0004, 0.0001, 0, 0, 0, 0], [0.0013, 0.0012, 0.0007, 0.0002, 0, 0, 0, 0], 1);
+
+/** Incisal edges / cusp tips of the upper teeth and of the lower teeth in occlusion (layout frame, I1 → M3). */
+export const UPPER_TIPS = [1.5525, 1.5533, 1.5532, 1.5540, 1.5547, 1.5553, 1.5555, 1.5557];
+export const LOWER_TIPS_OCC = [1.5545, 1.5550, 1.5543, 1.5551, 1.5556, 1.5562, 1.5565, 1.5567];
 
 export const MOUTH = {
   center: HEAD.mouthCenter,
-  /** Incisal edges: 6.4 mm apart so the observer can fly between the teeth. */
-  upperIncisalY: 1.5560,
-  lowerIncisalY: 1.5496,
-  /** Molar cusp tips (jaw opens around the TMJ, so the molars are closer together). */
-  upperMolarY: 1.5549,
-  lowerMolarY: 1.5515,
+  /** Incisal edges in the rest position (≈ 3 mm apart: the observer flies in between the teeth). */
+  upperIncisalY: UPPER_TIPS[0],
+  lowerIncisalY: jawRest([0, LOWER_TIPS_OCC[0], 0.0845])[1],
+  /** Molar cusp tips (the jaw opens around the TMJ, so the molars are closer together). */
+  upperMolarY: UPPER_TIPS[5],
+  lowerMolarY: jawRest([0, LOWER_TIPS_OCC[5], 0.040])[1],
   /** Main cavity (palatal vault above, floor/tongue below). */
   vault: { c: [0, 1.5555, 0.0560] as V3, r: [0.0240, 0.0130, 0.0310] as V3 },
   floor: { c: [0, 1.5470, 0.0540] as V3, r: [0.0270, 0.0105, 0.0285] as V3 },

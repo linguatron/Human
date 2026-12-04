@@ -119,6 +119,36 @@ export const storage = {
   },
 };
 
+/**
+ * Copy text to the clipboard: the async Clipboard API where allowed, otherwise a hidden textarea
+ * with execCommand('copy'). Resolves false when both are refused (the caller shows the text).
+ */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext !== false) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* permission / focus: try the fallback */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    const prev = document.activeElement as HTMLElement | null;
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    prev?.focus?.({ preventScroll: true });
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 let uid = 0;
 /** Unique id for aria / svg references. */
 export function nextId(prefix: string): string {
