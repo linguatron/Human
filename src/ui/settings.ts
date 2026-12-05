@@ -75,7 +75,7 @@ export class SettingsPanel {
     mode('autoScale', 'Автомасштаб', 'В тесных местах наблюдатель сам уменьшается', 'M', (on) => o.actions.setAutoScale(on));
     mode('headlamp', 'Фонарик', 'Свет «эндоскопа» внутри тела', 'F', (on) => o.actions.setHeadlamp(on));
     mode('minimap', 'Мини-карта', 'Положение наблюдателя на силуэте тела', 'V', (on) => o.setMinimap(on));
-    // «Озвучка» (no key): the browser's own speech synthesis; hidden where there is none
+    // «Озвучка» (no key): recorded narration (speech synthesis for texts without a recording); disabled where neither plays
     const voice = o.actions.narrationAvailable();
     mode('narration', 'Озвучка', voice
       ? 'Читать вслух карточку структуры (I), описание точки телепортации и остановки экскурсий'

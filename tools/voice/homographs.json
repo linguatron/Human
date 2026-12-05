@@ -1,0 +1,1154 @@
+{
+ "card:body_abdomen": {
+  "косые": "кос+ые",
+  "органы": "+органы"
+ },
+ "card:body_ankle": {
+  "стопы": "стоп+ы"
+ },
+ "card:body_axilla": {
+  "спины": "спин+ы"
+ },
+ "card:body_back": {
+  "спины": "спин+ы"
+ },
+ "card:body_biceps": {
+  "плеча": "плеч+а"
+ },
+ "card:body_cheek": {
+  "лица": "лиц+а",
+  "щеки": "щек+и"
+ },
+ "card:body_chin": {
+  "лица": "лиц+а"
+ },
+ "card:body_deltoid": {
+  "плеча": "плеч+а"
+ },
+ "card:body_face": {
+  "лица": "лиц+а"
+ },
+ "card:body_flank": {
+  "волокна": "вол+окна",
+  "косой": "кос+ой",
+  "косые": "кос+ые"
+ },
+ "card:body_foot": {
+  "стопы": "стоп+ы"
+ },
+ "card:body_forehead": {
+  "черепа": "ч+ерепа"
+ },
+ "card:body_heel": {
+  "стопы": "стоп+ы"
+ },
+ "card:body_hip": {
+  "вертел": "в+ертел"
+ },
+ "card:body_jaw": {
+  "лица": "лиц+а",
+  "черепа": "ч+ерепа"
+ },
+ "card:body_lips": {
+  "губы": "г+убы"
+ },
+ "card:body_lower_back": {
+  "спины": "спин+ы"
+ },
+ "card:body_nose": {
+  "ноздри": "ноздр+и"
+ },
+ "card:body_occiput": {
+  "головы": "голов+ы"
+ },
+ "card:body_perineum": {
+  "органы": "+органы"
+ },
+ "card:body_scalp": {
+  "головы": "голов+ы",
+  "лица": "лиц+а",
+  "черепа": "ч+ерепа"
+ },
+ "card:body_scapula": {
+  "спины": "спин+ы"
+ },
+ "card:body_shin": {
+  "ноги": "ног+и"
+ },
+ "card:body_sole": {
+  "стопы": "стоп+ы"
+ },
+ "card:body_temple": {
+  "головы": "голов+ы",
+  "черепа": "ч+ерепа"
+ },
+ "card:body_thigh": {
+  "бедра": "бедр+а",
+  "ноги": "ног+и"
+ },
+ "card:body_toes": {
+  "стопы": "стоп+ы"
+ },
+ "card:body_triceps": {
+  "плеча": "плеч+а"
+ },
+ "card:cardio_aortic_arch": {
+  "дуги": "дуг+и"
+ },
+ "card:cardio_ata": {
+  "стопы": "стоп+ы"
+ },
+ "card:cardio_bct": {
+  "дуги": "дуг+и"
+ },
+ "card:cardio_bcv_l": {
+  "дуги": "дуг+и",
+  "полую": "п+олую"
+ },
+ "card:cardio_bcv_r": {
+  "полую": "п+олую"
+ },
+ "card:cardio_bra": {
+  "плеча": "плеч+а"
+ },
+ "card:cardio_cca_l": {
+  "дуги": "дуг+и"
+ },
+ "card:cardio_cca_r": {
+  "дуги": "дуг+и"
+ },
+ "card:cardio_celiac": {
+  "железу": "желез+у"
+ },
+ "card:cardio_cia_l": {
+  "полой": "п+олой"
+ },
+ "card:cardio_cia_r": {
+  "полой": "п+олой"
+ },
+ "card:cardio_civ_l": {
+  "ноги": "ног+и",
+  "полую": "п+олую"
+ },
+ "card:cardio_civ_r": {
+  "ноги": "ног+и",
+  "полую": "п+олую"
+ },
+ "card:cardio_cs": {
+  "полой": "п+олой"
+ },
+ "card:cardio_eca_l": {
+  "головы": "голов+ы"
+ },
+ "card:cardio_eca_r": {
+  "головы": "голов+ы"
+ },
+ "card:cardio_fem_a": {
+  "бедра": "бедр+а"
+ },
+ "card:cardio_fem_v": {
+  "бедра": "бедр+а",
+  "паху": "пах+у"
+ },
+ "card:cardio_fossa_ovalis": {
+  "стороны": "сторон+ы"
+ },
+ "card:cardio_hepatic_v": {
+  "полую": "п+олую"
+ },
+ "card:cardio_ias": {
+  "окна": "окн+а"
+ },
+ "card:cardio_ica_l": {
+  "черепа": "ч+ерепа"
+ },
+ "card:cardio_ica_r": {
+  "черепа": "ч+ерепа"
+ },
+ "card:cardio_iia": {
+  "органы": "+органы",
+  "стороны": "сторон+ы"
+ },
+ "card:cardio_ijv_l": {
+  "черепа": "ч+ерепа"
+ },
+ "card:cardio_ijv_r": {
+  "черепа": "ч+ерепа"
+ },
+ "card:cardio_ivc": {
+  "органов": "+органов",
+  "полая": "п+олая"
+ },
+ "card:cardio_lca": {
+  "третей": "трет+ей"
+ },
+ "card:cardio_lga": {
+  "кривизны": "кривизн+ы"
+ },
+ "card:cardio_lig_arteriosum": {
+  "дуги": "дуг+и"
+ },
+ "card:cardio_pv_rs": {
+  "долей": "дол+ей",
+  "полой": "п+олой"
+ },
+ "card:cardio_ra": {
+  "полой": "п+олой",
+  "полые": "п+олые"
+ },
+ "card:cardio_raa": {
+  "полые": "п+олые",
+  "ушка": "ушк+а"
+ },
+ "card:cardio_renal_a_r": {
+  "полой": "п+олой"
+ },
+ "card:cardio_renal_v_l": {
+  "полую": "п+олую"
+ },
+ "card:cardio_renal_v_r": {
+  "полой": "п+олой"
+ },
+ "card:cardio_rpa": {
+  "долей": "дол+ей",
+  "полой": "п+олой"
+ },
+ "card:cardio_sca_l": {
+  "дуги": "дуг+и"
+ },
+ "card:cardio_splenic_a": {
+  "железы": "желез+ы"
+ },
+ "card:cardio_svc": {
+  "головы": "голов+ы",
+  "полая": "п+олая"
+ },
+ "card:dig_adrenal": {
+  "железа": "желез+а"
+ },
+ "card:dig_appendix": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_ascending_colon": {
+  "воды": "вод+ы",
+  "кишки": "кишк+и",
+  "соли": "с+оли"
+ },
+ "card:dig_bile_duct": {
+  "железы": "желез+ы",
+  "кишки": "кишк+и"
+ },
+ "card:dig_bladder": {
+  "мочу": "моч+у",
+  "орган": "+орган",
+  "полый": "п+олый"
+ },
+ "card:dig_cardia": {
+  "замок": "зам+ок"
+ },
+ "card:dig_cecum": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_descending_colon": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_duodenum": {
+  "белки": "белк+и",
+  "кишки": "кишк+и"
+ },
+ "card:dig_gum": {
+  "десны": "десн+ы"
+ },
+ "card:dig_ileocecal_valve": {
+  "губы": "г+убы",
+  "кишки": "кишк+и"
+ },
+ "card:dig_ileum": {
+  "кислоты": "кисл+оты",
+  "кишки": "кишк+и",
+  "петли": "п+етли"
+ },
+ "card:dig_jejunum": {
+  "кишки": "кишк+и",
+  "петли": "п+етли"
+ },
+ "card:dig_kidney_left": {
+  "мочи": "моч+и",
+  "мочу": "моч+у",
+  "орган": "+орган"
+ },
+ "card:dig_kidney_right": {
+  "ворота": "вор+ота"
+ },
+ "card:dig_liver_caudate": {
+  "ворот": "вор+от",
+  "полой": "п+олой",
+  "полую": "п+олую"
+ },
+ "card:dig_liver_quadrate": {
+  "ворот": "вор+от",
+  "кишки": "кишк+и"
+ },
+ "card:dig_liver_right": {
+  "белки": "белк+и",
+  "железа": "желез+а"
+ },
+ "card:dig_mouth_opening": {
+  "губы": "г+убы"
+ },
+ "card:dig_oral_cavity": {
+  "пары": "п+ары"
+ },
+ "card:dig_pancreas": {
+  "ворот": "вор+от",
+  "железа": "желез+а",
+  "железы": "желез+ы",
+  "кишки": "кишк+и"
+ },
+ "card:dig_papilla": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_pylorus": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_rectum": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_renal_pelvis": {
+  "ворот": "вор+от",
+  "моча": "моч+а"
+ },
+ "card:dig_sigmoid": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_soft_palate": {
+  "края": "кр+ая"
+ },
+ "card:dig_spleen": {
+  "орган": "+орган"
+ },
+ "card:dig_stomach_body": {
+  "кривизны": "кривизн+ы"
+ },
+ "card:dig_taenia": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_tongue": {
+  "орган": "+орган"
+ },
+ "card:dig_transverse_colon": {
+  "кишки": "кишк+и"
+ },
+ "card:dig_ureter": {
+  "волны": "в+олны",
+  "моча": "моч+а",
+  "мочу": "моч+у"
+ },
+ "card:dig_vestibule": {
+  "железа": "желез+а",
+  "щеки": "щек+и"
+ },
+ "card:ear_chorda_tympani": {
+  "волокна": "вол+окна"
+ },
+ "card:ear_cochlea": {
+  "орган": "+орган",
+  "стоит": "сто+ит"
+ },
+ "card:ear_semicircular": {
+  "головы": "голов+ы"
+ },
+ "card:ear_vestibule": {
+  "головы": "голов+ы"
+ },
+ "card:ear_vestibulocochlear_nerve": {
+  "волокон": "вол+окон",
+  "головы": "голов+ы",
+  "органа": "+органа"
+ },
+ "card:endo_parathyroid": {
+  "долей": "дол+ей"
+ },
+ "card:eye_ciliary": {
+  "волокна": "вол+окна"
+ },
+ "card:eye_lacrimal_gland": {
+  "железа": "желез+а"
+ },
+ "card:eye_lens": {
+  "волокна": "вол+окна",
+  "клетки-волокна": "кл+етки-вол+окна",
+  "ядра": "+ядра"
+ },
+ "card:eye_macula": {
+  "пятна": "пятн+а"
+ },
+ "card:eye_oblique_inferior": {
+  "головы": "голов+ы",
+  "косая": "кос+ая",
+  "косые": "кос+ые"
+ },
+ "card:eye_oblique_superior": {
+  "косая": "кос+ая"
+ },
+ "card:eye_optic_disc": {
+  "волокон": "вол+окон"
+ },
+ "card:eye_optic_nerve": {
+  "волокон": "вол+окон"
+ },
+ "card:eye_rectus_inferior": {
+  "кольца": "кольц+а"
+ },
+ "card:eye_rectus_superior": {
+  "кольца": "кольц+а"
+ },
+ "card:eye_sclera": {
+  "белок": "бел+ок",
+  "волокон": "вол+окон"
+ },
+ "card:eye_trochlea": {
+  "косой": "кос+ой"
+ },
+ "card:eye_vitreous": {
+  "воды": "вод+ы",
+  "волокон": "вол+окон",
+  "кислоты": "кислот+ы"
+ },
+ "card:eye_zonule": {
+  "волокна": "вол+окна",
+  "волокон": "вол+окон"
+ },
+ "card:lym_bronchomediastinal_trunk": {
+  "органов": "+органов",
+  "сердца": "с+ердца"
+ },
+ "card:lym_cisterna": {
+  "начало": "нач+ало"
+ },
+ "card:lym_duct_valve": {
+  "сердца": "с+ердца"
+ },
+ "card:lym_efferent": {
+  "ворот": "вор+от"
+ },
+ "card:lym_intestinal_trunk": {
+  "непарный": "неп+арный",
+  "органов": "+органов"
+ },
+ "card:lym_jugular_trunk": {
+  "головы": "голов+ы"
+ },
+ "card:lym_lumbar_trunk": {
+  "органов": "+органов"
+ },
+ "card:lym_nodes_axillary": {
+  "руки": "рук+и",
+  "спины": "спин+ы"
+ },
+ "card:lym_nodes_cervical": {
+  "головы": "голов+ы",
+  "черепа": "ч+ерепа"
+ },
+ "card:lym_nodes_iliac": {
+  "органов": "+органов"
+ },
+ "card:lym_nodes_inguinal": {
+  "органов": "+органов"
+ },
+ "card:lym_nodes_lumbar": {
+  "полой": "п+олой"
+ },
+ "card:lym_nodes_mediastinal": {
+  "дуги": "дуг+и",
+  "сердца": "с+ердца"
+ },
+ "card:lym_nodes_mesenteric": {
+  "тела": "т+ела"
+ },
+ "card:lym_nodes_submandibular": {
+  "лица": "лиц+а"
+ },
+ "card:lym_nodes_tracheobronchial": {
+  "ворот": "вор+от",
+  "сердца": "с+ердца",
+  "углах": "угл+ах"
+ },
+ "card:lym_right_duct": {
+  "головы": "голов+ы",
+  "руки": "рук+и"
+ },
+ "card:lym_subclavian_trunk": {
+  "руки": "рук+и"
+ },
+ "card:lym_thoracic_duct": {
+  "головы": "голов+ы",
+  "органов": "+органов",
+  "руки": "рук+и",
+  "тела": "т+ела"
+ },
+ "card:lym_thymus": {
+  "дуги": "дуг+и",
+  "железа": "желез+а",
+  "орган": "+орган"
+ },
+ "card:mus_buccinator": {
+  "щеки": "щек+и"
+ },
+ "card:mus_corrugator": {
+  "дуги": "дуг+и"
+ },
+ "card:mus_frontalis": {
+  "волокнами": "вол+окнами",
+  "волокон": "вол+окон",
+  "глаза": "гл+аза"
+ },
+ "card:mus_galea": {
+  "головы": "голов+ы",
+  "черепа": "ч+ерепа"
+ },
+ "card:mus_masseter": {
+  "дуги": "дуг+и",
+  "тела": "т+ела",
+  "третей": "трет+ей",
+  "уха": "+уха"
+ },
+ "card:mus_mylohyoid": {
+  "волокна": "вол+окна"
+ },
+ "card:mus_nasalis": {
+  "ноздри": "н+оздри"
+ },
+ "card:mus_omohyoid": {
+  "петля": "петл+я"
+ },
+ "card:mus_orbicularis_oculi": {
+  "веках": "в+еках",
+  "веки": "в+еки",
+  "волокон": "вол+окон",
+  "глаза": "гл+аза",
+  "слезы": "слез+ы"
+ },
+ "card:mus_orbicularis_oris": {
+  "волокна": "вол+окна"
+ },
+ "card:mus_platysma": {
+  "лица": "лиц+а"
+ },
+ "card:mus_pterygoid_lateral": {
+  "крыла": "крыл+а"
+ },
+ "card:mus_pterygoid_medial": {
+  "петлю": "петл+ю"
+ },
+ "card:mus_risorius": {
+  "щеки": "щек+и"
+ },
+ "card:mus_splenius_capitis": {
+  "головы": "голов+ы"
+ },
+ "card:mus_sternohyoid": {
+  "петля": "петл+я",
+  "тела": "т+ела"
+ },
+ "card:mus_thyrohyoid": {
+  "волокна": "вол+окна",
+  "косой": "кос+ой",
+  "рогу": "р+огу"
+ },
+ "card:mus_zygomaticus_major": {
+  "глаза": "гл+аза"
+ },
+ "card:musc_achilles": {
+  "тела": "т+ела"
+ },
+ "card:musc_adductor_longus": {
+  "бедра": "бедр+а",
+  "тела": "т+ела"
+ },
+ "card:musc_adductor_magnus": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_biceps_femoris": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_ecrb": {
+  "места": "м+еста",
+  "начала": "нач+ала"
+ },
+ "card:musc_external_intercostal": {
+  "волокна": "вол+окна",
+  "ребра": "ребр+а"
+ },
+ "card:musc_external_oblique": {
+  "волокна": "вол+окна",
+  "косая": "кос+ая"
+ },
+ "card:musc_gluteus_maximus": {
+  "тела": "т+ела"
+ },
+ "card:musc_gluteus_medius": {
+  "крыла": "крыл+а"
+ },
+ "card:musc_gluteus_minimus": {
+  "крыле": "крыл+е"
+ },
+ "card:musc_gracilis": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_inguinal_ligament": {
+  "косой": "кос+ой"
+ },
+ "card:musc_internal_oblique": {
+  "волокна": "вол+окна",
+  "косая": "кос+ая"
+ },
+ "card:musc_it_tract": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_latissimus": {
+  "гребли": "гр+ебли",
+  "спины": "спин+ы"
+ },
+ "card:musc_longissimus": {
+  "спины": "спин+ы"
+ },
+ "card:musc_pectineus": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_popliteus": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_psoas_major": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_rectus_femoris": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_rectus_sheath": {
+  "косой": "кос+ой"
+ },
+ "card:musc_sartorius": {
+  "бедра": "бедр+а",
+  "тела": "т+ела"
+ },
+ "card:musc_semimembranosus": {
+  "начало": "нач+ало"
+ },
+ "card:musc_semitendinosus": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_serratus_anterior": {
+  "косой": "кос+ой",
+  "спины": "спин+ы"
+ },
+ "card:musc_skeletal_muscle": {
+  "волокон": "вол+окон"
+ },
+ "card:musc_tendon": {
+  "волокон": "вол+окон"
+ },
+ "card:musc_teres_major": {
+  "спины": "спин+ы"
+ },
+ "card:musc_tfl": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_thoracolumbar_fascia": {
+  "косая": "кос+ая",
+  "спины": "спин+ы"
+ },
+ "card:musc_transversus": {
+  "волокнами": "вол+окнами"
+ },
+ "card:musc_trapezius": {
+  "парной": "п+арной",
+  "спины": "спин+ы"
+ },
+ "card:musc_triceps": {
+  "третей": "трет+ей"
+ },
+ "card:musc_vastus_intermedius": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_vastus_lateralis": {
+  "бедра": "бедр+а"
+ },
+ "card:musc_vastus_medialis": {
+  "бедра": "бедр+а",
+  "волокна": "вол+окна"
+ },
+ "card:nerv_angular_gyrus": {
+  "письма": "письм+а"
+ },
+ "card:nerv_anterior_commissure": {
+  "волокон": "вол+окон"
+ },
+ "card:nerv_anterior_perforated": {
+  "ядра": "+ядра"
+ },
+ "card:nerv_calcarine_sulcus": {
+  "полюса": "п+олюса"
+ },
+ "card:nerv_corpus_callosum": {
+  "волокон": "вол+окон"
+ },
+ "card:nerv_femoral": {
+  "бедра": "бедр+а"
+ },
+ "card:nerv_fornix": {
+  "волокон": "вол+окон"
+ },
+ "card:nerv_fourth_ventricle": {
+  "ядра": "+ядра"
+ },
+ "card:nerv_infundibular_recess": {
+  "волокна": "вол+окна",
+  "ядер": "+ядер"
+ },
+ "card:nerv_interthalamic_adhesion": {
+  "волокон": "вол+окон"
+ },
+ "card:nerv_intraparietal_sulcus": {
+  "числа": "ч+исла"
+ },
+ "card:nerv_median": {
+  "ночам": "ноч+ам"
+ },
+ "card:nerv_medulla": {
+  "ядра": "+ядра"
+ },
+ "card:nerv_middle_frontal_gyrus": {
+  "головы": "голов+ы"
+ },
+ "card:nerv_optic_chiasm": {
+  "волокна": "вол+окна"
+ },
+ "card:nerv_optic_nerve": {
+  "волокон": "вол+окон"
+ },
+ "card:nerv_optic_tract": {
+  "волокон": "вол+окон"
+ },
+ "card:nerv_parietal_lobe": {
+  "губы": "г+убы"
+ },
+ "card:nerv_pineal": {
+  "железа": "желез+а"
+ },
+ "card:nerv_pituitary": {
+  "железа": "желез+а"
+ },
+ "card:nerv_pons": {
+  "ядра": "+ядра"
+ },
+ "card:nerv_posterior_commissure": {
+  "волокна": "вол+окна",
+  "волокон": "вол+окон",
+  "ядер": "+ядер"
+ },
+ "card:nerv_sciatic": {
+  "бедра": "бедр+а"
+ },
+ "card:nerv_superior_frontal_gyrus": {
+  "полюса": "п+олюса"
+ },
+ "card:nerv_sympathetic": {
+  "непарный": "неп+арный"
+ },
+ "card:nerv_temporal_pole": {
+  "полюсов": "полюс+ов"
+ },
+ "card:nerv_thalamus": {
+  "парное": "п+арное",
+  "ядрах": "+ядрах"
+ },
+ "card:nerv_vagus": {
+  "волокон": "вол+окон",
+  "органов": "+органов"
+ },
+ "card:resp_adenoid": {
+  "кольца": "кольц+а"
+ },
+ "card:resp_diaphragm": {
+  "стоит": "сто+ит"
+ },
+ "card:resp_frontal_sinus": {
+  "долей": "дол+ей"
+ },
+ "card:resp_laryngopharynx": {
+  "начала": "нач+ала"
+ },
+ "card:resp_lung_l_lower": {
+  "косой": "кос+ой"
+ },
+ "card:resp_lung_l_upper": {
+  "косой": "кос+ой"
+ },
+ "card:resp_lung_r_lower": {
+  "долей": "дол+ей",
+  "косой": "кос+ой"
+ },
+ "card:resp_lung_r_middle": {
+  "долей": "дол+ей",
+  "косой": "кос+ой"
+ },
+ "card:resp_lung_r_upper": {
+  "косой": "кос+ой",
+  "места": "м+еста"
+ },
+ "card:resp_nasopharynx": {
+  "черепа": "ч+ерепа"
+ },
+ "card:resp_olfactory": {
+  "запах": "з+апах"
+ },
+ "card:resp_thyroid_gland": {
+  "долей": "дол+ей",
+  "железа": "желез+а"
+ },
+ "card:resp_vocal_folds": {
+  "голоса": "г+олоса"
+ },
+ "card:skel_acetabulum": {
+  "веса": "в+еса"
+ },
+ "card:skel_calcaneus": {
+  "стопы": "стоп+ы"
+ },
+ "card:skel_clavicle": {
+  "руки": "рук+и"
+ },
+ "card:skel_cranium": {
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_femur": {
+  "бедра": "бедр+а",
+  "вертел": "в+ертел"
+ },
+ "card:skel_fibula": {
+  "веса": "в+еса"
+ },
+ "card:skel_frontal": {
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_humerus": {
+  "плеча": "плеч+а"
+ },
+ "card:skel_hyoid": {
+  "глотке": "глотк+е"
+ },
+ "card:skel_ilium": {
+  "боку": "бок+у"
+ },
+ "card:skel_mandible": {
+  "лица": "лиц+а",
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_manubrium": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_maxilla": {
+  "лица": "лиц+а"
+ },
+ "card:skel_metatarsals": {
+  "стопы": "стоп+ы"
+ },
+ "card:skel_nasal_bone": {
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_occipital": {
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_orbit": {
+  "семью": "семь+ю",
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_parietal": {
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_phalanges_foot": {
+  "стопы": "стоп+ы"
+ },
+ "card:skel_radius": {
+  "стороны": "сторон+ы"
+ },
+ "card:skel_rib_10": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_rib_2": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_rib_8": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_rib_9": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_sacrum": {
+  "пятью": "пять+ю"
+ },
+ "card:skel_sphenoid": {
+  "черепа": "ч+ерепа"
+ },
+ "card:skel_tarsals": {
+  "стопы": "стоп+ы"
+ },
+ "card:skel_temporal": {
+  "органы": "+органы"
+ },
+ "card:skel_ulna": {
+  "стороны": "сторон+ы"
+ },
+ "card:skel_v_c2": {
+  "головы": "голов+ы"
+ },
+ "card:skel_v_t1": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t10": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t11": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t12": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t2": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t3": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t4": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t5": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t6": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t7": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t8": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_v_t9": {
+  "ребра": "ребр+а"
+ },
+ "card:skel_zygomatic": {
+  "щеки": "щек+и"
+ },
+ "intro:breath": {
+  "ноздри": "ноздр+и",
+  "ноздрю": "ноздр+ю"
+ },
+ "intro:coronary": {
+  "органов": "+органов"
+ },
+ "intro:food": {
+  "кишки": "кишк+и"
+ },
+ "intro:intestine": {
+  "кишки": "кишк+и",
+  "петли": "п+етли"
+ },
+ "poi:body_eye_closeup": {
+  "веки": "в+еки"
+ },
+ "poi:body_hand_closeup": {
+  "руки": "рук+и"
+ },
+ "poi:body_palm": {
+  "руки": "рук+и"
+ },
+ "poi:cardio_aortic_arch": {
+  "дуги": "дуг+и"
+ },
+ "poi:cardio_femoral": {
+  "бедра": "бедр+а"
+ },
+ "poi:cardio_heart_front": {
+  "полая": "п+олая"
+ },
+ "poi:cardio_heart_outside": {
+  "сердца": "с+ердца"
+ },
+ "poi:cardio_ivc": {
+  "полая": "п+олая"
+ },
+ "poi:cardio_ra": {
+  "полые": "п+олые"
+ },
+ "poi:dig_appendix": {
+  "начало": "нач+ало"
+ },
+ "poi:dig_kidneys": {
+  "орган": "+орган"
+ },
+ "poi:ear_cochlea": {
+  "органа": "+органа"
+ },
+ "poi:ear_middle": {
+  "уха": "+уха"
+ },
+ "poi:ear_semicircular": {
+  "органы": "+органы",
+  "уха": "+уха"
+ },
+ "poi:endo_overview": {
+  "железа": "желез+а"
+ },
+ "poi:endo_pancreas": {
+  "железа": "желез+а",
+  "петли": "петл+и"
+ },
+ "poi:endo_pineal": {
+  "тела": "т+ела"
+ },
+ "poi:endo_thyroid": {
+  "железа": "желез+а"
+ },
+ "poi:eye_anterior_chamber": {
+  "глаза": "гл+аза"
+ },
+ "poi:eye_inside": {
+  "глаза": "гл+аза"
+ },
+ "poi:eye_outside": {
+  "веками": "в+еками"
+ },
+ "poi:heart_lv": {
+  "сердца": "с+ердца"
+ },
+ "poi:lym_axilla": {
+  "руки": "рук+и"
+ },
+ "poi:lym_inguinal": {
+  "бедра": "бедр+а"
+ },
+ "poi:lym_neck": {
+  "головы": "голов+ы",
+  "черепа": "ч+ерепа"
+ },
+ "poi:lym_overview": {
+  "органам": "+органам",
+  "паху": "пах+у"
+ },
+ "poi:lym_thymus": {
+  "долей": "дол+ей",
+  "дуги": "дуг+и",
+  "железа": "желез+а"
+ },
+ "poi:mus_back": {
+  "спины": "спин+ы"
+ },
+ "poi:mus_overview": {
+  "тела": "т+ела"
+ },
+ "poi:mus_thigh": {
+  "бедра": "бедр+а"
+ },
+ "poi:muscles_face": {
+  "глаза": "гл+аза",
+  "черепа": "ч+ерепа"
+ },
+ "poi:nerv_brachial_plexus": {
+  "руки": "рук+и"
+ },
+ "poi:nerv_brain_base": {
+  "полюса": "полюс+а"
+ },
+ "poi:nerv_cerebellum": {
+  "долями": "дол+ями"
+ },
+ "poi:nerv_sciatic": {
+  "бедра": "бедр+а",
+  "тела": "т+ела"
+ },
+ "poi:nose_entry": {
+  "ноздрю": "ноздр+ю",
+  "ноздря": "ноздр+я"
+ },
+ "poi:outside_back": {
+  "спины": "спин+ы"
+ },
+ "poi:outside_face": {
+  "ноздри": "н+оздри"
+ },
+ "poi:outside_xray": {
+  "органы": "+органы"
+ },
+ "poi:resp_frontal_sinus": {
+  "долями": "дол+ями"
+ },
+ "poi:resp_lungs": {
+  "косой": "кос+ой",
+  "органы": "+органы",
+  "сердца": "с+ердца"
+ },
+ "poi:resp_nasopharynx": {
+  "трубы": "труб+ы"
+ },
+ "poi:skel_full": {
+  "поясами": "пояс+ами"
+ },
+ "poi:skel_knee": {
+  "тела": "т+ела"
+ },
+ "poi:skel_pelvis": {
+  "органы": "+органы"
+ },
+ "poi:skel_skull_base": {
+  "черепа": "ч+ерепа"
+ },
+ "poi:trachea": {
+  "кольца": "к+ольца"
+ },
+ "stop:coronary#2": {
+  "органов": "+органов"
+ },
+ "stop:eye#2": {
+  "глаза": "гл+аза"
+ },
+ "stop:eye#3": {
+  "глаза": "гл+аза"
+ },
+ "stop:eye#6": {
+  "глаза": "гл+аза"
+ },
+ "stop:eye#7": {
+  "глаза": "гл+аза"
+ },
+ "stop:food#1": {
+  "губы": "г+убы"
+ },
+ "stop:food#12": {
+  "белки": "белк+и"
+ },
+ "stop:food#13": {
+  "кишки": "кишк+и"
+ },
+ "stop:food#9": {
+  "белки": "белк+и"
+ },
+ "stop:hearing#6": {
+  "орган": "+орган"
+ },
+ "stop:heart_small#1": {
+  "органов": "+органов"
+ },
+ "stop:intestine#1": {
+  "белки": "белк+и",
+  "кишки": "кишк+и"
+ },
+ "stop:intestine#3": {
+  "кишки": "кишк+и"
+ },
+ "stop:systemic#6": {
+  "органам": "+органам"
+ }
+}
