@@ -67,6 +67,26 @@ export function kbds(keys: string[], chord = false): DocumentFragment {
   return f;
 }
 
+/**
+ * Keyboard wording and its touch counterpart side by side; the stylesheet shows one of them
+ * (`.hv-k-only` / `.hv-t-only`, by `.hv-touch` on the overlay root).
+ */
+export function byInput(keys: Child[], touch: Child[]): DocumentFragment {
+  const f = document.createDocumentFragment();
+  f.append(h('span', { class: 'hv-k-only' }, ...keys), h('span', { class: 'hv-t-only' }, ...touch));
+  return f;
+}
+
+/** Gesture names as pills («Палец слева», «▲ / ▼»): the touch counterpart of kbds(). */
+export function gestureCaps(keys: string[]): DocumentFragment {
+  const f = document.createDocumentFragment();
+  keys.forEach((k, i) => {
+    if (i > 0) f.appendChild(h('span', { class: 'hv-kbd-sep', 'aria-hidden': 'true' }, '/'));
+    f.appendChild(h('span', { class: 'hv-gesture' }, k));
+  });
+  return f;
+}
+
 /** Elements that can take keyboard focus inside `root` (visible ones only). */
 export function focusables(root: Element): HTMLElement[] {
   const sel = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -99,6 +119,20 @@ export function isTyping(e: Event): boolean {
     return type !== 'checkbox' && type !== 'radio' && type !== 'button' && type !== 'range';
   }
   return false;
+}
+
+/**
+ * Input environment of the overlay (set by UI.setInputMode). In touch mode panels do not move the
+ * focus into text fields (that would pop up the on-screen keyboard) and keyboard hints give way to
+ * touch wording; `touchOnly`: the device has no fine pointer (no keyboard hints at all).
+ */
+export const inputEnv = { touch: false, touchOnly: false };
+
+/** Focus a text field — unless the on-screen keyboard would cover the panel (touch mode). */
+export function focusField(el: HTMLElement, select = false): void {
+  if (inputEnv.touch) return;
+  el.focus({ preventScroll: true });
+  if (select && el instanceof HTMLInputElement) el.select();
 }
 
 let reducedMotion: MediaQueryList | null | undefined;

@@ -455,10 +455,10 @@ export class QuizSession {
 
   /** Second hint: the teleport point it is seen from (a path view: the nearest point). */
   private poiHint(v: SurveyView, poi: Poi | null): string {
-    if (!poi) return 'Цель лежит на маршруте одной из экскурсий (G).';
+    if (!poi) return 'Цель лежит на маршруте одной из экскурсий («Экскурсии», G).';
     return v.src.kind === 'poi'
-      ? `Цель видна из точки телепортации «${poi.name}» (меню T).`
-      : `Ближайшая точка телепортации — «${poi.name}» (меню T); оттуда долетите до цели.`;
+      ? `Цель видна из точки телепортации «${poi.name}» (меню «Телепорт», T).`
+      : `Ближайшая точка телепортации — «${poi.name}» (меню «Телепорт», T); оттуда долетите до цели.`;
   }
 
   private beginQuestion(): void {

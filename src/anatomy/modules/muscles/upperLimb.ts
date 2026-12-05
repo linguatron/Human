@@ -9,10 +9,10 @@
  * superficial muscle covers them. Tendons run from the end of the bellies to their insertions.
  * Each region is one group (util.ts assemble): one skin clip and one set of corridors per group.
  */
-import type { M3, SdfNode, V3 } from '../../../sdf/types';
+import type { FiberSpec, M3, SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { LIMBS, handLayout } from '../../landmarks';
-import { skinBackZ } from '../skeleton/shoulder';
+import { skinBackZ, HUMERAL_HEAD_R } from '../skeleton/shoulder';
 import { ribcageBackZ } from '../skeleton/thorax';
 import {
   add, sub, mul, norm, lerp, cross, dot, limbFrame, wedge, axisBelly, axisCone, spindle, roundSpindle, tendon,
@@ -111,6 +111,8 @@ interface SectorOpts {
   /** label copy out of these envelopes (muscles lying on top) */
   under?: SdfNode[];
   tendons?: SdfNode[];
+  /** Fibre direction (default 'each': the belly along the limb axis). */
+  fb?: FiberSpec;
 }
 
 /** Mean skin radius (m) along a limb segment, sampled from the body hull (s = 0, 0.1, … 1). */
@@ -148,7 +150,7 @@ function sector(label: string, F: LimbFrame, key: string, s0: number, s1: number
   for (const u of o.under ?? []) labelParts.push(S.neg(u));
   // the label copy: the belly alone (neighbouring bellies barely overlap), inside the deep cone if any
   const core = o.deep ? S.inter(geom[0], o.deep) : geom[0];
-  return muscle(label, geom, { labelParts, tendons: o.tendons, core });
+  return muscle(label, geom, { labelParts, tendons: o.tendons, core, fb: o.fb });
 }
 
 // ───────────────────────── shoulder ─────────────────────────
@@ -162,9 +164,19 @@ function shoulder(sk: SkinRegions, segs: Seg[], chestSegs: Seg[]): { nodes: SdfN
   const inPt = add(SH, mul(UA.dir(90), 0.03));
   const ant = plane3(clav, T, add(clav, [-0.03, 0.0, -0.05]), inPt, GAP);
   const post = plane3(spine, T, add(spine, [-0.03, 0, 0.05]), inPt, GAP);
-  const top = plane3([0.1100, 1.4560, 0.0320], [0.1720, 1.4650, -0.0170], [0.1100, 1.4330, -0.0740], add(SH, [0.03, -0.04, 0]), GAP);
-  const hollow = S.ellipsoid(add(SH, mul(UA.d, 0.010)), [0.031, 0.052, 0.036], { m });
-  const delt = muscle('musc_deltoid', [cap, ant, post, top, S.neg(hollow)], { k: 0.004, core: S.inter(cap, ant, post) });
+  // (its origin: the front of the lateral clavicle, the lateral margin of the acromion, the spine of the
+  // scapula — the upper border lies level with the top of the acromion, which stays bare)
+  const top = plane3([0.1100, 1.4530, 0.0360], [0.1820, 1.4560, -0.0190], [0.1100, 1.4330, -0.0740], add(SH, [0.03, -0.04, 0]), GAP);
+  // the space under it: the humeral head, the greater tubercle and the surgical neck grown by the
+  // subacromial (subdeltoid) bursa and the cuff tendons, 3.5 mm — the deltoid covers the head from the
+  // clavicle and the acromion down (the skin over the front of the shoulder is only ≈ 18 mm above the
+  // head: a looser hollow left the top of the head bare between the clavicle and the deltoid)
+  const hollow = S.smooth(0.008,
+    S.sphere(SH, HUMERAL_HEAD_R + 0.0035),
+    S.sphere(HUM.greaterTubercle, 0.0125 + 0.0035),
+    S.cone(HP(SH, 0.012, 0.006, 0), HP(SH, 0.080, 0.004, 0.001), 0.0170 + 0.0035, 0.0118 + 0.0040));
+  // (its fibres converge on the deltoid tuberosity: the fan's centre 25 mm beyond it, down the arm)
+  const delt = muscle('musc_deltoid', [cap, ant, post, top, S.neg(hollow)], { k: 0.004, core: S.inter(cap, ant, post, top, S.neg(hollow)), fb: S.fan(add(T, mul(UA.d, 0.025))) });
   const deltEnv = envOf(delt);
 
   // rotator cuff and teres major (under the trapezius / deltoid)
@@ -238,7 +250,8 @@ function armAndForearm(sk: SkinRegions, segs: Seg[], deltEnv: SdfNode): SdfNode[
   const epl = muscle('musc_epl', [spindle(FA.at(0.36, 125, 0.008), FA.at(0.74, 105, 0.012), 0.011, 0.008, FA.dir(110), 0.004)], {
     tendons: [tendon([FA.at(0.72, 105, 0.013), FA.at(0.97, 75, 0.016), HA(0.030, 0.012, 0.009), add(t0[1], mul(hDorsal, 0.0045))], 0.0012)],
   });
-  const supin = sector('musc_supinator', FA, 'FA', -0.02, 0.26, 40, 150, { deep: fSplit, thc: 95 });
+  // (the supinator wraps the neck of the radius: fibres obliquely around the forearm's axis)
+  const supin = sector('musc_supinator', FA, 'FA', -0.02, 0.26, 40, 150, { deep: fSplit, thc: 95, fb: S.ring(FA.ax(0.12), FA.d, { tilt: 0.7 }) });
   // ── forearm: flexors (palmar / medial side) ──
   const fcu = sector('musc_fcu', FA, 'FA', -0.06, 0.84, 200, 238, {
     ...fSup,
@@ -262,7 +275,8 @@ function armAndForearm(sk: SkinRegions, segs: Seg[], deltEnv: SdfNode): SdfNode[
     deep: fSplit, thc: 330,
     tendons: [tendon([FA.at(0.84, 330, 0.010), FA.at(1.0, 330, 0.012), add(t0[1], mul(hDorsal, -0.004))], 0.0013)],
   });
-  const pq = sector('musc_pronator_quadratus', FA, 'FA', 0.80, 0.98, 210, 340, { deep: fSplit, thc: 275 });
+  // (transverse fibres from the ulna to the radius)
+  const pq = sector('musc_pronator_quadratus', FA, 'FA', 0.80, 0.98, 210, 340, { deep: fSplit, thc: 275, fb: S.ring(FA.ax(0.89), FA.d) });
 
   // ── arm ──
   const aSplit = axisCone(UA, 0.30, 1.02, 0.026, 0.021);
@@ -320,7 +334,7 @@ function hand(sk: SkinRegions, segs: Seg[]): SdfNode[] {
     }))]),
   ];
   // sheets of dense connective tissue: palmar aponeurosis, flexor and extensor retinacula
-  const sheet = (label: string, n: SdfNode) => S.tag(S.tag(n, APONEUROSIS), undefined, label);
+  const sheet = (label: string, n: SdfNode, fb: FiberSpec = 'each') => S.tag(S.tag(S.fiber(n, fb), APONEUROSIS), undefined, label);
   const near = (c: SdfNode, n: SdfNode) => pruneNode(c, nodeBox(n)!, PRUNE_SAFETY) ?? c;
   const prunedClip = (n: SdfNode) => S.smoothInter(0.0012, n, near(clip, n));
   const palmar = S.union(...[1, 2, 3, 4].map((k) => flatTendon(HA(0.024, 0.0, -0.0075), add(H.digits[k].joints[0], mul(hDorsal, -0.0070)), 0.011, 0.0016, hDorsal, APONEUROSIS)));
@@ -335,7 +349,8 @@ function hand(sk: SkinRegions, segs: Seg[]): SdfNode[] {
     ...assemble(muscles, { clip, segs }),
     sheet('musc_palmar_aponeurosis', clear(palmar)),
     sheet('musc_flexor_retinaculum', clear(flexRet)),
-    sheet('musc_extensor_retinaculum', extRet),
+    // (its fibres run across the back of the wrist, around the forearm's axis)
+    sheet('musc_extensor_retinaculum', extRet, S.ring(FA.ax(0.935), FA.d)),
   ];
 }
 

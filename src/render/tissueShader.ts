@@ -25,6 +25,9 @@
 import { bindLightUniforms, ChunkPatcher, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect } from './shaderUtil';
 import { BAND_SKIP, NOISE_G, NOISE_P, NOISE_R, TRI_DROP, TRI_OFFSETS } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
+// physiology animation (src/physio): vertex displacement d(p, t), uniform-branched (off: free)
+import { PHYSIO_FRAG_GLASS, PHYSIO_FRAG_PARS, PHYSIO_VERT_BEGIN, PHYSIO_VERT_PARS } from '../physio/glsl';
+import { PHYSIO_UNIFORMS } from '../physio/uniforms';
 
 export interface TissueShaderOptions {
   /** Body layer: X-ray support (uTsXray). */
@@ -37,6 +40,10 @@ export interface TissueShaderOptions {
 
 export const TISSUE_VERT_PARS = /* glsl */ `
 attribute vec4 aMat;
+#ifdef TS_FIBERS
+attribute vec4 aFiber;
+flat varying float vTsFibId;
+#endif
 varying vec4 vTsMat;
 varying vec3 vTsRel;
 varying vec4 vTsPatA;
@@ -44,7 +51,15 @@ varying vec4 vTsPatB;
 `;
 
 export const TISSUE_VERT_MAIN = /* glsl */ `
+#ifdef TS_FIBERS
+// muscle-fibre records (meshing/chunkMesh.ts aFiber): id lo, delta to hi (0: one record), weight of
+// hi; lo = 0: none, also the default of a missing attribute. (vTsMat.w - the pattern id, needed only
+// here, below - carries the weight.)
+vTsMat = vec4( aMat.xyz, aFiber.w * ( 1.0 / 255.0 ) );
+vTsFibId = aFiber.x + 256.0 * aFiber.y + 65536.0 * aFiber.z; // lo + 65536 delta (exact in float)
+#else
 vTsMat = aMat;
+#endif
 #if defined( TISSUE_GLASS ) && ! defined( FLAT_SHADED )
 // thin transparent film: shade both faces alike. Vertex normals of a membrane thinner than a mesh
 // cell may point to either face (vertices refined onto the nearer true surface); orient them all
@@ -53,6 +68,8 @@ if ( dot( vNormal, mvPosition.xyz ) > 0.0 ) vNormal = - vNormal;
 #endif
 // camera-relative world offset: inverse view rotation of the (precise) view-space position
 vTsRel = ( vec4( mvPosition.xyz, 0.0 ) * viewMatrix ).xyz;
+// (physio) relief at the rest position: it stays attached to the moving tissue
+vTsRel -= tsPhD;
 {
   float tsPid = floor( aMat.w + 0.5 );
   vTsPatA = vec4( equal( vec4( tsPid ), vec4( 1.0, 2.0, 3.0, 4.0 ) ) );
@@ -84,6 +101,160 @@ function lmax(i: number): string {
   return Math.log2(1 / PATTERN_MAX_FEATURE[i]).toFixed(3);
 }
 
+/**
+ * Fibre relief along the muscle-fibre field of the surface (aFiber: id of a record of the fibre
+ * table, sdf/fiber.ts; muscle, tendon, myocardium, diaphragm …). The record is an analytic field —
+ * parallel (DIR), fan through an apex (FAN), circles / helices around an axis (RING) — whose
+ * fibre-aligned coordinates (c0, c1 across, c2 along the fibres; metres) are computed per fragment,
+ * exactly as sdf/fiber.ts fiberCoords. The noise is evaluated in those coordinates, stretched
+ * FIB_STRETCH× along c2, with triplanar weights from the surface normal in the fibre frame: fibres
+ * follow fans and rings exactly, stay world-anchored (no swimming as the camera moves), never break,
+ * and a cut across them shows their cross-section. A ring's azimuth has a seam: two charts with the
+ * seam on opposite sides are blended near it (variance-preserving). Precision: the coordinates are
+ * relative to the record's origin (≤ ~0.3 m: float32 resolves ~30 nm).
+ * Compiled only with TS_FIBERS: the layer materials' fibre twins (materials.ts), drawn for chunks that
+ * carry records (fiberTable.ts useFiberTwin). Every other chunk keeps the program without it — no
+ * aFiber, no flat varying, no fibre code — so views without fibre fields render and cost as before.
+ */
+export const FIB_STRETCH = 8;
+/** Width of the fibre table texture (records per row; each record is three texel rows). */
+export const FIB_TABLE_W = 1024;
+const FIBER_GLSL = /* glsl */ `
+#ifdef TS_FIBERS
+uniform highp sampler2D uTsFib;
+
+// Fibre field of record 'id' at this fragment (world normal nw): coordinates c (ring: chart with the
+// seam at theta = +-pi) and c2 (ring: seam at 0; others: = c), world gradients j0..j2 of the
+// coordinates, chart weights k. False where the field is undefined (a fan's apex, a ring's axis).
+bool tsFibreField( int id, vec3 nw, out vec3 c, out vec3 c2, out vec3 j0, out vec3 j1, out vec3 j2, out vec2 k ) {
+  ivec2 t = ivec2( id & ${FIB_TABLE_W - 1}, ( id >> ${Math.log2(FIB_TABLE_W)} ) * 3 );
+  vec4 r0 = texelFetch( uTsFib, t, 0 );
+  vec4 r1 = texelFetch( uTsFib, t + ivec2( 0, 1 ), 0 );
+  vec4 r2 = texelFetch( uTsFib, t + ivec2( 0, 2 ), 0 );
+  // offset from the record's origin (camera hi/lo split: precise near the camera)
+  vec3 rel = ( uTsCamHi - r0.yzw ) + ( uTsCamLo + vTsRel );
+  int kind = int( r0.x + 0.5 );
+  c = vec3( 0.0 ); c2 = vec3( 0.0 ); j0 = vec3( 0.0 ); j1 = vec3( 0.0 ); j2 = vec3( 0.0 ); k = vec2( 1.0, 0.0 );
+  if ( kind == 1 ) {
+    // parallel fibres along T
+    vec3 B2 = cross( r1.xyz, r2.xyz );
+    j0 = r2.xyz; j1 = B2; j2 = r1.xyz;
+    c = vec3( dot( rel, r2.xyz ), dot( rel, B2 ), dot( rel, r1.xyz ) );
+    c2 = c;
+    return true;
+  }
+  if ( kind == 2 ) {
+    // fan: distance from the apex along, azimuthal-equidistant chart of the direction across
+    float r = length( rel );
+    if ( r < 1e-9 ) return false;
+    vec3 u = rel / r;
+    vec3 B2 = cross( r1.xyz, r2.xyz );
+    float cp = clamp( dot( u, r1.xyz ), - 1.0, 1.0 );
+    float sp = sqrt( max( 1.0 - cp * cp, 0.0 ) );
+    float kk = r1.w * ( sp > 1e-4 ? acos( cp ) / sp : 1.0 );
+    float a = dot( u, r2.xyz ), b = dot( u, B2 );
+    c = vec3( kk * a, kk * b, r );
+    c2 = c;
+    float g = kk / r;
+    j0 = g * ( r2.xyz - u * a ); j1 = g * ( B2 - u * b ); j2 = u;
+    return true;
+  }
+  if ( kind == 3 ) {
+    // ring / helix around the axis u: radius, tilted (axial, arc length) pair
+    vec3 u = r1.xyz;
+    float z = dot( rel, u );
+    vec3 q = rel - u * z;
+    float rho = length( q );
+    if ( rho < 1e-9 ) return false;
+    vec3 rh = q / rho;
+    vec3 e1 = normalize( cross( u, abs( u.y ) < 0.9 ? vec3( 0.0, 1.0, 0.0 ) : vec3( 1.0, 0.0, 0.0 ) ) );
+    float th = atan( dot( rh, cross( u, e1 ) ), dot( rh, e1 ) );
+    // surfaces facing the axis take the inner tilt
+    vec2 cs = dot( nw, rh ) < 0.0 ? r2.zw : r2.xy;
+    float s = th * r1.w, s2 = ( th < 0.0 ? th + 6.2831853 : th ) * r1.w;
+    c = vec3( rho, cs.x * z - cs.y * s, cs.y * z + cs.x * s );
+    c2 = vec3( rho, cs.x * z - cs.y * s2, cs.y * z + cs.x * s2 );
+    vec3 circ = cross( u, rh ) * ( r1.w / rho );
+    j0 = rh; j1 = cs.x * u - cs.y * circ; j2 = cs.y * u + cs.x * circ;
+    float wb = smoothstep( ${(0.55 * Math.PI).toFixed(4)}, ${(0.85 * Math.PI).toFixed(4)}, abs( th ) );
+    k = vec2( 1.0 - wb, wb );
+    return true;
+  }
+  return false;
+}
+
+// Noise of octave band 'lvl' at fibre coordinates c (metres): frequency 2^lvl across, 2^lvl / 8 along
+// (c.z); triplanar weights tw in the fibre frame. Returns (value, gradient per coordinate in units of
+// the band's main frequency), as tsBand.
+vec4 tsBandC( float lvl, vec3 c, vec3 tw, float lod ) {
+  ivec3 e = ivec3( int( lvl ) ) + ivec3( 0, 0, - ${Math.log2(FIB_STRETCH)} );
+  vec3 fr = intBitsToFloat( ( e + 127 ) << 23 );
+  vec3 q = c * fr;
+  vec3 qi = floor( q );
+  vec3 p = ( vec3( ivec3( qi ) & TS_NOISE_MASK ) + ( q - qi ) ) * TS_NOISE_INV_P;
+  const vec3 sc = vec3( 1.0, 1.0, ${(1 / FIB_STRETCH).toFixed(6)} );
+  vec4 r = vec4( 0.0 );
+  if ( tw.x > 0.0 ) { vec3 s = tsSlice( p.yz + vec2( ${TRI_OFFSETS[0][0].toFixed(2)}, ${TRI_OFFSETS[0][1].toFixed(2)} ), lod ); r += tw.x * vec4( s.x, 0.0, s.y * sc.y, s.z * sc.z ); }
+  if ( tw.y > 0.0 ) { vec3 s = tsSlice( p.zx + vec2( ${TRI_OFFSETS[1][0].toFixed(2)}, ${TRI_OFFSETS[1][1].toFixed(2)} ), lod ); r += tw.y * vec4( s.x, s.z * sc.x, 0.0, s.y * sc.z ); }
+  if ( tw.z > 0.0 ) { vec3 s = tsSlice( p.xy + vec2( ${TRI_OFFSETS[2][0].toFixed(2)}, ${TRI_OFFSETS[2][1].toFixed(2)} ), lod ); r += tw.z * vec4( s.x, s.y * sc.x, s.z * sc.y, 0.0 ); }
+  return r;
+}
+
+// Fibre relief of the fragment's records, added to the relief height h and its world gradient g: what
+// the world-Y striation adds (TISSUE_FRAG_NORMAL), in fibre coordinates. Runs after the band loop of the
+// other patterns (its registers are not live at the same time as theirs) with the same band window.
+// Records: lo (weight 1 - w) and, near its boundary with another record, hi = lo + delta (weight w),
+// crossfaded variance-preserving (vTsFibId = lo + 65536 delta, vTsMat.w = w). Per record, once: its
+// field (three texel fetches; coordinates in two ring charts), triplanar weights in the fibre frame, and
+// how much faster than the world the cross-fibre coordinates change (a fan near its apex, a ring near
+// its axis): bands too fine in fibre coordinates fade out like the world bands below ~2-5 px, finer mip.
+void tsFibreRelief( float lf, float lfr, float px, float lmax, float wf, vec3 nw, inout float h, inout vec3 g ) {
+  float dl = floor( vTsFibId * ( 1.0 / 65536.0 ) );
+  int lo = int( vTsFibId - dl * 65536.0 + 0.5 );
+  float wb = dl > 0.5 ? clamp( vTsMat.w, 0.0, 1.0 ) : 0.0;
+  vec2 rw = vec2( 1.0 - wb, wb );
+  rw *= step( 0.02, rw );
+  rw *= inversesqrt( max( dot( rw, rw ), 1e-12 ) );
+  for ( int r = 0; r < 2; r ++ ) {
+    float w = r == 0 ? rw.x : rw.y;
+    if ( w <= 0.0 ) continue;
+    vec3 c, c2, j0, j1, j2;
+    vec2 k;
+    if ( ! tsFibreField( lo + ( r == 0 ? 0 : int( dl + 0.5 ) ), nw, c, c2, j0, j1, j2, k ) ) continue;
+    float jm = max( 1.0, max( length( j0 ), length( j1 ) ) );
+    vec3 tw = vec3( dot( nw, normalize( j0 ) ), dot( nw, normalize( j1 ) ), dot( nw, normalize( j2 ) ) );
+    tw *= tw; tw *= tw;
+    tw = max( tw / max( tw.x + tw.y + tw.z, 1e-12 ) - ${TRI_DROP.toFixed(3)}, 0.0 );
+    tw *= inversesqrt( max( dot( tw, tw ), 1e-12 ) );
+    k *= inversesqrt( dot( k, k ) );
+    for ( int b = 0; b < TS_BANDS; b ++ ) {
+#if TS_BANDS >= 3
+      float t = float( b - 1 ) - lfr;
+      float bw = ( 0.5 - 0.5 * cos( 2.0943951 * ( t + 2.0 ) ) ) / 1.5;
+      float lvl = lf + float( b - 1 );
+#else
+      float t = float( b ) - lfr;
+      float bw = 1.0 - abs( t );
+      float lvl = lf + float( b );
+#endif
+      lvl = clamp( lvl, - 20.0, 26.0 );
+      bw *= smoothstep( TS_WFADE.x, TS_WFADE.y, bw );
+      bw *= smoothstep( 2.0, 5.0, exp2( - lvl ) / ( px * jm ) );
+      if ( bw < 1e-3 ) continue;
+      float env = smoothstep( lmax - 1.25, lmax + 0.5, lvl );
+      float lod = max( log2( px * exp2( lvl ) * TS_NOISE_R ) - 1.0, 0.0 ) + log2( jm );
+      vec4 m = vec4( 0.0 );
+      if ( k.x > 0.0 ) m += k.x * tsBandC( lvl, c, tw, lod );
+      if ( k.y > 0.0 ) m += k.y * tsBandC( lvl, c2, tw, lod );
+      m *= 1.5 * w * bw * wf;
+      h += 0.38 * env * m.x;
+      g += mix( 0.06, 0.38, env ) * ( m.y * j0 + m.z * j1 + m.w * j2 );
+    }
+  }
+}
+#endif
+`;
+
 export const TISSUE_FRAG_PARS = /* glsl */ `
 uniform vec3 uTsCamHi;
 uniform vec3 uTsCamLo;
@@ -101,6 +272,9 @@ varying vec4 vTsMat;
 varying vec3 vTsRel;
 varying vec4 vTsPatA;
 varying vec4 vTsPatB;
+#ifdef TS_FIBERS
+flat varying float vTsFibId;
+#endif
 
 #ifndef TS_BANDS
 #define TS_BANDS 3
@@ -169,6 +343,8 @@ vec4 tsStep( vec4 n, float e0, float e1 ) {
   float t = clamp( ( n.x - e0 ) / ( e1 - e0 ), 0.0, 1.0 );
   return vec4( t * t * ( 3.0 - 2.0 * t ), ( 6.0 * t * ( 1.0 - t ) / ( e1 - e0 ) ) * n.yzw );
 }
+
+${FIBER_GLSL}
 `;
 
 /** Backface tint (inside of a cut tissue reads as flesh) — right after vertex colours are applied. */
@@ -301,6 +477,11 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
   tsTw = max( tsTw / max( tsTw.x + tsTw.y + tsTw.z, 1e-12 ) - ${TRI_DROP.toFixed(3)}, 0.0 );
   tsTw *= inversesqrt( max( dot( tsTw, tsTw ), 1e-12 ) );
 
+#ifdef TS_FIBERS
+  // muscle-fibre field (aFiber, see FIBER_GLSL: after the band loop). Without one: world Y as before.
+  bool tsFib = vTsFibId > 0.5;
+#endif
+
   float tsLvl0 = log2( uTsDetail / tsDist ) + 0.5;
   float tsLf = floor( tsLvl0 );
   float tsLfr = tsLvl0 - tsLf;
@@ -365,14 +546,23 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
         tsS += ( 1.0 - tsEnv ) * wIso * 0.06 * tsN;
         tsG += tsW * tsS.yzw;
       }
+#ifdef TS_FIBERS
+      if ( wFib > 1e-3 && ! tsFib ) {
+#else
       if ( wFib > 1e-3 ) {
-        // fibres / striation: noise stretched 8x along world Y
+#endif
+        // fibres / striation: noise stretched 8x along world Y (with a muscle-fibre field: below)
         vec4 tsN = tsBand( tsLvl, ivec3( 0, - 3, 0 ), tsLocal, tsTw, tsLod ) * 1.5;
         float tsF = wFib * mix( 0.06, 0.38, tsEnv );
         tsH += tsW * wFib * 0.38 * tsEnv * tsN.x;
         tsG += tsW * tsF * tsN.yzw;
       }
     }
+#ifdef TS_FIBERS
+    // fibres along the muscle-fibre field of the surface (aFiber; FIBER_GLSL tsFibreRelief)
+    if ( tsFib && wFib > 1e-3 )
+      tsFibreRelief( tsLf, tsLfr, tsPx, tsLmax, wFib, normalize( ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz ), tsH, tsG );
+#endif
     vec3 tsGv = mat3( viewMatrix ) * tsG;
     vec3 tsNb = normal - tsAmp * ( tsGv - dot( tsGv, normal ) * normal );
     float tsL = dot( tsNb, tsNb );
@@ -457,15 +647,17 @@ export interface ShaderLike {
 
 /** Patch a MeshPhysicalMaterial shader in place. Returns the include points that were not found. */
 export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, { value: unknown }>): string[] {
-  Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS);
+  Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS, PHYSIO_UNIFORMS);
   bindLightUniforms(shader.uniforms);
 
   const v = new ChunkPatcher(shader.vertexShader);
-  v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS);
+  v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS + PHYSIO_VERT_PARS);
+  v.after('begin_vertex', PHYSIO_VERT_BEGIN);
   v.after('project_vertex', TISSUE_VERT_MAIN + CAVITY_VERT_MAIN);
 
   const f = new ChunkPatcher(shader.fragmentShader);
-  f.after('common', TISSUE_FRAG_PARS + CAVITY_FRAG_PARS);
+  f.after('common', TISSUE_FRAG_PARS + CAVITY_FRAG_PARS + PHYSIO_FRAG_PARS);
+  f.after('clipping_planes_fragment', PHYSIO_FRAG_GLASS);
   f.replace('lights_pars_begin', LIGHTS_PARS_SCALE_FREE);
   f.after('color_fragment', TISSUE_FRAG_COLOR);
   f.replace('roughnessmap_fragment', TISSUE_FRAG_ROUGHNESS);

@@ -409,7 +409,8 @@ export class TourPlayer {
   private attach(ap: Autopilot): void {
     this.pilot = ap;
     ap.speedFactor = this.speed;
-    this.host.controls.pilot = { drive: (dt, model, input) => ap.drive(dt, model, input.world ?? (input.world = [0, 0, 0])) };
+    // the autopilot follows rest-space paths: it steers the observer's rest point (physiology animation)
+    this.host.controls.pilot = { drive: (dt, model, input) => ap.drive(dt, model.restBody, input.world ?? (input.world = [0, 0, 0])) };
   }
 
   private detach(): void {

@@ -560,11 +560,14 @@ describe('LodManager: 2:1 balance, still frames', () => {
 
 describe('LodManager: display balance and teleport arrivals', () => {
   const quality = QUALITY.find((q) => q.id === 'low')!;
-  type Slot = { rch: number; dn: number; empty: boolean; res: number; chunk: unknown; hid: number; held: number };
-  type Node = { depth: number; children: Node[] | null; up: Node | null; inView: boolean; los: boolean; slots: Slot[]; blkFrame: number };
+  type Slot = { dn: number; empty: boolean; res: number; chunk: unknown };
+  type Node = {
+    depth: number; children: Node[] | null; up: Node | null; inView: boolean; los: boolean; slots: Slot[]; blkFrame: number;
+    rchF: number; rchM: number; rchPF: number; rchPM: number;
+  };
   type Priv = {
-    frame: number; nodes: Map<number, Node>; arriveUntil: number; lead: unknown;
-    arriving(): boolean; balancedDown(n: Node, L: number): boolean; neighbours(n: Node): (Node | null)[];
+    frame: number; nodes: Map<number, Node>; arriveUntil: number; lead: unknown; arrNow: boolean;
+    arriving(): boolean; balancedMask(n: Node, cand: number): number; neighbours(n: Node): (Node | null)[];
   };
 
   it('waits for coarser neighbours only outside arrivals, never takes a refinement back, marks the blockers', async () => {
@@ -585,35 +588,39 @@ describe('LodManager: display balance and teleport arrivals', () => {
       P.neighbours(x).some((m) => m && m.depth === x.depth && m.inView && m.los && !m.slots[L].empty && m.up))!;
     expect(n).toBeTruthy();
     const m = P.neighbours(n).find((y) => y && y.depth === n.depth && y.inView && y.los && !y.slots[L].empty && y.up)!;
-    expect(P.balancedDown(n, L)).toBe(true);
+    // (the display balance of layer L, with the arrival state as now)
+    const balancedDown = (x: Node): boolean => { P.arrNow = P.arriving(); return (P.balancedMask(x, 1 << L) & (1 << L)) !== 0; };
+    expect(balancedDown(n)).toBe(true);
     // the neighbour's region shown coarser (not reached by the display walk this frame or the last)
-    const saved = m.slots[L].rch;
-    m.slots[L].rch = f - 5;
-    for (let a = m.up; a; a = a.up) if (a.slots[L].rch === f) { a.slots[L].rch = f - 5; }
+    const saved = [m.rchF, m.rchM, m.rchPF, m.rchPM];
+    const unreach = (x: Node): void => { x.rchF = x.rchPF = f - 5; };
+    unreach(m);
+    for (let a = m.up; a; a = a.up) unreach(a);
     let shower = m.up!;
     // the top node stays reached (it shows the region)
     while (shower.up) shower = shower.up;
-    shower.slots[L].rch = f;
+    shower.rchF = f;
+    shower.rchM |= 1 << L;
     // shown finer last frame: kept (no pop), the blocker is marked
-    expect(P.balancedDown(n, L)).toBe(true);
+    expect(balancedDown(n)).toBe(true);
     expect(shower.blkFrame).toBe(f);
     // a new refinement waits
     n.slots[L].dn = f - 5;
     shower.blkFrame = -1;
-    expect(P.balancedDown(n, L)).toBe(false);
+    expect(balancedDown(n)).toBe(false);
     expect(shower.blkFrame).toBe(f);
     // during a teleport arrival (prefetch → arrivalProgress reports 1) it does not wait
     expect(P.arriving()).toBe(false);
     lod.prefetch([0, 1.0, 0.16], [0, 1, 0], 0.01);
     expect(P.arriving()).toBe(true);
-    expect(P.balancedDown(n, L)).toBe(true);
+    expect(balancedDown(n)).toBe(true);
     P.lead = null;
     expect(P.arriving()).toBe(true); // (until the view is complete, at most ARRIVE_MS)
     // the settled view is complete: the fade-in starts, the balance is back
     expect(lod.arrivalProgress()).toBe(1);
     expect(P.arriving()).toBe(false);
-    expect(P.balancedDown(n, L)).toBe(false);
-    m.slots[L].rch = saved;
+    expect(balancedDown(n)).toBe(false);
+    [m.rchF, m.rchM, m.rchPF, m.rchPM] = saved;
     lod.dispose();
   }, 240000);
 

@@ -9,6 +9,8 @@ import { nervousModule } from './nervous';
 import { earModule } from './ear';
 import { eyeModule } from './eye';
 import { musclesModule } from './muscles';
+import { lymphaticModule } from './lymphatic';
+import { endocrineModule } from './endocrine';
 
 export const MODULES: AnatomyModule[] = [
   bodyModule,
@@ -20,4 +22,6 @@ export const MODULES: AnatomyModule[] = [
   earModule,
   eyeModule,
   musclesModule,
+  lymphaticModule,
+  endocrineModule,
 ];

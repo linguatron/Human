@@ -1,0 +1,268 @@
+/**
+ * GLSL of the physiology displacement field — the float32 twin of field.ts displace() (same
+ * formulas, same constants, generated from F). Positions are relative to uPhRef (a float32 point
+ * near the camera's rest position): the anchors arrive as uPhP[i] = anchor − ref computed in double,
+ * so the field stays exact at cell scale.
+ *
+ * Hooks:
+ *  - tissue chunks (render/tissueShader.ts): PHYSIO_VERT_BEGIN after <begin_vertex> moves
+ *    `transformed` (chunk-local; mesh = translation only) and leaves the displacement in `tsPhD`, so
+ *    the relief can stay attached to the tissue (vTsRel − tsPhD);
+ *  - instanced micro structures (micro/microMaterials.ts): PHYSIO_VERT_INSTANCED after
+ *    <project_vertex> translates each instance by d at its origin.
+ * Tissue programs compile the hook in only while the animation is drawn (define PHYSIO, set by
+ * TissueMaterials.setPhysio): switched off, the programs are exactly the ones without the animation.
+ * Micro structures keep a uniform branch (uPhB.w = 0: nothing evaluated; a few thousand instances).
+ */
+import type { V3 } from '../sdf/types';
+import { A, ANCHORS, COMPONENTS, F, LINE_TAU, STO_LEN } from './field';
+
+const n = (x: number): string => {
+  const s = Number.isInteger(x) ? x.toFixed(1) : x.toPrecision(9);
+  return s.includes('e') ? x.toExponential(8) : s;
+};
+const v3 = (v: readonly number[]): string => `vec3( ${n(v[0])}, ${n(v[1])}, ${n(v[2])} )`;
+const scaled = (v: V3, k: number): V3 => [v[0] * k, v[1] * k, v[2] * k];
+
+/** Number of anchors / support boxes (uniform array sizes). */
+export const PH_ANCHORS = ANCHORS.length;
+export const PH_BOXES = (COMPONENTS.length + 1) * 2;
+
+function lineFn(name: string, i0: number, count: number, cum: readonly number[] | null, radii: readonly number[] | null): string {
+  const m = count - 1;
+  const cumArr = cum ? `const float ${name}_CUM[${count}] = float[${count}]( ${cum.map(n).join(', ')} );` : '';
+  const radArr = radii ? `const float ${name}_R[${count}] = float[${count}]( ${radii.map(n).join(', ')} );` : '';
+  return /* glsl */ `
+${cumArr}
+${radArr}
+// smooth projection onto the polyline (field.ts line(): the same weighted means, accumulated online
+// with a running minimum - no local arrays): xyz = radial vector (length r), w = arc length
+vec4 ${name}( vec3 p, out float r, out float R ) {
+  float m = 1e9, ws = 0.0, s = 0.0, rs = 0.0;
+  vec3 es = vec3( 0.0 );
+  for ( int i = 0; i < ${m}; i ++ ) {
+    vec3 a = uPhP[ ${i0} + i ];
+    vec3 ab = uPhP[ ${i0} + i + 1 ] - a, ap = p - a;
+    float t = clamp( dot( ap, ab ) / dot( ab, ab ), 0.0, 1.0 );
+    vec3 e = ap - ab * t;
+    float d = length( e );
+    float si = ${cum ? `${name}_CUM[ i ] + t * ( ${name}_CUM[ i + 1 ] - ${name}_CUM[ i ] )` : '0.0'};
+    float ri = ${radii ? `${name}_R[ i ] + t * ( ${name}_R[ i + 1 ] - ${name}_R[ i ] )` : '0.0'};
+    if ( d < m ) {
+      float k = exp( ( d - m ) * ${n(1 / LINE_TAU)} );
+      ws = ws * k + 1.0; s = s * k + si; rs = rs * k + ri; es = es * k + e;
+      m = d;
+    } else {
+      float w = exp( ( m - d ) * ${n(1 / LINE_TAU)} );
+      ws += w; s += w * si; rs += w * ri; es += w * e;
+    }
+  }
+  r = max( m - ${n(LINE_TAU)} * log( ws ), 0.0 );
+  R = rs / ws;
+  float el = length( es );
+  return vec4( el > 1e-12 ? es * ( r / el ) : vec3( 0.0 ), s / ws );
+}`;
+}
+
+function avValve(name: string, idx: number, V: { U: V3; Ra: number; depth: number; Rf: number }): string {
+  return /* glsl */ `
+  {
+    vec3 e = p - uPhP[ ${idx} ];
+    float h = dot( e, ${v3(V.U)} );
+    vec3 rv = e - h * ${v3(V.U)};
+    float cone = ${n(V.Ra)} + ${n(V.Rf - V.Ra)} * clamp( h * ${n(1 / V.depth)}, 0.0, 1.0 );
+    float w = phS( 0.0, ${n(V.depth)}, h ) * ( 1.0 - phS( ${n(V.depth)}, ${n(V.depth + F.avcH)}, h ) )
+      * ( 1.0 - phS( ${n(F.avcW0)}, ${n(F.avcW1)}, length( rv ) - cone ) );
+    d += ( - uPhB.y * ${n(F.avcF)} * w ) * rv; // ${name}
+  }`;
+}
+
+function atrium(idx: number, ax: [V3, V3, V3], R: V3): string {
+  return /* glsl */ `
+  {
+    vec3 e = p - uPhP[ ${idx} ];
+    float rho = length( vec3( dot( e, ${v3(scaled(ax[0], 1 / R[0]))} ), dot( e, ${v3(scaled(ax[1], 1 / R[1]))} ), dot( e, ${v3(scaled(ax[2], 1 / R[2]))} ) ) );
+    d += ( - uPhA.y * ${n(F.atF)} * ( 1.0 - phS( ${n(F.atK0)}, ${n(F.atK1)}, rho ) ) ) * e;
+  }`;
+}
+
+function semilunar(idx: number, fr: readonly [V3, V3, V3], R: number): string {
+  const hf = R * F.slH;
+  return /* glsl */ `
+  {
+    vec3 e = p - uPhP[ ${idx} ];
+    float h = dot( e, ${v3(fr[0])} );
+    vec3 rv = e - h * ${v3(fr[0])};
+    float rho = length( rv );
+    float w = ( 1.0 - phS( ${n(R)}, ${n(R * 1.18)}, rho ) ) * phS( -0.004, -0.0025, h ) * ( 1.0 - phS( ${n(hf + 0.001)}, ${n(hf + 0.003)}, h ) );
+    if ( w > 0.0 ) {
+      vec3 nr = rv / max( rho, 1e-5 );
+      float az = atan( dot( nr, ${v3(fr[2])} ), dot( nr, ${v3(fr[1])} ) );
+      float k = w * ( 1.0 + ( abs( sin( 1.5 * az ) ) - 1.0 ) * phS( ${n(0.55 * R)}, ${n(0.95 * R)}, rho ) );
+      float q0 = rho - ${n(R)}, q1 = h;
+      float be = atan( q1, q0 );
+      if ( be < ${n(-Math.PI / 2)} ) be += ${n(2 * Math.PI)};
+      float ql = sqrt( q0 * q0 + q1 * q1 );
+      float b2 = be + uPhB.z * ${n(F.slMix)} * ( ${n(F.slOpen)} - be );
+      float d0 = ql * cos( b2 ) - q0, d1 = ql * sin( b2 ) - q1;
+      d += k * ( d0 * nr + d1 * ${v3(fr[0])} );
+    }
+  }`;
+}
+
+/** Uniform declarations + field functions (vertex shader, after <common>). */
+export const PHYSIO_VERT_PARS = /* glsl */ `
+uniform vec4 uPhA; // cv, ca, bd, ao
+uniform vec4 uPhB; // br, avc, so, on
+uniform vec4 uPhW; // eso wave centre, amplitude; antral wave centre, amplitude
+uniform vec3 uPhRef;
+uniform vec3 uPhP[ ${PH_ANCHORS} ];
+uniform vec3 uPhBox[ ${PH_BOXES} ];
+
+float phS( float e0, float e1, float x ) { float t = clamp( ( x - e0 ) / ( e1 - e0 ), 0.0, 1.0 ); return t * t * ( 3.0 - 2.0 * t ); }
+bool phIn( vec3 p, int i ) { return all( greaterThanEqual( p, uPhBox[ i ] ) ) && all( lessThanEqual( p, uPhBox[ i + 1 ] ) ); }
+${lineFn('phAorta', A.aorta, F.aoN, null, null)}
+${lineFn('phPt', A.pt, F.ptN, null, null)}
+${lineFn('phEso', A.eso, F.esoN, F.esoCum, null)}
+${lineFn('phSto', A.sto, F.stoN, F.stoCum, F.stoR)}
+
+vec3 phHeart( vec3 p ) {
+  vec3 d = vec3( 0.0 );
+  float u = - dot( p - uPhP[ ${A.apex} ], ${v3(F.L)} );
+  vec3 q = p - uPhP[ ${A.lv} ];
+  float qs = dot( q, ${v3(F.SD)} ), qt = dot( q, ${v3(F.TD)} );
+  float r = sqrt( qs * qs + qt * qt );
+  // every heart term vanishes outside the cylinder u in [0, gA2], r < latR1 (exact early exit)
+  if ( u <= 0.0 || u >= ${n(F.gA2)} || r >= ${n(F.latR1)} ) return d;
+  if ( uPhA.x != 0.0 ) {
+    float pu = phS( ${n(F.vU0)}, ${n(F.vU1)}, u ) * ( 1.0 - phS( ${n(F.vU2)}, ${n(F.vU3)}, u ) );
+    float flv = ${n(F.lvF)} * ( 1.0 - phS( ${n(F.lvR0)}, ${n(F.lvR1)}, r ) );
+    float side = phS( ${n(F.rvSide0)}, ${n(F.rvSide1)}, qs / max( r, 1e-6 ) );
+    float frv = ${n(F.rvF)} * side * phS( ${n(F.rvIn0)}, ${n(F.rvIn1)}, r ) * ( 1.0 - phS( ${n(F.rvOut0)}, ${n(F.rvOut1)}, r ) );
+    d += ( - uPhA.x * pu * ( flv + frv ) ) * ( qs * ${v3(F.SD)} + qt * ${v3(F.TD)} );
+  }
+  if ( uPhA.z != 0.0 ) {
+    float g = phS( 0.0, ${n(F.gU1)}, u ) - 0.75 * phS( ${n(F.gA0)}, ${n(F.gA1)}, u ) - 0.25 * phS( ${n(F.gA1)}, ${n(F.gA2)}, u );
+    d += ( uPhA.z * ${n(F.bd)} * g * ( 1.0 - phS( ${n(F.latR0)}, ${n(F.latR1)}, r ) ) ) * ${v3(F.L)};
+  }
+  if ( uPhA.y != 0.0 ) {${atrium(A.ra, F.raAx, F.raR)}${atrium(A.la, F.laAx, F.laR)}
+  }
+  if ( uPhB.y != 0.0 ) {${avValve('mitral', A.mv, F.mv)}${avValve('tricuspid', A.tv, F.tv)}
+  }
+  // the sternocostal surface slides along the back of the sternum
+  float delta = dot( uPhP[ ${A.chest} ] - p, ${v3(F.chestN)} );
+  float dn = dot( d, ${v3(F.chestN)} );
+  if ( dn > 0.0 ) d -= ${v3(F.chestN)} * ( dn * ( 1.0 - phS( 0.0, ${n(F.chestK1)}, delta ) ) );
+  return d * phS( ${n(F.chestF0)}, ${n(F.chestF1)}, delta );
+}
+
+vec3 phBreath( vec3 p ) {
+  vec3 b = p - uPhP[ ${A.breath} ];
+  float ax = abs( b.x );
+  float v = phS( ${n(F.brVTop)}, ${n(F.brVDome)}, b.y ) * phS( ${n(F.brVLow0)}, ${n(F.brVLow1)}, b.y );
+  float rh = length( vec2( b.x * ${n(1 / F.brAx)}, b.z * ${n(1 / F.brAz)} ) );
+  float sp = length( vec2( b.x, b.z - ${n(F.brSpineZ)} ) );
+  float hw = ( 1.0 - phS( ${n(F.brH0)}, ${n(F.brH1)}, rh ) ) * phS( ${n(F.brSp0)}, ${n(F.brSp1)}, sp );
+  float ez = ${n(F.brChest)} * phS( ${n(F.brChY[0])}, ${n(F.brChY[1])}, b.y ) * phS( ${n(F.brChY[2])}, ${n(F.brChY[3])}, b.y )
+    + ${n(F.brAbd)} * phS( ${n(F.brAbY[0])}, ${n(F.brAbY[1])}, b.y ) * phS( ${n(F.brAbY[2])}, ${n(F.brAbY[3])}, b.y );
+  float zf = ( b.z - ${n(F.brZ0)} ) * phS( ${n(F.brZf0)}, ${n(F.brZf1)}, b.z ) * ( 1.0 - phS( ${n(F.brZc0)}, ${n(F.brZc1)}, b.z ) );
+  float ex = ${n(F.brLat)} * phS( ${n(F.brLatY[0])}, ${n(F.brLatY[1])}, b.y ) * phS( ${n(F.brLatY[2])}, ${n(F.brLatY[3])}, b.y );
+  return uPhB.x * vec3(
+    ex * b.x * ( 1.0 - phS( ${n(F.brWl0)}, ${n(F.brWl1)}, ax ) ) * ( 1.0 - phS( ${n(F.brZc0)}, ${n(F.brZc1)}, b.z ) ) * ( 1.0 - phS( ${n(F.brZb0)}, ${n(F.brZb1)}, b.z ) ),
+    - ${n(F.brD)} * v * hw,
+    ez * zf * ( 1.0 - phS( ${n(F.brWz0)}, ${n(F.brWz1)}, ax ) ) );
+}
+
+vec3 phArteries( vec3 p ) {
+  float r, R;
+  vec4 a = phAorta( p, r, R );
+  vec3 d = ( uPhA.w * ${n(F.aoF)} * ( 1.0 - phS( ${n(F.aoK0)}, ${n(F.aoK1)}, r * ${n(1 / F.aoR)} ) ) ) * a.xyz;
+  a = phPt( p, r, R );
+  return d + ( uPhA.w * ${n(F.aoF)} * ( 1.0 - phS( ${n(F.aoK0)}, ${n(F.aoK1)}, r * ${n(1 / F.ptR)} ) ) ) * a.xyz;
+}
+
+vec3 phEsophagus( vec3 p ) {
+  float r, R;
+  vec4 a = phEso( p, r, R );
+  float t = ( a.w - uPhW.x ) * ${n(1 / F.esoSigma)};
+  return ( - uPhW.y * exp( - t * t ) * ( 1.0 - phS( ${n(F.esoK0)}, ${n(F.esoK1)}, r * ${n(1 / F.esoR)} ) ) ) * a.xyz;
+}
+
+vec3 phStomach( vec3 p ) {
+  float r, R;
+  vec4 a = phSto( p, r, R );
+  float t = ( a.w - uPhW.z ) * ${n(1 / F.stoSigma)};
+  float amp = uPhW.w * ( ${n(F.stoA0)} + ${n(F.stoA1 / STO_LEN)} * a.w );
+  return ( - amp * exp( - t * t ) * ( 1.0 - phS( ${n(F.stoK0)}, ${n(F.stoK1)}, r / R ) ) ) * a.xyz;
+}
+
+vec3 phValves( vec3 p ) {
+  vec3 d = vec3( 0.0 );
+${semilunar(A.av, F.avF, F.avR)}${semilunar(A.pv, F.pvF, F.pvR)}
+  return d;
+}
+
+// d(p) at rest point p (relative to uPhRef); glass: + the semilunar cusps
+vec3 physioDisp( vec3 p, bool glass ) {
+  vec3 d = vec3( 0.0 );
+  if ( ! phIn( p, 0 ) ) return d;
+  if ( phIn( p, 2 ) ) d += phHeart( p );
+  if ( uPhB.x != 0.0 && phIn( p, 4 ) ) d += phBreath( p );
+  if ( uPhA.w != 0.0 && phIn( p, 6 ) ) d += phArteries( p );
+  if ( uPhW.y != 0.0 && phIn( p, 8 ) ) d += phEsophagus( p );
+  if ( uPhW.w != 0.0 && phIn( p, 10 ) ) d += phStomach( p );
+  if ( glass && uPhB.z != 0.0 && phIn( p, 12 ) ) d += phValves( p );
+  return d;
+}
+`;
+
+/**
+ * Tissue chunks, after <begin_vertex>: rest position = chunk origin (modelMatrix translation; the
+ * subtraction of two nearby float32 values is exact) + local position. Leaves `tsPhD`.
+ */
+export const PHYSIO_VERT_BEGIN = /* glsl */ `
+vec3 tsPhD = vec3( 0.0 );
+#ifdef PHYSIO
+if ( uPhB.w > 0.5 ) {
+#ifdef TISSUE_GLASS
+  tsPhD = physioDisp( ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed, true );
+#else
+  tsPhD = physioDisp( ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed, false );
+#endif
+  transformed += tsPhD;
+}
+#endif
+`;
+
+/** Instanced micro structures, after <project_vertex>: the whole instance moves with d at its origin. */
+export const PHYSIO_VERT_INSTANCED = /* glsl */ `
+#ifdef USE_INSTANCING
+if ( uPhB.w > 0.5 ) {
+  vec3 phD = physioDisp( ( modelMatrix[ 3 ].xyz - uPhRef ) + instanceMatrix[ 3 ].xyz, false );
+  mvPosition.xyz += mat3( viewMatrix ) * phD;
+  gl_Position = projectionMatrix * mvPosition;
+}
+#endif
+`;
+
+/** Fragment declarations (glass: torn coaptation webs, see PHYSIO_FRAG_GLASS). */
+export const PHYSIO_FRAG_PARS = /* glsl */ `
+uniform vec4 uPhB;
+`;
+
+/**
+ * Glass, at the start of the fragment shader. The three cusps of a closed semilunar valve meet (and
+ * are meshed as one sheet) along the coaptation lines; opening them is a tear no continuous vertex
+ * displacement can make, so the tips and the webs across the orifice are stretched instead. Fragments
+ * of triangles stretched more than 3× (area > 9× the rest area: rest position vTsRel vs drawn
+ * vViewPosition) are dropped — the orifice opens. Never happens without the opening (uPhB.z = 0).
+ */
+export const PHYSIO_FRAG_GLASS = /* glsl */ `
+#if defined( TISSUE_GLASS ) && defined( PHYSIO )
+if ( uPhB.z > 0.0 ) {
+  float phA = length( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
+  float phR = length( cross( dFdx( vTsRel ), dFdy( vTsRel ) ) );
+  if ( phA > 9.0 * phR ) discard;
+}
+#endif
+`;

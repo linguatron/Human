@@ -76,6 +76,25 @@
  *  - Budget accounting: chunks the occlusion queries culled weigh HIDDEN_TRI_W as well; a tree left
  *    in the merge hysteresis band over the budget is trimmed (trim). The budget prediction follows
  *    the leaves needing ≥ 2 splits child by child (budgetThreshold with leaf boxes).
+ *  - Incremental walk (visit): each node keeps the records of its last walk (its leaves, split / trim
+ *    candidates, budget sums), the inputs it was made with and the θ range in which none of its
+ *    decisions flips; a subtree whose inputs did not change (the camera position and the other walk
+ *    inputs: epoch; the frustum, or its view class; θ in range; nothing in it changed: dirty) is
+ *    replayed from those records, a node across the frustum's edge passes its walk on to its
+ *    children. The result is exactly the full walk's (tests/meshing-lod-incremental.test.ts):
+ *    turning in place walks the nodes near the frustum's edge and near changes only. The display
+ *    balance works on layer masks (balancedMask), skirts follow the display changes only.
+ *  - Deferrable heavy work (first lumenWallIn evaluations, the rebalance after an arrival, the merges
+ *    of trim, freeing the GPU buffers of chunks merged away into the cache) stays within HEAVY_MS per
+ *    frame; an undecided layer counts as visible and does not split meanwhile. Empty layers are not
+ *    selected for display (they show nothing; seams test emptiness first).
+ *  - Cache of merged-away results (meshCache.ts): numeric keys, O(1) LRU eviction (the old eviction
+ *    rescanned the deleted entries of its Map on every put: 5–9 ms in frames merging large
+ *    subtrees), coarse levels kept against fine ones (a teleport back finds them), a lookup memo per
+ *    slot while nothing new was cached.
+ *  - Cavity views from inside a lumen come from the occlusion worker with a slack (VIEW_SLACK), and
+ *    the points of interest are warmed there (warm): a teleport starts with its view and panorama.
+ *  - Animated anatomy (setDisplacement): culling volumes grow by the displacement bound.
  */
 import * as THREE from 'three';
 import { SKIN_T, type Anatomy } from '../anatomy/registry';
@@ -85,6 +104,7 @@ import { LAYERS } from '../anatomy/types';
 import type { AppState, QualityPreset } from '../app/state';
 import type { TissueMaterials } from '../render/materials';
 import { evalD, gradient } from '../sdf/evalScalar';
+import { atLeast } from '../sdf/bounds';
 import type { Box, CNode, V3 } from '../sdf/types';
 import { ChunkMesh, CLASSES_FOR_DIFF } from './chunkMesh';
 import { MeshCache, type CachedResult } from './meshCache';
@@ -92,7 +112,7 @@ import type { InitMsg, MeshRequest, MeshResponse } from './protocol';
 import { WorkerPool, defaultWorkerCount } from './workerPool';
 import { Cavities } from './occlusion';
 import { OcclusionService } from './occlusionService';
-import type { OccPanoResult } from './occlusionCore';
+import type { OccPanoResult, OccViewResult, OccWarmResult, WarmItem } from './occlusionCore';
 import { SightMap } from './sight';
 import { CULLABLE, CULL_MARGIN, setBackfaceCulling } from './backfaces';
 import { QueryCuller } from './occlusionQuery';
@@ -103,6 +123,45 @@ export interface LodStats {
   meshes: number;
   pending: number;
   triangles: number;
+}
+
+/**
+ * Bound of an animation's vertex displacement (physiology: heartbeat, breathing, peristalsis): the
+ * largest distance (m) any surface point inside the world box [x0, y0, z0, x1, y1, z1] is moved by
+ * the vertex shader. Must be conservative (never smaller than the real displacement).
+ */
+export type DisplacementBound = (box: Box) => number;
+
+/**
+ * The animation itself (optional, see setDisplacement): with it a chunk's frustum-culling sphere is
+ * moved by the displacement of its box centre every frame and grown only by the strain inside the
+ * box (`residual`), instead of by the full displacement bound — the bulk motion (the heart riding the
+ * diaphragm) no longer pads every chunk near the heart by 4–5 cm.
+ */
+export interface DisplacementMotion {
+  /** Advances whenever the field moved (the shifts are recomputed then). */
+  readonly epoch: number;
+  /** Displacement now (m) of rest point (x,y,z) into out; glass: with the glass layer's own motion. */
+  displacement(x: number, y: number, z: number, out: Float64Array | number[], glass?: boolean): unknown;
+  /** Bound (m) of |d(p) − d(box centre)| over the box through the whole motion; costly (memoised per chunk). */
+  residual(box: Box, glass: boolean): number;
+}
+
+/** Main-thread time per frame for the chunks' strain bounds (DisplacementMotion.residual), ms. */
+const RESIDUAL_MS = 0.6;
+
+/** Culling state of an animated chunk (mesh.userData, see LodManager.chunkPad). */
+interface ChunkPadData {
+  /** dispVer of `pad`; full displacement bound of the chunk's box. */
+  padVer?: number;
+  pad?: number;
+  /** The mesh's own bounding sphere (radius, centre). */
+  r0?: number;
+  c0?: THREE.Vector3;
+  /** Strain bound of the box (DisplacementMotion.residual; Infinity: none better than `pad`). */
+  res?: number;
+  /** Motion epoch of the sphere's shift. */
+  shEp?: number;
 }
 
 export interface LodOptions {
@@ -169,10 +228,42 @@ const LOS_ERR = 0.25;
 /** Panorama resolution (rays per cube face edge) in the worker / in-thread. */
 const LOS_RES = 24;
 const LOS_RES_INLINE = 12;
+/** A teleport destination's first panorama (not warmed): coarser, cast ≈ 4× faster. */
+const LOS_RES_FAST = 12;
 /** A new panorama is cast after the camera moved this many observer sizes from the last one. */
 const LOS_MOVE = 0.5;
 /** A panorama is used while the camera stays within this many observer sizes of its origin. */
 const LOS_VALID = 8;
+/**
+ * Cavity views from inside a lumen (which lumen systems and whether the outside can be seen) are
+ * computed by the occlusion worker for every VIEW_REFRESH observer sizes of motion, conservative for
+ * any camera within VIEW_SLACK sizes of the request (Cavities.fromLumen slack): the answer arrives a
+ * few frames later and still holds (in the stomach the in-thread search took up to 30 ms per update).
+ * An answer also holds after the camera passes into a lumen system it already shows (through the
+ * portal). A camera that outran the answers sees its whole lumen component (a superset) until the
+ * next one arrives; without the worker the view is computed in-thread as before and used within
+ * OCC_MOVE sizes.
+ */
+const VIEW_SLACK = 1;
+const VIEW_REFRESH = 0.25;
+/** View requests aim at most this many updates ahead of the camera (see cavityView). */
+const VIEW_AHEAD = 12;
+/** …plus this many times the camera's motion per occlusion update (the worker answers a few updates
+ *  later); a camera that outruns the answers sees its whole lumen component meanwhile. */
+const VIEW_LAG = 6;
+const OCC_MOVE = 0.5;
+/** Teleport into a lumen: the walk for the destination waits at most this long (ms) for its view. */
+const VIEW_WAIT_MS = 150;
+/** lumenWallIn answers kept for nodes that left the octree (entries; ≈ 0.2 KB each). */
+const WALL_MEMO_MAX = 40000;
+/**
+ * Per-frame time budget (ms) of deferrable heavy work — first evaluations of lumenWallIn (SDF
+ * projections onto a lumen), the 2:1 rebalance after a teleport arrival, the merges of trim(): beyond it, the work waits
+ * for the next frames (larger behind the black screen of an arrival). A fast approach or a flight
+ * past many new chunks no longer spends 4–30 ms in one frame.
+ */
+const HEAVY_MS = 2;
+const HEAVY_MS_ARRIVAL = 6;
 /** Nodes are reached when a ray gets within this many of their cells of the box (skirts, rounding). */
 const LOS_GROW = 1.5;
 /** Rays travel at most this far (m; they also stop where they leave CLAMP_BOX). */
@@ -226,6 +317,9 @@ export interface LodTuning {
   cullBack: boolean;
   /** Hardware occlusion queries: chunks hidden behind the drawn depth are not drawn (occlusionQuery.ts). */
   queries: boolean;
+  /** Incremental walk: subtrees whose walk inputs did not change are replayed (see visit); false
+   *  walks the whole octree every frame (same result, for tests and A/B). */
+  incremental: boolean;
 }
 /**
  * Speculative splits: a leaf whose error exceeds SPEC_SPLIT × θ (two or more levels too coarse) splits
@@ -297,22 +391,22 @@ interface Slot {
   pendingRes: number;
   /** Frame stamp: selected for display this frame. */
   sel: number;
-  /** Frame stamp: held this frame — the surface of this layer is hidden at an ancestor. */
-  held: number;
-  /** Frame stamp: the surface of this layer here is hidden this frame (not drawn, not refined). */
-  hid: number;
   /** Memo of covered(): frame stamp + value. */
   covFrame: number;
   covVal: boolean;
-  /** Frame stamp: the display walk reached this node in this layer (its region is shown at this
-   *  node's depth or finer; see balancedDown). */
-  rch: number;
   /** Frame stamp: the display walk went past this node to its children in this layer. */
   dn: number;
   /** Memo of layerHidden(): valid for this occlusion set and chunk (both fixed between changes). */
   hidOcc: OccSet | null;
   hidChunk: ChunkMesh | null;
   hidVal: boolean;
+  /** Shown and not drawn (occlusion query) at the last display: weighs less in the budget (triWeight). */
+  wst: boolean;
+  /** Resolution of the result when last selected (skirts follow changes, see updateSkirts). */
+  selRes: number;
+  /** MeshCache.version when the cache last had no entry for this slot (adoptCached: no lookup until
+   *  something new is cached — a flight looked up ~1500 slots per frame waiting for workers). */
+  miss: number;
 }
 
 class LodNode {
@@ -329,6 +423,60 @@ class LodNode {
   /** Layer bit masks this frame: held by an ancestor / held from this node down. */
   held = 0;
   childHeld = 0;
+  /** Layer bit masks of the last walk of this node (0 for a node not walked yet): held by an
+   *  ancestor, hidden here (layerHidden). */
+  stHeld = 0;
+  hidMask = 0;
+  /** Layers known to be empty here (Slot.empty as a mask). */
+  emptyM = 0;
+  /** Display walk: layers reached in frame rchF, and in the frame before that (rchPF): see reached(). */
+  rchF = -1;
+  rchM = 0;
+  rchPF = -1;
+  rchPM = 0;
+  // ── incremental walk (see LodManager.visit) ──
+  /** Something in the subtree changed since its last walk (a node is dirty → its ancestors are). */
+  dirty = true;
+  /** Walk inputs of the last walk of the subtree: camera epoch, frustum epoch, view class (1: box in
+   *  the frustum, 2: grown box out of it, 0: across), held layers and line of sight from above. */
+  wEpoch = -1;
+  fEpoch = -1;
+  vIn = 0;
+  wHeld = 0;
+  wLos = true;
+  /** θ range (exclusive) in which none of the subtree's decisions changes; the subtree may be
+   *  replayed (no requests, no merge held back by a neighbour). */
+  thLo = 0;
+  thHi = 0;
+  skip = false;
+  /** The same for the node's own decisions (its merge or split, requests, undecided layers), and the
+   *  line-of-sight hold of its own test. */
+  thLoOwn = 0;
+  thHiOwn = 0;
+  skipOwn = false;
+  losHOwn = 0;
+  /** View margins (rad): how far the camera may turn about its position before the node's own view
+   *  test (mOwn) or one in the subtree (mSub) can flip, from the orientation of the last walk (wq);
+   *  mCos = cos(mSub / 2), compared with the quaternion dot product. */
+  mOwn = 0;
+  mSub = 0;
+  mCos = 2;
+  wq0 = 0;
+  wq1 = 0;
+  wq2 = 0;
+  wq3 = 1;
+  /** Records of the last walk: leaves, split and trim candidates (offsets relative to the parent's
+   *  and lengths; lfLen −1 = no record), budget sums and line-of-sight statistics. */
+  lfRel = 0;
+  lfLen = -1;
+  cdRel = 0;
+  cdLen = 0;
+  trRel = 0;
+  trLen = 0;
+  sumT = 0;
+  sumR = 0;
+  losT = 0;
+  losH = 0;
   /** Line of sight: panorama version of the cached answer, and the answer (see "Line of sight"). */
   losVer = -1;
   losVal = true;
@@ -343,7 +491,7 @@ class LodNode {
   rays = 0;
   rayFrame = -1;
   /** The display balance waits for this node's children (a neighbour of theirs is shown finer):
-   *  frame stamp and the panorama rays of the nodes it holds back (see balancedDown, schedule). */
+   *  frame stamp and the panorama rays of the nodes it holds back (see balancedMask, schedule). */
   blkFrame = -1;
   blkRays = 0;
   /** Memo of LodManager.neighbours(): the 26 neighbour regions, valid for octree version nbTopo. */
@@ -366,8 +514,8 @@ class LodNode {
   ) {
     for (let i = 0; i < NL; i++)
       this.slots.push({
-        empty: false, res: 0, chunk: null, est: 0, pending: 0, pendingRes: 0, sel: -1, held: -1, hid: -1, covFrame: -1, covVal: false,
-        rch: -1, dn: -1, hidOcc: null, hidChunk: null, hidVal: false,
+        empty: false, res: 0, chunk: null, est: 0, pending: 0, pendingRes: 0, sel: -1, covFrame: -1, covVal: false,
+        dn: -1, hidOcc: null, hidChunk: null, hidVal: false, wst: false, selRes: 0, miss: -1,
       });
     this.box = new THREE.Box3(
       new THREE.Vector3(min[0], min[1], min[2]),
@@ -397,7 +545,12 @@ interface OccSet {
 }
 
 const hasResult = (s: Slot): boolean => s.empty || s.res > 0;
-const cacheKey = (key: number, layer: number): string => `${key}:${layer}`;
+/** Layers the display walk reached at node n in frame f or f − 1. */
+const reached = (n: LodNode, f: number): number => (n.rchF >= f - 1 ? n.rchM : 0) | (n.rchPF >= f - 1 ? n.rchPM : 0);
+/** Cache key of (node, layer): a number (no string to build and hash per lookup; < 2^50). */
+const cacheKey = (key: number, layer: number): number => key * 16 + layer;
+/** Key of a warmed teleport destination (exact position and observer size). */
+const warmKey = (c: ArrayLike<number>, scale: number): string => `${c[0]},${c[1]},${c[2]},${scale}`;
 
 /** Screen-space LOD parameters of a frame (exported for tests and tools). */
 export interface LodView {
@@ -543,7 +696,7 @@ export class LodManager {
   /** Hidden-node tunables (see LodTuning). */
   readonly tuning: LodTuning = {
     outViewErr: OUT_VIEW_ERR, outViewInside: OUT_VIEW_INSIDE, los: true, losErr: LOS_ERR, hiddenTriW: HIDDEN_TRI_W, hardBudget: HARD_BUDGET,
-    insideRelax: INSIDE_RELAX, cullBack: true, queries: true,
+    insideRelax: INSIDE_RELAX, cullBack: true, queries: true, incremental: true,
   };
 
   private readonly scene: THREE.Scene;
@@ -551,7 +704,7 @@ export class LodManager {
   private readonly anatomy: Anatomy;
   private readonly group = new THREE.Group();
   private readonly pool: WorkerPool | null = null;
-  private readonly cache = new MeshCache(CACHE_BYTES);
+  private readonly cache = new MeshCache<number>(CACHE_BYTES);
   private quality: QualityPreset;
   private res: number;
 
@@ -589,9 +742,13 @@ export class LodManager {
    *  HIDDEN_TRI_W) and plain. */
   private estTris = 0;
   private estRaw = 0;
-  private candidates: LodNode[] = [];
-  /** Split nodes whose children are all leaves, in the merge hysteresis band (see trim). */
-  private trimCand: LodNode[] = [];
+  /** Split candidates and split nodes whose children are all leaves in the merge hysteresis band
+   *  (see trim), in walk order — this frame's and the last one's (replays copy from those). */
+  private wCands: LodNode[] = [];
+  private pCands: LodNode[] = [];
+  private wTrims: LodNode[] = [];
+  private pTrims: LodNode[] = [];
+  /** The budget's leaves of this frame's walk (and of the last one: see replay). */
   private leafN = 0;
   private leafErr: Float64Array = new Float64Array(1024);
   private leafTris: Float64Array = new Float64Array(1024);
@@ -599,6 +756,34 @@ export class LodManager {
   private leafW: Float64Array = new Float64Array(1024);
   private leafMin: Float64Array = new Float64Array(3 * 1024);
   private leafSize: Float64Array = new Float64Array(1024);
+  private pErr: Float64Array = new Float64Array(1024);
+  private pTris: Float64Array = new Float64Array(1024);
+  private pDepth: Float64Array = new Float64Array(1024);
+  private pW: Float64Array = new Float64Array(1024);
+  private pMin: Float64Array = new Float64Array(3 * 1024);
+  private pSize: Float64Array = new Float64Array(1024);
+  /** Incremental walk: camera epoch (the walk inputs but the camera orientation), frustum epoch and
+   *  their signatures; merges held back by a neighbour this walk; nodes walked / replayed. */
+  private epoch = 0;
+  private fEpoch = 0;
+  private readonly walkSig = new Float64Array(24);
+  private readonly frustSig = new Float64Array(16);
+  private blocked = 0;
+  /** kids(): θ range of the children walked. */
+  private kLo = 0;
+  private kHi = Infinity;
+  /** kids(): the children's view margin left; viewClass(): the node's own view margin. */
+  private kM = Infinity;
+  private vm = 0;
+  /** The camera orientation this frame (view margins). */
+  private readonly camQ = new THREE.Quaternion();
+  /** Projection parameters the view margins assume fixed (aspect, near, far: in the walk epoch). */
+  private readonly camProj = [0, 0, 0];
+  passed = 0;
+  private occId = 0;
+  private visVer = 0;
+  walked = 0;
+  replayed = 0;
   private readonly camArr: V3 = [0, 0, 0];
   /** The camera is inside the body (with hysteresis, see INSIDE_HYST) and this frame's target error. */
   private inside = false;
@@ -631,6 +816,14 @@ export class LodManager {
   private arriveUntil = 0;
   /** Splits made during an arrival without the 2:1 balance (see rebalance). */
   private unbalanced = false;
+  /** rebalance() in progress: inner nodes, coarse first, and the next one; time-slice mark. */
+  private rebalQ: LodNode[] | null = null;
+  private rebalPos = 0;
+  /** Deferrable heavy work done this frame (ms; see heavy) and layerHidden answers left undecided. */
+  private heavyMs = 0;
+  private undecided = 0;
+  /** arriving() at the start of this frame's walk (the display balance asks per node). */
+  private arrNow = false;
   private readonly leadCam = new THREE.PerspectiveCamera();
   private leadHull = 1;
   /** The LOD follows `lead` this frame (no merges; the display ignores the lead's occlusion). */
@@ -654,6 +847,22 @@ export class LodManager {
   /** Hardware occlusion culling of the drawn chunks (occlusionQuery.ts). */
   private readonly culler = new QueryCuller();
   private lastXray = false;
+  /** Animated anatomy (see setDisplacement): the displacement bound, its version, the bound as the
+   *  occlusion queries take it (occluders between the camera and a chunk). */
+  private disp: DisplacementBound | null = null;
+  private dispVer = 0;
+  private dispOcc: ((b: THREE.Box3) => number) | null = null;
+  /** The animation (frustum spheres follow it, see DisplacementMotion), this frame's time for strain
+   *  bounds, scratch. */
+  private motion: DisplacementMotion | null = null;
+  private residualMs = 0;
+  private readonly dsp = new Float64Array(3);
+  private readonly rbox: Box = [0, 0, 0, 0, 0, 0];
+  /** The camera's rest-space position (animated anatomy, see setRestCamera) and the position the SDF
+   *  queries at the camera use this frame (the LOD camera, or the rest position). */
+  private readonly restCam = new THREE.Vector3();
+  private restOn = false;
+  private readonly qcam = new THREE.Vector3();
 
   // occlusion
   private occ: OccSet | null = null;
@@ -681,6 +890,38 @@ export class LodManager {
   private losHeld = 0;
   /** Worker time of the last panorama (ms). */
   private losPanoMs = 0;
+  // cavity views (see VIEW_SLACK)
+  /** The camera's cavity view: where it was computed, how far from there it holds (m), the answer. */
+  private cview: { c: V3; valid: number; systems: number[]; outside: boolean } | null = null;
+  /** Last view request (position, lumen systems key), the newest request / answer ids. */
+  private readonly viewReqC: V3 = [NaN, NaN, NaN];
+  private viewReqKey = '';
+  private viewId = 0;
+  private viewAns = 0;
+  /** In-thread views computed / component-wide views used while the worker's answer was late
+   *  (diagnostics). */
+  viewsInline = 0;
+  viewsWide = 0;
+  /** The query camera's motion per frame (decaying maximum; see VIEW_LAG) and its last position. */
+  private viewMotion = 0;
+  private readonly lastQcam = new THREE.Vector3(NaN, 0, 0);
+  /** The query camera's displacement per update (smoothed) and the views' latency in updates (mean
+   *  frames from a request to its answer): requests aim at where the camera will be (cavityView). */
+  private readonly qVel = new THREE.Vector3();
+  private viewLat = 2;
+  private readonly viewReqFrame = new Map<number, number>();
+  /** Re-evaluate the occlusion next frame (a view or panorama arrived). */
+  private occDirty = false;
+  /** Where the last occlusion update found the camera (at occCam): 1 outside the hull or in a lumen,
+   *  0 in the body cavity / a solid, −1 not evaluated (see syncUnderSkin). */
+  private occWhere = -1;
+  /** Teleport into a lumen: the view request the destination waits for, and until when (ms). */
+  private leadWaitId = 0;
+  private leadWaitUntil = 0;
+  /** Warmed teleport destinations (see warm()), by warmKey. */
+  private readonly warmed = new Map<string, OccWarmResult>();
+  /** lumenWallIn answers of nodes that left the octree, by node key (static: kept for their return). */
+  private readonly wallMemo = new Map<number, Uint8Array>();
 
   /** LOD frame stamp (advances on full updates only, see stillFrame) and the frame counter. */
   private frame = 0;
@@ -694,6 +935,16 @@ export class LodManager {
   private shown: ChunkMesh[] = [];
   private shownSpare: ChunkMesh[] = [];
   private readonly shownNodes: LodNode[] = [];
+  /** select(): the layer materials of this frame. */
+  private readonly layerMats: (THREE.Material | undefined)[] = LAYERS.map(() => undefined);
+  /** Selected (node, layer) pairs of this display and the last one; pairs whose seams changed since
+   *  the last skirt update (see updateSkirts). */
+  private selList: (LodNode | number)[] = [];
+  private selPrev: (LodNode | number)[] = [];
+  /** select(): slots of this display not selected (at this resolution) by the last one. */
+  private selNew = 0;
+  private readonly skirtChg: (LodNode | number)[] = [];
+  private readonly skirtEmpty: (LodNode | number)[] = [];
   private readonly shownLayers: number[] = [];
   private selHash = 0;
   private lastSelHash = NaN;
@@ -792,6 +1043,8 @@ export class LodManager {
         // sight passes through the transparent membranes (eardrum, cornea, lens, valves)
         clear: opts.anatomy.layers.glass?.root ?? null,
       }, (r) => this.onPano(r));
+      this.occSvc.onView = (r) => this.onView(r);
+      this.occSvc.onWarm = (r) => this.warmed.set(r.key, r);
     }
 
     // thinnest wall built by the registry: the skin shell and the lumen walls
@@ -827,6 +1080,98 @@ export class LodManager {
     this.culler.forget();
   }
 
+  /**
+   * Animated anatomy (physiology, src/physio): while `bound` is set, the culling volumes of the chunks
+   * grow by it — three.js's bounding spheres (frustum culling) by the displacement of the chunk's own
+   * surface, the occlusion-query boxes by that and by the parallax of moving occluders (see
+   * QueryCuller.test) — so no displaced chunk is culled wrongly. null (animation off) costs nothing.
+   */
+  setDisplacement(bound: DisplacementBound | null, motion: DisplacementMotion | null = null): void {
+    if (!bound) motion = null;
+    if (bound === this.disp && motion === this.motion) return;
+    this.disp = bound;
+    this.motion = motion;
+    this.dispVer++;
+    const b: Box = [0, 0, 0, 0, 0, 0];
+    this.dispOcc = bound ? (x: THREE.Box3) => {
+      b[0] = x.min.x; b[1] = x.min.y; b[2] = x.min.z; b[3] = x.max.x; b[4] = x.max.y; b[5] = x.max.z;
+      return bound(b);
+    } : null;
+    // results of unpadded boxes (or padded for another animation) do not hold
+    this.culler.forget();
+  }
+
+  /**
+   * Animated anatomy: the camera's position in the anatomy's rest space (the meshes are rest-space
+   * geometry the shader displaces; in a breathing bronchus the drawn camera may lie inside the rest-
+   * space wall). The SDF queries at the camera — inside the body / a lumen, the cavity views and
+   * panoramas, the distance to the solids — use it while set; null: the camera position.
+   */
+  setRestCamera(p: ArrayLike<number> | null): void {
+    if (p && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2])) {
+      this.restCam.set(p[0], p[1], p[2]);
+      this.restOn = true;
+    } else this.restOn = false;
+  }
+
+  /** The displacement bound of a chunk's own surface; its bounding sphere grows by it (see
+   *  setDisplacement; memo per chunk and bound). */
+  private chunkPad(c: ChunkMesh): number {
+    const u = c.mesh.userData as ChunkPadData;
+    const g = c.geometry, sp = g.boundingSphere;
+    if (u.padVer !== this.dispVer) {
+      const bb = g.boundingBox, p = c.mesh.position;
+      let pad = 0;
+      if (this.disp && bb) {
+        pad = this.disp([bb.min.x + p.x, bb.min.y + p.y, bb.min.z + p.z, bb.max.x + p.x, bb.max.y + p.y, bb.max.z + p.z]);
+        pad = Number.isFinite(pad) && pad > 0 ? pad : 0;
+      }
+      u.padVer = this.dispVer;
+      u.pad = pad;
+      u.shEp = undefined;
+      if (sp) {
+        u.r0 ??= sp.radius;
+        u.c0 ??= sp.center.clone();
+        sp.center.copy(u.c0);
+        sp.radius = u.r0 + pad;
+      }
+    }
+    const M = this.motion;
+    if (M && sp && u.pad! > 0 && u.shEp !== M.epoch) this.followMotion(c, u, sp, M);
+    return u.pad!;
+  }
+
+  /**
+   * Animated anatomy with its motion (setDisplacement): the chunk's frustum-culling sphere moves with
+   * the displacement of its box centre and grows by the strain bound of its box (memoised; computed
+   * within RESIDUAL_MS per frame — until then the sphere keeps the full pad). The occlusion-query box
+   * keeps the conservative pad (QueryCuller.test).
+   */
+  private followMotion(c: ChunkMesh, u: ChunkPadData, sp: THREE.Sphere, M: DisplacementMotion): void {
+    const bb = c.geometry.boundingBox;
+    if (!bb || !u.c0 || u.r0 === undefined) return;
+    const p = c.mesh.position, glass = c.layer === 'glass';
+    if (u.res === undefined) {
+      if (this.residualMs >= RESIDUAL_MS) return;
+      const t0 = now();
+      const b = this.rbox;
+      b[0] = bb.min.x + p.x; b[1] = bb.min.y + p.y; b[2] = bb.min.z + p.z;
+      b[3] = bb.max.x + p.x; b[4] = bb.max.y + p.y; b[5] = bb.max.z + p.z;
+      const r = M.residual(b, glass);
+      u.res = Number.isFinite(r) && r >= 0 ? r : Infinity;
+      this.residualMs += now() - t0;
+    }
+    u.shEp = M.epoch;
+    if (!(u.res < u.pad!)) return; // no better than the full pad (set by chunkPad)
+    const d = this.dsp;
+    d[0] = d[1] = d[2] = 0;
+    M.displacement((bb.min.x + bb.max.x) / 2 + p.x, (bb.min.y + bb.max.y) / 2 + p.y, (bb.min.z + bb.max.z) / 2 + p.z, d, glass);
+    if (!(Number.isFinite(d[0]) && Number.isFinite(d[1]) && Number.isFinite(d[2]))) { sp.center.copy(u.c0); sp.radius = u.r0 + u.pad!; return; }
+    // every vertex v of the chunk: |v + d(v) − (c0 + d(centre))| ≤ |v − c0| + |d(v) − d(centre)| ≤ r0 + res
+    sp.center.set(u.c0.x + d[0], u.c0.y + d[1], u.c0.z + d[2]);
+    sp.radius = u.r0 + u.res;
+  }
+
   setLayerVisible(layer: LayerId, on: boolean): void {
     const i = LAYER_INDEX[layer];
     if (i === undefined) return;
@@ -841,7 +1186,7 @@ export class LodManager {
    */
   private syncUnderSkin(state: AppState): void {
     if (!UNDER_SKIN.length) return;
-    const A = this.anatomy, c = this.cam;
+    const A = this.anatomy, c = this.qcam;
     const key = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('') + (state.xray ? 'x' : '');
     const eff = this.view.eps / EPS_SCALE;
     const moved = Math.hypot(c.x - this.usPos[0], c.y - this.usPos[1], c.z - this.usPos[2]) > Math.max(0.5 * eff, 1e-6);
@@ -851,7 +1196,13 @@ export class LodManager {
     this.usPos[0] = c.x; this.usPos[1] = c.y; this.usPos[2] = c.z;
     let hide = false;
     if (A.hull && !state.xray && key === '11111') {
-      hide = evalD(A.hullGeo ?? A.hull, c.x, c.y, c.z) > 0 || A.lumenSystems.some((s) => evalD(s.root, c.x, c.y, c.z) < 0);
+      // (the occlusion update of this frame answered the same questions within a quarter of the
+      // observer size: the hull and the lumens containing the camera)
+      const o = this.occCam;
+      if (this.occWhere >= 0 && Math.hypot(c.x - o.x, c.y - o.y, c.z - o.z) <= VIEW_REFRESH * eff) hide = this.occWhere > 0;
+      else if (evalD(A.hullGeo ?? A.hull, c.x, c.y, c.z) > 0) hide = true;
+      else if (this.cav) hide = this.cav.ownAt([c.x, c.y, c.z]).length > 0;
+      else hide = A.lumenSystems.some((s) => evalD(s.root, c.x, c.y, c.z) < 0);
     }
     this.usHide = hide;
     for (const i of UNDER_SKIN) this.applyVisible(i, this.wanted[i] && !hide);
@@ -862,6 +1213,7 @@ export class LodManager {
     this.visible[i] = on;
     this.visibleIdx = LAYERS.map((_, k) => k).filter((k) => this.visible[k]);
     this.visKey = this.visibleIdx.join(',');
+    this.visVer++;
     this.skirtsDirty = true;
     // a hidden layer no longer occludes: everything it hid must be drawn at once
     this.culler.forget();
@@ -886,6 +1238,70 @@ export class LodManager {
     if (this.pool && this.requests.size) this.pool.cancel([...this.requests.keys()]);
     this.backlog = [];
     this.backlogPos = 0;
+    this.prefetchView(this.lead.pos, s);
+  }
+
+  /**
+   * The cavity view and panorama of a teleport destination: warmed (see warm) — both known at once —
+   * or, inside a lumen, asked for now with priority over the old view's panorama (the walk for the
+   * destination waits for the view, at most VIEW_WAIT_MS: without it every layer would count as
+   * visible and heavy chunks hidden behind the walls would be requested).
+   */
+  private prefetchView(pos: THREE.Vector3, eff: number): void {
+    this.leadWaitUntil = 0;
+    const cav = this.cav, svc = this.occSvc, hull = this.anatomy.hullGeo ?? this.anatomy.hull;
+    if (!cav?.ready || !svc?.views || !hull) return;
+    const c: V3 = [pos.x, pos.y, pos.z];
+    const step = Math.min(Math.max(0.25 * eff, 2e-5), 4e-4);
+    const w = this.warmed.get(warmKey(c, eff));
+    if (w) {
+      if (w.where === 'lumen') this.cview = { c: w.c, valid: OCC_MOVE * eff, systems: w.systems, outside: w.outside };
+      if (w.hits) {
+        this.sight = new SightMap(w.c, w.R, w.hits, 2 * w.step);
+        this.sightKey = this.losReqKey = `${w.comps.join(',')}${w.outside ? '+out' : ''}`;
+        this.sightVer++;
+        this.losReqCam.set(c[0], c[1], c[2]);
+        this.losNear = 2 * eff;
+        this.occFrame = -100;
+      }
+      return;
+    }
+    if (this.leadHull > 0) return;
+    const own = cav.ownAt(c);
+    if (!own.length) return;
+    const near = Math.max(4 * eff, 0.01);
+    this.viewReqKey = own.join(',');
+    this.viewReqC[0] = c[0]; this.viewReqC[1] = c[1]; this.viewReqC[2] = c[2];
+    this.leadWaitId = ++this.viewId;
+    this.leadWaitUntil = now() + VIEW_WAIT_MS;
+    svc.requestView({
+      id: this.viewId, c, own, step, near: near + VIEW_SLACK * eff, slack: VIEW_SLACK * eff, preempt: true,
+      // (a coarse panorama first: a quarter of the rays, there in a quarter of the time — the
+      // speculative refinement of the destination starts with it; the full one follows, updateSight)
+      pano: { id: ++this.losReqId, R: LOS_RES_FAST, step, tol: 0.75 * step, maxT: LOS_MAX_T },
+    });
+    // (the panorama follows the view in the worker: onView records it as requested)
+    this.losReqCam.set(c[0], c[1], c[2]);
+    this.losReqKey = '';
+  }
+
+  /**
+   * Precompute the cavity views and panoramas of these teleport destinations (the points of
+   * interest) in the occlusion worker while it is idle: a teleport to one of them starts with both
+   * (a panorama takes 0.1–0.5 s; the speculative refinement and the arrival measure need it).
+   */
+  warm(poses: readonly { pos: ArrayLike<number>; scale: number }[]): void {
+    const svc = this.occSvc;
+    if (!svc?.views) return;
+    const items: WarmItem[] = [];
+    for (const p of poses) {
+      const eff = Number.isFinite(p.scale) && p.scale > 0 ? p.scale : 0.25;
+      const c: V3 = [p.pos[0], p.pos[1], p.pos[2]];
+      if (!c.every(Number.isFinite)) continue;
+      const step = Math.min(Math.max(0.25 * eff, 2e-5), 4e-4);
+      items.push({ key: warmKey(c, eff), c, near: Math.max(4 * eff, 0.01), R: LOS_RES, step, tol: 0.75 * step, maxT: LOS_MAX_T });
+    }
+    svc.warm(items);
   }
 
   /**
@@ -934,7 +1350,7 @@ export class LodManager {
     if (!sm || !this.occ) return -1;
     // (while prefetching: the panorama and the view of the teleport target — the requests that
     // complete the destination's walls come first already during the fade-out)
-    const e = this.prefetching ? this.cam : this.eye, c = sm.c;
+    const e = this.qcam, c = sm.c;
     if (Math.hypot(c[0] - e.x, c[1] - e.y, c[2] - e.z) > 2 * this.eff()) return -1;
     const fr = this.prefetching ? this.frustum : this.eyeFrustum;
     const p = this.hitP, v = this.hitV, lim = readyErr * this.theta, maxDepth = this.quality.maxDepth, f = this.frame;
@@ -987,7 +1403,8 @@ export class LodManager {
       const m = n.min;
       for (const L of this.visibleIdx) {
         const s = n.slots[L];
-        if (s.sel !== f) continue;
+        // (shown here: selected, or an empty layer the display walk stopped at — see selectRec)
+        if (s.sel !== f && !(s.empty && n.rchF === f && n.rchM & (1 << L) && s.dn !== f && !(n.hidMask & (1 << L) && !this.prefetching))) continue;
         deepest = n;
         const bb = s.chunk?.geometry.boundingBox;
         if (!bb) continue;
@@ -1006,13 +1423,12 @@ export class LodManager {
   update(camera: THREE.PerspectiveCamera, state: AppState): void {
     if (this.disposed || !this.tops.length) return;
     this.tick++;
+    this.residualMs = 0;
     if (state.xray !== this.xray) {
       // the thin layers change resolution: their meshes stay until the new ones arrive
       this.xray = state.xray;
       this.skirtsDirty = true;
     }
-    const applied = this.processResults();
-
     camera.updateMatrixWorld();
     this.eye.setFromMatrixPosition(camera.matrixWorld);
     this.projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -1021,6 +1437,16 @@ export class LodManager {
       (typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 720);
     this.view.pxPerRad = vh / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.max(camera.zoom, 1e-6));
     const effEye = state.effectiveScale > 0 ? state.effectiveScale : 0.25;
+    // teleport into a lumen: the walk for the destination waits for its cavity view (prefetchView);
+    // the old view stays on screen as it is (no results applied: they could swap shown chunks)
+    if (this.lead && this.leadWaitUntil > 0) {
+      if (now() < this.leadWaitUntil && this.eye.distanceTo(this.lead.pos) > 1e-6 * this.lead.scale) {
+        this.quickFrame(effEye);
+        return;
+      }
+      this.leadWaitUntil = 0;
+    }
+    const applied = this.processResults();
     // arrival: the LOD camera is the teleport target until the camera gets there
     const lead = this.lead;
     if (lead && (this.eye.distanceTo(lead.pos) <= 1e-6 * lead.scale || now() - lead.t0 > PREFETCH_MS)) {
@@ -1046,6 +1472,17 @@ export class LodManager {
       this.frustum.copy(this.eyeFrustum);
       this.view.eps = Math.max(1e-7, EPS_SCALE * effEye);
     }
+    camera.getWorldQuaternion(this.camQ);
+    this.camProj[0] = camera.aspect; this.camProj[1] = camera.near; this.camProj[2] = camera.far;
+    // where the SDF queries at the camera look (rest space of an animated anatomy, see setRestCamera)
+    this.qcam.copy(this.lead || !this.restOn ? this.cam : this.restCam);
+    {
+      const mv = this.qcam.distanceTo(this.lastQcam);
+      this.viewMotion = mv < 8 * this.eff() ? Math.max(mv, 0.8 * this.viewMotion) : 0;
+      if (mv < 8 * this.eff()) this.qVel.multiplyScalar(0.5).addScaledVector(this.qcam, 0.5).addScaledVector(this.lastQcam, -0.5);
+      else this.qVel.set(0, 0, 0);
+      this.lastQcam.copy(this.qcam);
+    }
 
     // a still frame (see "Still frames"): the walk would decide exactly as last time
     const still = this.stillFrame(applied, effEye);
@@ -1054,6 +1491,7 @@ export class LodManager {
       return;
     }
     this.frame++;
+    this.heavyMs = 0;
     const theta0 = this.theta, mut0 = this.mutations, sel0 = this.lastSelHash, occ0 = this.occ, cull0 = this.culling;
 
     this.updateOcclusion(state);
@@ -1087,14 +1525,12 @@ export class LodManager {
     }
     this.outView = this.inside && !this.outViewLow
       ? Math.max(this.tuning.outViewErr, this.tuning.outViewInside) : this.tuning.outViewErr;
+    this.arrNow = this.arriving();
     this.estTris = 0;
     this.estRaw = 0;
-    this.leafN = 0;
-    this.candidates.length = 0;
-    this.trimCand.length = 0;
     this.losMin = this.target / MERGE_HYST;
     this.losTested = this.losHeld = 0;
-    for (const t of this.tops) this.visit(t, 0, true);
+    this.walk();
     // θ for this frame's leaves first, so a jump into a dense region does not over-split
     this.updateTheta();
     this.refine();
@@ -1110,9 +1546,41 @@ export class LodManager {
     this.updateSkirts();
     this.schedule();
     this.checkReady();
+    // GPU buffers of chunks merged away into the cache: freed within what is left of the budget
+    this.drainGpu();
     // nothing moved in the tree and its display: the next frame with the same inputs may be still
     this.quiet = !jumped && this.theta === theta0 && this.mutations === mut0 && this.lastSelHash === sel0 &&
       this.occ === occ0 && this.culling === cull0 && !this.skirtsDirty;
+  }
+
+  /** The walk over every top node (see visit): epochs, this frame's lists. */
+  private walk(): void {
+    // camera epoch: every walk input but the camera's orientation and θ (see visit)
+    const g = this.walkSig, t = this.tuning, c = this.cam;
+    let k = 0, same = this.tuning.incremental && !this.prefetching;
+    const put = (v: number): void => {
+      if (g[k] !== v) { g[k] = v; same = false; }
+      k++;
+    };
+    put(c.x); put(c.y); put(c.z); put(this.view.eps); put(this.view.pxPerRad); put(this.res); put(this.quality.maxDepth);
+    put(this.outView); put(this.losMin); put(this.sightVer); put(this.losNear); put(this.sight ? 1 : 0); put(this.occ ? this.occId : -1);
+    put(this.visVer); put(this.xray ? 1 : 0); put(this.drawInterior ? 1 : 0); put(t.los ? 1 : 0); put(t.losErr); put(t.hiddenTriW);
+    put(this.camProj[0]); put(this.camProj[1]); put(this.camProj[2]);
+    if (!same) this.epoch++;
+    const e = this.projScreen.elements, f = this.frustSig;
+    let fs = true;
+    for (let i = 0; i < 16; i++) if (f[i] !== e[i]) { f[i] = e[i]; fs = false; }
+    if (!fs || !same) this.fEpoch++;
+    this.swapWalkLists();
+    this.walked = this.replayed = this.passed = 0;
+    for (const n of this.tops) {
+      const rec = n.lfLen >= 0;
+      const sL = this.leafN, sC = this.wCands.length, sT = this.wTrims.length;
+      this.visit(n, 0, true, rec ? n.lfRel : -1, rec ? n.cdRel : -1, rec ? n.trRel : -1);
+      n.lfRel = sL;
+      n.cdRel = sC;
+      n.trRel = sT;
+    }
   }
 
   /**
@@ -1151,12 +1619,23 @@ export class LodManager {
       const c = this.shown[i], n = this.shownNodes[i];
       const mat = this.materials.layers[c.layer];
       if (c.mesh.material !== mat) c.mesh.material = mat;
-      c.mesh.visible = !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res);
+      const pad = this.dispVer ? this.chunkPad(c) : 0;
+      c.mesh.visible = !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res, pad, this.dispOcc);
+      this.weighShown(n, this.shownLayers[i], c);
     }
     this.culler.endFrame();
     setBackfaceCulling(this.materials.layers, this.culling);
     this.updateSkirts();
     this.checkReady();
+    this.heavyMs = 0;
+    this.drainGpu();
+  }
+
+  /** Free GPU buffers of cached chunks (MeshCache.drain) within this frame's heavy-work budget. */
+  private drainGpu(): void {
+    if (!this.cache.pendingGpu) return;
+    const left = (this.arriving() ? HEAVY_MS_ARRIVAL : HEAVY_MS) - this.heavyMs;
+    this.heavyMs += this.cache.drain(Math.max(0.25, left), now);
   }
 
   /** Observer size (m) of this frame. */
@@ -1187,9 +1666,10 @@ export class LodManager {
    * Everything is re-evaluated when the visible layers change and every 60 frames.
    */
   private probeCamera(state: AppState, effEye: number): void {
-    const A = this.anatomy, c = this.eye;
-    const step = c.distanceTo(this.prevEye);
-    this.prevEye.copy(c);
+    const A = this.anatomy, step = this.eye.distanceTo(this.prevEye);
+    this.prevEye.copy(this.eye);
+    // (rest space of an animated anatomy: see setRestCamera)
+    const c = this.restOn ? this.restCam : this.eye;
     const full = this.visKey !== this.probeVis || this.frame - this.probeFrame >= 60;
     if (full) {
       this.probeVis = this.visKey;
@@ -1297,17 +1777,23 @@ export class LodManager {
       [o[0] + ix * size, o[1] + iy * size, o[2] + iz * size], size,
     );
     this.nodes.set(n.key, n);
+    const w = this.wallMemo.get(n.key);
+    if (w) {
+      n.lumenNear = w;
+      this.wallMemo.delete(n.key);
+    }
     return n;
   }
 
-  /** Distance, view test and view-weighted screen error of a node (before line of sight / occlusion). */
-  private viewError(n: LodNode): number {
+  /** Distance, view test (unless `test` is false: n.inView is set) and view-weighted screen error of a
+   *  node (before line of sight / occlusion). */
+  private viewError(n: LodNode, test = true): number {
     const c = this.cam, m = n.min, s = n.size;
     const dx = Math.max(m[0] - c.x, 0, c.x - m[0] - s);
     const dy = Math.max(m[1] - c.y, 0, c.y - m[1] - s);
     const dz = Math.max(m[2] - c.z, 0, c.z - m[2] - s);
     n.dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    n.inView = this.nearView(n);
+    if (test) n.inView = this.nearView(n);
     let err = screenError(s / this.res, n.dist, this.view);
     if (!n.inView) err *= this.outView;
     else if (n.dist > FACE_NEAR && m[0] < FACE_BOX[3] && m[0] + s > FACE_BOX[0] && m[1] < FACE_BOX[4] && m[1] + s > FACE_BOX[1]
@@ -1330,8 +1816,67 @@ export class LodManager {
     return err > SPEC_SPLIT * this.theta && n.los && !!this.sight && !!this.occ && this.tuning.los;
   }
 
-  private visit(n: LodNode, held: number, losParent: boolean): void {
-    let err = this.viewError(n);
+  /**
+   * The walk over the octree: errors, line of sight, occlusion, merges, split and trim candidates,
+   * requests and the budget's leaves.
+   *
+   * Incremental: a subtree is replayed from the records of its last walk — its leaves, split / trim
+   * candidates and sums are copied from the last frame's lists — when walking it would decide exactly
+   * as then: the walk inputs other than the camera orientation are unchanged (epoch: the camera
+   * position, projection, observer size, θ target, layers, occlusion set, panorama, X-ray, quality,
+   * tunables; not while prefetching), the frustum is unchanged or the subtree lies wholly inside it
+   * (every node in view) or wholly outside its grown box (none in view) as then, θ is in the range
+   * where none of its split / merge / trim decisions flips, its held layers and line of sight from
+   * above are the same, nothing in it changed (dirty: results, requests, splits, merges, the budget
+   * weight of its shown chunks), it asked for no meshes and no merge in it waited for a neighbour.
+   * Turning in place or standing while results arrive, only the nodes near the frustum's edge and
+   * around changes are walked.
+   */
+  private visit(n: LodNode, held: number, losParent: boolean, oL: number, oC: number, oT: number): void {
+    const th = this.theta;
+    // the node itself decides as in its last walk (its view test aside)
+    const same = !n.dirty && n.wEpoch === this.epoch && n.skipOwn && oL >= 0 && n.wHeld === held && n.wLos === losParent &&
+      th > n.thLoOwn && th < n.thHiOwn;
+    if (same) {
+      const still = n.fEpoch === this.fEpoch;
+      // (this frame's view class of n, once tested)
+      let vc = -1;
+      if (n.skip && th > n.thLo && th < n.thHi) {
+        // …and so does every node of the subtree: the camera turned less than its view margin, a
+        // leaf whose view test is unchanged, a subtree wholly inside / outside the view as then
+        const q = this.camQ;
+        if (still || Math.abs(q.x * n.wq0 + q.y * n.wq1 + q.z * n.wq2 + q.w * n.wq3) > n.mCos) {
+          this.replay(n, oL, oC, oT);
+          return;
+        }
+        vc = this.viewClass(n);
+        if (n.children ? vc === 2 && n.vIn === 2 : (vc !== 2) === n.inView) {
+          // (a leaf, or a subtree out of view — every descendant's grown box lies in n's: the margin
+          // is renewed from this orientation, so the next frames replay without a test)
+          this.setMargin(n, this.vm, Infinity);
+          n.vIn = vc;
+          this.replay(n, oL, oC, oT);
+          return;
+        }
+        if (n.children && vc === 1 && n.vIn === 1) {
+          this.replay(n, oL, oC, oT);
+          return;
+        }
+      }
+      // a node across the frustum's edge, in view as then: its children one by one
+      if (n.children && (still || (vc >= 0 ? vc !== 2 : this.nearView(n)) === n.inView)) {
+        this.passThrough(n, oL, oC, oT);
+        return;
+      }
+    }
+    this.walked++;
+    n.dirty = false;
+    const L0 = this.leafN, C0 = this.wCands.length, T0 = this.wTrims.length, N0 = this.needs.length, B0 = this.blocked, U0 = this.undecided;
+    const e0 = this.estTris, r0 = this.estRaw, lt0 = this.losTested, lh0 = this.losHeld;
+    let lo = 0, hi = Infinity;
+    const vc = this.viewClass(n), vm = this.vm;
+    n.inView = vc !== 2;
+    let err = this.viewError(n, false);
     // line of sight: a node not reached by any straight free line from the camera is held coarse
     // (children of such a node are not reached either); only tested where it can change a decision
     let los = losParent;
@@ -1340,17 +1885,18 @@ export class LodManager {
     if (!los) err *= this.tuning.losErr;
     // per-layer occlusion: a layer whose surface here is provably hidden is shown by this node
     // (held in the whole subtree); layers held by an ancestor are not needed here at all
-    const f = this.frame;
-    let childHeld = held, live = false, liveSurface = false;
+    let childHeld = held, hid = 0, live = false, liveSurface = false;
     for (const L of this.visibleIdx) {
       const sl = n.slots[L];
-      if (held & (1 << L)) { sl.held = f; continue; }
+      if (held & (1 << L)) continue;
       if (sl.empty) continue;
-      if (this.occ && this.layerHidden(n, sl, L)) { childHeld |= 1 << L; sl.hid = f; continue; }
+      if (this.occ && this.layerHidden(n, sl, L)) { childHeld |= 1 << L; hid |= 1 << L; continue; }
       live = true;
       if (sl.res > 0) liveSurface = true;
     }
     n.held = held;
+    n.stHeld = held;
+    n.hidMask = hid;
     n.childHeld = childHeld;
     n.hiddenNow = !live;
     if (n.hiddenNow) err = 0;
@@ -1361,30 +1907,206 @@ export class LodManager {
       // not while prefetching a teleport (the old view stays as it is until the jump). (A node of a
       // speculative split may merge before its own mesh arrived: the nearest ancestor with a mesh
       // shows instead, see covered().)
-      if (!this.prefetching && (this.allEmpty(n) || ((deepEnough || err < this.theta / MERGE_HYST) && this.canCollapse(n)))) this.collapse(n);
-    } else if (!deepEnough && err > this.theta && (liveSurface || (live && this.speculate(n, err)))) {
-      this.candidates.push(n);
+      if (!this.prefetching) {
+        const want = deepEnough || err < th / MERGE_HYST;
+        if (this.allEmpty(n) || (want && this.canCollapse(n))) this.collapse(n);
+        else if (want) this.blocked++;
+        // (θ range: merges iff err < θ / MERGE_HYST)
+        if (!deepEnough) { const b = MERGE_HYST * err; if (th > b) lo = Math.max(lo, b); else hi = Math.min(hi, b); }
+      }
+    } else if (!deepEnough && (liveSurface || live) && this.undecided === U0) {
+      const spec = !liveSurface && n.los && !!this.sight && !!this.occ && this.tuning.los;
+      if (err > th && (liveSurface || (spec && err > SPEC_SPLIT * th))) this.wCands.push(n);
+      // (θ range: a candidate iff err > θ — speculatively iff err > SPEC_SPLIT·θ)
+      const b = liveSurface ? err : spec ? err / SPEC_SPLIT : -1;
+      if (b >= 0) { if (th < b) hi = Math.min(hi, b); else lo = Math.max(lo, b); }
     }
     this.collectNeeds(n, held);
+    // (the node's own decisions: θ range, requests, merges held back, undecided layers)
+    n.thLoOwn = lo;
+    n.thHiOwn = hi;
+    n.skipOwn = this.needs.length === N0 && this.blocked === B0 && this.undecided === U0;
+    n.losHOwn = this.losHeld - lh0;
+    n.wEpoch = this.epoch;
+    n.wHeld = held;
+    n.wLos = losParent;
+    let km = Infinity;
     if (n.children) {
-      let k = 0, leaves = true;
-      for (const ch of n.children) {
-        this.visit(ch, childHeld, los);
-        if (ch.err > k) k = ch.err;
-        if (ch.children) leaves = false;
-      }
-      n.kidErr = k;
-      if (leaves && n.children && err <= this.theta) this.trimCand.push(n);
+      this.kids(n, oL, oC, oT, L0, C0, T0);
+      lo = Math.max(lo, this.kLo);
+      hi = Math.min(hi, this.kHi);
+      km = this.kM;
     } else {
       let t = this.tris(n, held);
       const w = this.triWeight(n, held);
       // prefetching: the old view's leaves that the target merges away count as merged
-      const mt = this.theta / MERGE_HYST;
+      const mt = th / MERGE_HYST;
       if (this.prefetching && err > 0 && 2 * err < mt) t /= 4 ** Math.min(Math.floor(Math.log2(mt / err)), n.depth);
       this.estTris += t * w;
       this.estRaw += t;
       this.pushLeaf(n, err, t, w);
     }
+    n.thLo = lo;
+    n.thHi = hi;
+    n.skip = this.needs.length === N0 && this.blocked === B0 && this.undecided === U0;
+    n.sumT = this.estTris - e0;
+    n.sumR = this.estRaw - r0;
+    n.losT = this.losTested - lt0;
+    n.losH = this.losHeld - lh0;
+    n.lfLen = this.leafN - L0;
+    n.cdLen = this.wCands.length - C0;
+    n.trLen = this.wTrims.length - T0;
+    n.fEpoch = this.fEpoch;
+    n.vIn = vc;
+    this.setMargin(n, vm, km);
+  }
+
+  /**
+   * The children of n (walked or replayed one by one) and n's trim decision; the θ range of the
+   * children and of that decision in kLo / kHi. L0, C0, T0: where n's records start in this frame's
+   * lists; oL, oC, oT: where they started in the last frame's.
+   */
+  private kids(n: LodNode, oL: number, oC: number, oT: number, L0: number, C0: number, T0: number): void {
+    const th = this.theta, childHeld = n.childHeld, los = n.los;
+    let k = 0, leaves = true, lo = 0, hi = Infinity, km = Infinity;
+    for (const ch of n.children!) {
+      const rec = ch.lfLen >= 0 && oL >= 0;
+      const sL = this.leafN, sC = this.wCands.length, sT = this.wTrims.length;
+      this.visit(ch, childHeld, los, rec ? oL + ch.lfRel : -1, rec ? oC + ch.cdRel : -1, rec ? oT + ch.trRel : -1);
+      ch.lfRel = sL - L0;
+      ch.cdRel = sC - C0;
+      ch.trRel = sT - T0;
+      if (ch.thLo > lo) lo = ch.thLo;
+      if (ch.thHi < hi) hi = ch.thHi;
+      if (ch.err > k) k = ch.err;
+      if (ch.children) leaves = false;
+      // (the child's margin left from here: less the turn since its last walk; a subtree that cannot
+      // be replayed anyway — a child with requests or waiting merges — needs none)
+      if (km > 0) {
+        if (!ch.skip) km = 0;
+        else {
+          const r = ch.mSub - this.turned(ch);
+          if (r < km) km = r;
+        }
+      }
+    }
+    this.kM = km;
+    n.kidErr = k;
+    if (leaves && n.children) {
+      const err = n.err;
+      if (err <= th) this.wTrims.push(n);
+      if (th < err) hi = Math.min(hi, err); else lo = Math.max(lo, err);
+    }
+    this.kLo = lo;
+    this.kHi = hi;
+  }
+
+  /**
+   * An inner node that decides as in its last walk while some of its descendants may not (across the
+   * frustum's edge): its own decisions stand, its children are walked or replayed one by one, its
+   * records are renewed.
+   */
+  private passThrough(n: LodNode, oL: number, oC: number, oT: number): void {
+    this.passed++;
+    const L0 = this.leafN, C0 = this.wCands.length, T0 = this.wTrims.length, N0 = this.needs.length, B0 = this.blocked, U0 = this.undecided;
+    const e0 = this.estTris, r0 = this.estRaw, lt0 = this.losTested, lh0 = this.losHeld;
+    this.losHeld += n.losHOwn;
+    this.kids(n, oL, oC, oT, L0, C0, T0);
+    n.thLo = Math.max(n.thLoOwn, this.kLo);
+    n.thHi = Math.min(n.thHiOwn, this.kHi);
+    n.skip = this.needs.length === N0 && this.blocked === B0 && this.undecided === U0;
+    n.sumT = this.estTris - e0;
+    n.sumR = this.estRaw - r0;
+    n.losT = this.losTested - lt0;
+    n.losH = this.losHeld - lh0;
+    n.lfLen = this.leafN - L0;
+    n.cdLen = this.wCands.length - C0;
+    n.trLen = this.wTrims.length - T0;
+    n.fEpoch = this.fEpoch;
+    n.vIn = this.viewClass(n);
+    this.setMargin(n, this.vm, this.kM);
+  }
+
+  /** The walk of a subtree that would decide as its last one: its records, copied (see visit). */
+  private replay(n: LodNode, oL: number, oC: number, oT: number): void {
+    this.replayed++;
+    const len = n.lfLen, k = this.leafN;
+    if (len > 0) {
+      this.reserveLeaves(k + len);
+      if (len < 32) {
+        // (a few leaves: element by element, no typed-array views to allocate)
+        const e = this.leafErr, t = this.leafTris, d = this.leafDepth, w = this.leafW, z = this.leafSize, m = this.leafMin;
+        const pe = this.pErr, pt = this.pTris, pd = this.pDepth, pw = this.pW, pz = this.pSize, pm = this.pMin;
+        for (let i = 0; i < len; i++) {
+          const a = oL + i, b = k + i;
+          e[b] = pe[a]; t[b] = pt[a]; d[b] = pd[a]; w[b] = pw[a]; z[b] = pz[a];
+          m[3 * b] = pm[3 * a]; m[3 * b + 1] = pm[3 * a + 1]; m[3 * b + 2] = pm[3 * a + 2];
+        }
+      } else {
+        this.leafErr.set(this.pErr.subarray(oL, oL + len), k);
+        this.leafTris.set(this.pTris.subarray(oL, oL + len), k);
+        this.leafDepth.set(this.pDepth.subarray(oL, oL + len), k);
+        this.leafW.set(this.pW.subarray(oL, oL + len), k);
+        this.leafSize.set(this.pSize.subarray(oL, oL + len), k);
+        this.leafMin.set(this.pMin.subarray(3 * oL, 3 * (oL + len)), 3 * k);
+      }
+      this.leafN = k + len;
+    }
+    for (let i = 0; i < n.cdLen; i++) this.wCands.push(this.pCands[oC + i]);
+    for (let i = 0; i < n.trLen; i++) this.wTrims.push(this.pTrims[oT + i]);
+    this.estTris += n.sumT;
+    this.estRaw += n.sumR;
+    this.losTested += n.losT;
+    this.losHeld += n.losH;
+  }
+
+  /**
+   * View class of a node for the incremental walk: 2 = its box grown by half its size misses the
+   * frustum (the node and all its descendants are out of view, see nearView), 1 = its box lies
+   * inside the frustum (all of them are in view), 0 = across the frustum's edge.
+   */
+  private viewClass(n: LodNode): number {
+    const g = n.size * 0.5, m = n.min, s = n.size, P = this.frustum.planes;
+    const x0 = m[0] - g, y0 = m[1] - g, z0 = m[2] - g, x1 = m[0] + s + g, y1 = m[1] + s + g, z1 = m[2] + s + g;
+    let inside = 1, out = false, hin = Infinity, hout = 0;
+    for (let i = 0; i < 6; i++) {
+      const p = P[i], q = p.normal;
+      const h = q.x * (q.x > 0 ? x1 : x0) + q.y * (q.y > 0 ? y1 : y0) + q.z * (q.z > 0 ? z1 : z0) + p.constant;
+      if (h < 0) { out = true; if (-h > hout) hout = -h; continue; }
+      if (h < hin) hin = h;
+      // (the box corner nearest to the plane's back side)
+      if (inside && q.x * (q.x > 0 ? m[0] : m[0] + s) + q.y * (q.y > 0 ? m[1] : m[1] + s) + q.z * (q.z > 0 ? m[2] : m[2] + s) + p.constant < 0) inside = 0;
+    }
+    // view margin (see LodNode.mOwn): turning by α about the camera moves every plane's value at a
+    // point by at most α · its distance from the camera; the grown box's farthest point is R away
+    const c = this.cam;
+    const dx = Math.max(Math.abs(x0 - c.x), Math.abs(x1 - c.x)), dy = Math.max(Math.abs(y0 - c.y), Math.abs(y1 - c.y));
+    const dz = Math.max(Math.abs(z0 - c.z), Math.abs(z1 - c.z));
+    const R = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    this.vm = R > 0 ? (out ? hout : hin) / R : 0;
+    return out ? 2 : inside;
+  }
+
+  /** The angle (rad) between the camera orientation now and the one of n's last walk. */
+  private turned(n: LodNode): number {
+    const q = this.camQ;
+    const d = Math.abs(q.x * n.wq0 + q.y * n.wq1 + q.z * n.wq2 + q.w * n.wq3);
+    return d >= 1 ? 0 : 2 * Math.acos(d);
+  }
+
+  /** n's subtree margin from its own one and its children's (kids: kM), at this orientation. */
+  private setMargin(n: LodNode, own: number, kids: number): void {
+    const q = this.camQ;
+    n.mOwn = own;
+    n.mSub = Math.min(own, kids);
+    n.mCos = !(n.mSub > 0) ? 2 : n.mSub < Math.PI ? Math.cos(n.mSub / 2) : -1;
+    n.wq0 = q.x; n.wq1 = q.y; n.wq2 = q.z; n.wq3 = q.w;
+  }
+
+  /** Something in n changed (results, requests, topology, display weight): its walk records and those
+   *  of its ancestors are stale. */
+  private touch(n: LodNode): void {
+    for (let a: LodNode | null = n; a && !a.dirty; a = a.up) a.dirty = true;
   }
 
   /** Some straight free line from the camera reaches the node box (cached per panorama). */
@@ -1402,26 +2124,42 @@ export class LodManager {
   }
 
   /** The surface of this layer chunk lies deep below the hull and far from every visible cavity. */
+  /**
+   * The surface of this layer chunk lies deep below the hull and far from every visible cavity. When
+   * the answer needs a lumenWallIn evaluation beyond this frame's time budget (HEAVY_MS) it is left
+   * undecided: the layer counts as visible (drawn, not held) and the node does not split this frame
+   * (see visit); it is decided in a later frame.
+   */
   private layerHidden(n: LodNode, s: Slot, L: number): boolean {
     const ch = s.chunk;
     if (!ch || !ch.occ) return false;
     // (memo: the answer depends on the chunk and the occlusion set only — a new set is a new object)
     const occ = this.occ!;
     if (s.hidOcc === occ && s.hidChunk === ch) return s.hidVal;
+    const v = this.layerHiddenNow(n, ch, L, occ);
+    if (v === null) {
+      this.undecided++;
+      return false;
+    }
     s.hidOcc = occ;
     s.hidChunk = ch;
-    return (s.hidVal = this.layerHiddenNow(n, ch, L, occ));
+    return (s.hidVal = v);
   }
 
-  private layerHiddenNow(n: LodNode, ch: ChunkMesh, L: number, occ: OccSet): boolean {
+  private layerHiddenNow(n: LodNode, ch: ChunkMesh, L: number, occ: OccSet): boolean | null {
     const st = ch.occ!, m = OCC_CELLS * (n.size / ch.res);
     if (occ.hull && !(st[0] < -m)) return false;
     for (const i of occ.systems) if (!(st[1 + i] > m)) return false;
     // the vertex distances cannot see a cavity the chunk's cells do not resolve (a narrow lumen deep
     // inside a coarse chunk, e.g. the anterior horn of a lateral ventricle in a 12.5 cm node: its
     // walls have no vertices there, the layer would be held coarse and the horn never appear)
-    for (const i of occ.systems) if (this.lumenWallIn(n, L, i, m)) return false;
-    return true;
+    let open = false;
+    for (const i of occ.systems) {
+      const w = this.lumenWallIn(n, L, i, m);
+      if (w === true) return false;
+      if (w === null) open = true;
+    }
+    return open ? null : true;
   }
 
   /**
@@ -1430,17 +2168,22 @@ export class LodManager {
    * the layer's surface is within m. Static per node, layer and system (evaluated once; the vertex
    * test above decides whenever the lumen is resolved, this only adds the unresolved case).
    */
-  private lumenWallIn(n: LodNode, L: number, i: number, m: number): boolean {
+  private lumenWallIn(n: LodNode, L: number, i: number, m: number): boolean | null {
     const A = this.anatomy, sys = A.lumenSystems;
     const r = (n.lumenNear ??= new Uint8Array(sys.length * NL));
     const k = i * NL + L;
     if (!r[k]) {
+      // (static per node, layer and system: evaluated once — within this frame's budget, see heavy)
+      if (!this.heavy()) return null;
+      const t0 = now();
       r[k] = 2;
       const s = n.size, h = s / 2, lumen = sys[i].root;
       let x = n.min[0] + h, y = n.min[1] + h, z = n.min[2] + h;
-      let d = evalD(lumen, x, y, z);
-      // (a quarter of the box as slack for the approximate ellipsoid distances)
-      if (d < 0.8660254 * s + m + 0.25 * s) {
+      // (a quarter of the box as slack for the approximate ellipsoid distances; far systems are
+      // settled by their static bounds without an evaluation)
+      const reach = 0.8660254 * s + m + 0.25 * s;
+      let d = atLeast(lumen, x, y, z, reach) ? reach : evalD(lumen, x, y, z);
+      if (d < reach) {
         const eps = Math.max(1e-5, 0.05 * m);
         for (let it = 0; it < 6 && Math.abs(d) > eps; it++) {
           const g = gradient(lumen, x, y, z, Math.min(1e-4, eps));
@@ -1453,8 +2196,14 @@ export class LodManager {
         const root = layer?.geo ?? layer?.root;
         if (inBox && root && evalD(root, x, y, z) < m) r[k] = 1;
       }
+      this.heavyMs += now() - t0;
     }
     return r[k] === 1;
+  }
+
+  /** Time is left in this frame's budget for deferrable heavy work (lumenWallIn, rebalance). */
+  private heavy(): boolean {
+    return this.heavyMs < (this.arriving() ? HEAVY_MS_ARRIVAL : HEAVY_MS);
   }
 
   /**
@@ -1469,27 +2218,48 @@ export class LodManager {
     const h = this.tuning.hiddenTriW;
     if (!(n.inView && n.los)) return h;
     let t = 0, tw = 0;
-    const prev = this.frame - 1;
     for (const L of this.visibleIdx) {
       const s = n.slots[L];
-      if (s.empty || held & (1 << L) || s.hid === this.frame || !s.chunk) continue;
+      if (s.empty || held & (1 << L) || n.hidMask & (1 << L) || !s.chunk) continue;
       const x = s.chunk.triangles;
       t += x;
-      tw += s.sel === prev && !s.chunk.mesh.visible ? h * x : x;
+      // (shown at the last display and not drawn: see Slot.wst)
+      tw += s.wst ? h * x : x;
     }
     return t > 0 ? tw / t : 1;
   }
 
+  /** Room for n leaves in this frame's lists. */
+  private reserveLeaves(n: number): void {
+    if (n <= this.leafErr.length) return;
+    let len = this.leafErr.length;
+    while (len < n) len *= 2;
+    const grow = (a: Float64Array, k: number): Float64Array => { const b = new Float64Array(len * k); b.set(a); return b; };
+    this.leafErr = grow(this.leafErr, 1);
+    this.leafTris = grow(this.leafTris, 1);
+    this.leafDepth = grow(this.leafDepth, 1);
+    this.leafW = grow(this.leafW, 1);
+    this.leafMin = grow(this.leafMin, 3);
+    this.leafSize = grow(this.leafSize, 1);
+  }
+
+  /** Start a walk: this frame's lists become the last one's. */
+  private swapWalkLists(): void {
+    let t = this.pErr; this.pErr = this.leafErr; this.leafErr = t;
+    t = this.pTris; this.pTris = this.leafTris; this.leafTris = t;
+    t = this.pDepth; this.pDepth = this.leafDepth; this.leafDepth = t;
+    t = this.pW; this.pW = this.leafW; this.leafW = t;
+    t = this.pMin; this.pMin = this.leafMin; this.leafMin = t;
+    t = this.pSize; this.pSize = this.leafSize; this.leafSize = t;
+    this.leafN = 0;
+    let c = this.pCands; this.pCands = this.wCands; this.wCands = c;
+    c = this.pTrims; this.pTrims = this.wTrims; this.wTrims = c;
+    this.wCands.length = 0;
+    this.wTrims.length = 0;
+  }
+
   private pushLeaf(n: LodNode, err: number, tris: number, w: number): void {
-    if (this.leafN === this.leafErr.length) {
-      const grow = (a: Float64Array): Float64Array => { const b = new Float64Array(a.length * 2); b.set(a); return b; };
-      this.leafErr = grow(this.leafErr);
-      this.leafTris = grow(this.leafTris);
-      this.leafDepth = grow(this.leafDepth);
-      this.leafW = grow(this.leafW);
-      this.leafMin = grow(this.leafMin);
-      this.leafSize = grow(this.leafSize);
-    }
+    this.reserveLeaves(this.leafN + 1);
     const i = this.leafN++;
     this.leafErr[i] = err;
     this.leafTris[i] = tris;
@@ -1505,13 +2275,10 @@ export class LodManager {
   private refine(): void {
     // the balance deferred during a teleport arrival (see balance) catches up once the view is shown
     const arriving = this.arriving();
-    if (this.unbalanced && !arriving) {
-      this.unbalanced = false;
-      this.rebalance();
-    }
-    const cand = this.candidates;
-    if (!cand.length) return;
-    cand.sort((a, b) => b.err - a.err);
+    if (this.unbalanced && !arriving) this.rebalance();
+    if (!this.wCands.length) return;
+    // (a copy: the walk-order list is the record replays copy from)
+    const cand = this.wCands.slice().sort((a, b) => b.err - a.err);
     const budget = this.quality.triBudget, maxDepth = this.quality.maxDepth;
     for (let i = 0; i < cand.length; i++) {
       const n = cand[i];
@@ -1560,7 +2327,7 @@ export class LodManager {
   // chunk's surface — thickened walls, smoothed folds — lies off the fine one by up to two of its
   // cells, more than the skirts' one-cell overlap covers). The tree is kept balanced (a split first
   // splits the coarser neighbours, a merge waits while a neighbour has children of its children next
-  // to the node), and the display follows (balancedDown): a node's children replace it only where
+  // to the node), and the display follows (balancedMask): a node's children replace it only where
   // every visible neighbour is shown at least at its depth — while a neighbour's meshes are still
   // missing, the finer side waits one level coarser (no pop: it only delays a refinement; the missing
   // neighbour families are requested first). Behind the black screen of a teleport arrival neither
@@ -1604,23 +2371,40 @@ export class LodManager {
    * too, heavy coarse chunks in the abdomen, and held the view black up to the 1.5 s cap).
    */
   private rebalance(): void {
-    const inner: LodNode[] = [];
-    for (const n of this.nodes.values()) if (n.children && n.alive) inner.push(n);
-    // coarse first: a balance split of a coarse node makes the finer ones' neighbours exist
-    inner.sort((a, b) => a.depth - b.depth);
-    for (const n of inner) if (n.alive && n.children) this.balance(n);
+    if (!this.rebalQ) {
+      const inner: LodNode[] = [];
+      for (const n of this.nodes.values()) if (n.children && n.alive) inner.push(n);
+      // coarse first: a balance split of a coarse node makes the finer ones' neighbours exist
+      inner.sort((a, b) => a.depth - b.depth);
+      this.rebalQ = inner;
+      this.rebalPos = 0;
+    }
+    // (spread over frames within the heavy-work budget; the display balance holds meanwhile — a
+    // refinement waits for the coarser neighbours, see balancedMask — so nothing cracks)
+    const q = this.rebalQ, t0 = now(), base = this.heavyMs;
+    for (let k = 0; this.rebalPos < q.length; k++) {
+      if ((k & 7) === 0) {
+        this.heavyMs = base + now() - t0;
+        if (!this.heavy()) break;
+      }
+      const n = q[this.rebalPos++];
+      if (n.alive && n.children) this.balance(n);
+    }
+    this.heavyMs = base + now() - t0;
+    if (this.rebalPos >= q.length) {
+      this.rebalQ = null;
+      this.unbalanced = false;
+    }
   }
 
   /** n may merge: no neighbour has grandchildren next to it (they would sit two levels finer). */
   private canCollapse(n: LodNode): boolean {
-    const d = n.depth;
-    for (let o = 0; o < 27; o++) {
-      if (o === 13) continue;
-      const dx = (o % 3) - 1, dy = (((o / 3) | 0) % 3) - 1, dz = ((o / 9) | 0) - 1;
-      const x = n.ix + dx, y = n.iy + dy, z = n.iz + dz;
-      if (x < 0 || y < 0 || z < 0) continue;
-      const m = this.nodes.get(((d * K + x) * K + y) * K + z);
-      if (!m?.children) continue;
+    const d = n.depth, nb = this.neighbours(n);
+    for (let k = 0; k < 26; k++) {
+      const dx = DIRS[3 * k], dy = DIRS[3 * k + 1], dz = DIRS[3 * k + 2];
+      // (the neighbour at n's depth, if there is one)
+      const m = nb[k];
+      if (!m || m.depth !== d || !m.children) continue;
       for (let c = 0; c < 8; c++) {
         // children of m facing n: on the side of n along every axis it is offset on
         const cx = c & 1, cy = (c >> 1) & 1, cz = (c >> 2) & 1;
@@ -1632,7 +2416,8 @@ export class LodManager {
   }
 
   /**
-   * Display balance: may n's children show layer L instead of n? Yes unless a neighbour region in
+   * Display balance (balancedMask, all layers of `cand` at once): may n's children show layer L instead
+   * of n? Yes unless a neighbour region in
    * view and in sight that shows L is shown coarser than n (not reached by the display walk this
    * frame or the last — the walk visits the octree depth-first, so some neighbours are decided
    * later). Without a result of its own n cannot stay (no holes): its children show.
@@ -1645,39 +2430,63 @@ export class LodManager {
    * neighbour families of the deep target are heavy coarse chunks — waiting for them held the view
    * black up to the 1.5 s cap; they come after the view, see rayPass).
    */
-  private balancedDown(n: LodNode, L: number): boolean {
-    if (!n.inView || !n.los || !hasResult(n.slots[L]) || this.arriving()) return true;
+  private balancedMask(n: LodNode, cand: number): number {
+    if (!n.inView || !n.los || this.arrNow) return cand;
     const f = this.frame, d = n.depth;
-    const free = n.slots[L].dn >= f - 1;
-    const nb = this.neighbours(n);
+    // (layers without a result of their own cannot stay here: their children show)
+    let test = 0, free = 0;
+    for (let L = 0; L < NL; L++) {
+      const b = 1 << L;
+      if (!(cand & b) || !hasResult(n.slots[L])) continue;
+      test |= b;
+      if (n.slots[L].dn >= f - 1) free |= b;
+    }
+    if (!test) return cand;
+    // a layer stops being looked at once it is held back (as a scan per layer that returns there)
+    let blocked = 0;
+    const nb = this.neighbours(n), r = n.rayFrame >= f - 1 ? n.rays : 0;
     for (let k = 0; k < 26; k++) {
       const m = nb[k];
       if (!m || !m.inView || !m.los) continue;
-      const s = m.slots[L];
-      if (s.empty || s.hid === f || s.held === f) continue;
-      if (m.depth < d) {
-        if (!free) return false;
-        continue;
-      }
-      if (s.rch < f - 1) {
+      const rel = test & ~(m.hidMask | m.stHeld | m.emptyM) & ~(blocked & ~free);
+      if (!rel) continue;
+      if (m.depth < d) { blocked |= rel; continue; }
+      // (not reached by the display walk this frame or the last: shown coarser than m)
+      const stale = rel & ~reached(m, f);
+      if (!stale) continue;
+      blocked |= stale;
+      for (let L = 0; L < NL; L++) {
+        const b = 1 << L;
+        if (!(stale & b)) continue;
         let a = m.up;
-        while (a && a.slots[L].rch < f - 1) a = a.up;
+        while (a && !(reached(a, f) & b)) a = a.up;
         if (a) {
-          const r = n.rayFrame >= f - 1 ? n.rays : 0;
           if (a.blkFrame !== f) { a.blkFrame = f; a.blkRays = r; } else if (r > a.blkRays) a.blkRays = r;
         }
-        if (!free) return false;
       }
     }
-    return true;
+    return cand & ~(blocked & ~free);
   }
 
-  /** The 26 neighbour regions of n (see across), memoised until the octree changes: one lookup per
-   *  node for all layers and frames. */
+  /**
+   * The 26 neighbour regions of n (see across), memoised: one lookup per node for all layers and
+   * frames. After the octree changed an entry is looked up again only if it may have changed — its
+   * node left the tree, or it is coarser than n and has children now (a node at n's depth stays
+   * exact while it lives; an entry outside the grid stays null).
+   */
   private neighbours(n: LodNode): (LodNode | null)[] {
-    if (n.nbTopo === this.topo && n.nb) return n.nb;
-    const nb = (n.nb ??= new Array<LodNode | null>(26));
-    for (let k = 0; k < 26; k++) nb[k] = this.across(n, DIRS[3 * k], DIRS[3 * k + 1], DIRS[3 * k + 2]);
+    let nb = n.nb;
+    if (nb && n.nbTopo === this.topo) return nb;
+    if (!nb) {
+      nb = n.nb = new Array<LodNode | null>(26);
+      for (let k = 0; k < 26; k++) nb[k] = this.across(n, DIRS[3 * k], DIRS[3 * k + 1], DIRS[3 * k + 2]);
+    } else {
+      const d = n.depth;
+      for (let k = 0; k < 26; k++) {
+        const m = nb[k];
+        if (m && (!m.alive || (m.depth < d && m.children))) nb[k] = this.across(n, DIRS[3 * k], DIRS[3 * k + 1], DIRS[3 * k + 2]);
+      }
+    }
     n.nbTopo = this.topo;
     return nb;
   }
@@ -1697,10 +2506,18 @@ export class LodManager {
    */
   private trim(): void {
     const q = this.quality, budget = TRIM_OVER * q.triBudget, hard = TRIM_OVER * this.tuning.hardBudget * q.triBudget;
-    if (this.prefetching || (this.estTris <= budget && this.estRaw <= hard) || !this.trimCand.length) return;
-    const cand = this.trimCand.sort((a, b) => a.err - b.err);
+    if (this.prefetching || (this.estTris <= budget && this.estRaw <= hard) || !this.wTrims.length) return;
+    const cand = this.wTrims.slice().sort((a, b) => a.err - b.err);
+    // (merges release whole subtrees: spread over frames within the heavy-work budget — the estimate
+    // stays over the budget meanwhile, so refine() does not split)
+    const t0 = now(), base = this.heavyMs;
+    let k = 0;
     for (const n of cand) {
       if (this.estTris <= q.triBudget && this.estRaw <= this.tuning.hardBudget * q.triBudget) break;
+      if ((k++ & 3) === 0) {
+        this.heavyMs = base + now() - t0;
+        if (!this.heavy()) break;
+      }
       if (!n.children || !n.alive || !this.canCollapse(n)) continue;
       let t = 0, tw = 0;
       for (const ch of n.children) {
@@ -1715,6 +2532,7 @@ export class LodManager {
       this.estRaw += own - t;
       this.trimmed++;
     }
+    this.heavyMs = base + now() - t0;
   }
 
   /**
@@ -1759,7 +2577,7 @@ export class LodManager {
     let t = 0;
     for (const L of this.visibleIdx) {
       const s = n.slots[L];
-      if (s.empty || held & (1 << L) || s.hid === this.frame) continue;
+      if (s.empty || held & (1 << L) || n.hidMask & (1 << L)) continue;
       if (s.chunk) t += this.chunkTris(s.chunk, L, n.depth);
       else if (s.res === 0) t += s.est;
     }
@@ -1793,6 +2611,7 @@ export class LodManager {
   private split(n: LodNode): void {
     this.mutations++;
     this.topo++;
+    this.touch(n);
     const kids: LodNode[] = [];
     for (let oz = 0; oz < 2; oz++)
       for (let oy = 0; oy < 2; oy++)
@@ -1803,6 +2622,7 @@ export class LodManager {
             const ps = n.slots[L];
             if (ps.empty) {
               c.slots[L].empty = true;
+              c.emptyM |= 1 << L;
               c.slots[L].res = ps.res;
             } else {
               // a surface split in 8 at twice the resolution: ≈ 4× the triangles in all, ½ per child
@@ -1819,8 +2639,15 @@ export class LodManager {
     if (!n.children) return;
     this.mutations++;
     this.topo++;
+    this.touch(n);
     const cancel: number[] = [];
-    for (const c of n.children) this.release(c, cancel);
+    for (const c of n.children) {
+      this.release(c, cancel);
+      // (an empty region gone: the chunks at its depth that faced it now face n's coarser surface —
+      // their seams change; empty slots are not selected, see selectRec. Merges keep the octree 2:1
+      // balanced (canCollapse), so nothing finer than the children faces n)
+      for (let L = 0; L < NL; L++) if (c.slots[L].empty) this.skirtChg.push(c, L);
+    }
     n.children = null;
     if (cancel.length && this.pool) this.pool.cancel([...new Set(cancel)]);
   }
@@ -1832,13 +2659,19 @@ export class LodManager {
     n.alive = false;
     n.nb = null; // (no chains of dead nodes through the neighbour memos)
     this.nodes.delete(n.key);
+    if (n.lumenNear) {
+      const wm = this.wallMemo;
+      wm.set(n.key, n.lumenNear);
+      // (bounded: the oldest go first)
+      if (wm.size > WALL_MEMO_MAX) for (const k of wm.keys()) { wm.delete(k); if (wm.size <= 0.9 * WALL_MEMO_MAX) break; }
+    }
     for (let L = 0; L < NL; L++) {
       const s = n.slots[L];
       if (s.pending) {
         cancel.push(s.pending);
         s.pending = 0;
       }
-      if (s.chunk || s.res > 0) this.cache.put(cacheKey(n.key, L), { res: s.res, empty: s.empty, chunk: s.chunk });
+      if (s.chunk || s.res > 0) this.cache.put(cacheKey(n.key, L), { res: s.res, empty: s.empty, chunk: s.chunk, coarse: n.depth <= SPLIT_LAYERS_DEPTH });
       s.chunk = null;
     }
   }
@@ -1848,10 +2681,14 @@ export class LodManager {
    * has nothing at all (a stale-resolution mesh is better than a hole; it gets re-meshed).
    */
   private adoptCached(n: LodNode, L: number, anyRes: boolean): boolean {
+    const s = n.slots[L], v = this.cache.version;
+    if (s.miss === v) return false;
     const key = cacheKey(n.key, L);
     const e: CachedResult | undefined = this.cache.peek(key);
-    if (!e) return false;
-    const s = n.slots[L];
+    if (!e) {
+      s.miss = v;
+      return false;
+    }
     if (!(e.empty || e.res === this.resOf(L, n.depth) || (anyRes && !hasResult(s)))) return false;
     this.cache.take(key);
     this.assign(n, L, e.res, e.empty, e.chunk);
@@ -1860,6 +2697,7 @@ export class LodManager {
 
   private assign(n: LodNode, L: number, res: number, empty: boolean, chunk: ChunkMesh | null): void {
     this.mutations++;
+    this.touch(n);
     const s = n.slots[L];
     if (empty) {
       chunk?.dispose();
@@ -1876,6 +2714,10 @@ export class LodManager {
     s.chunk = chunk;
     s.res = res;
     s.empty = false;
+    n.emptyM &= ~(1 << L);
+    if (old !== chunk) s.wst = false;
+    // (its neighbours' skirts follow a new resolution: see updateSkirts)
+    if (s.sel === this.frame) this.skirtChg.push(n, L);
     if (old && old !== chunk) {
       if (old.res !== res) this.cache.put(cacheKey(n.key, L), { res: old.res, empty: false, chunk: old });
       else old.dispose();
@@ -1885,12 +2727,17 @@ export class LodManager {
   /** Mark (node, layer) and its whole subtree empty. */
   private setEmpty(n: LodNode, L: number, res: number): void {
     this.mutations++;
+    this.touch(n);
     const s = n.slots[L];
     if (s.chunk) {
       s.chunk.dispose();
       s.chunk = null;
     }
+    s.wst = false;
     s.empty = true;
+    n.emptyM |= 1 << L;
+    // (seams against a now empty region change at its depth and for the finer chunks bordering it)
+    this.skirtEmpty.push(n, L);
     s.res = res;
     if (n.children) for (const c of n.children) if (!c.slots[L].empty) this.setEmpty(c, L, res);
   }
@@ -1905,6 +2752,7 @@ export class LodManager {
       this.occ = null;
       this.sight = null;
       this.occFrame = -100;
+      this.occWhere = -1;
       return;
     }
     if (!cav.ready) {
@@ -1917,33 +2765,116 @@ export class LodManager {
       this.occFrame = -100;
     }
     // the camera's view of the cavities changes slowly: re-evaluate after a move of half the
-    // observer size, or twice a second
-    const eff = this.view.eps / EPS_SCALE;
-    const moved = this.cam.distanceTo(this.occCam) > Math.max(0.5 * eff, 1e-6);
-    if (!moved && this.frame - this.occFrame < 30) return;
+    // observer size (a quarter with the worker's views: the next one is asked for early), or twice a
+    // second
+    const eff = this.eff();
+    const views = !!this.occSvc?.views;
+    const moved = this.qcam.distanceTo(this.occCam) > Math.max((views ? VIEW_REFRESH : OCC_MOVE) * eff, 1e-6);
+    if (!moved && this.frame - this.occFrame < 30 && !this.occDirty) return;
+    this.occDirty = false;
     this.occFrame = this.frame;
-    this.occCam.copy(this.cam);
-    const c: V3 = [this.cam.x, this.cam.y, this.cam.z];
+    this.occCam.copy(this.qcam);
+    const c: V3 = [this.qcam.x, this.qcam.y, this.qcam.z];
     const step = Math.min(Math.max(0.25 * eff, 2e-5), 4e-4);
+    this.occWhere = 1;
     if (evalD(A.hullGeo ?? A.hull, c[0], c[1], c[2]) > 0) {
       const open = cav.openSystems();
-      this.occ = { systems: open, hull: true };
+      this.setOcc(open, true);
       // outside: lines of sight through the air and into the lumens open to it
       this.updateSight(c, open, true, eff, step);
       return;
     }
-    const own: number[] = [];
-    A.lumenSystems.forEach((s, i) => { if (evalD(s.root, c[0], c[1], c[2]) < 0) own.push(i); });
+    const own = cav.ownAt(c);
     if (!own.length) {
       // in the body cavity between organs, or inside a solid: everything may be visible
+      this.occWhere = 0;
       this.occ = null;
       this.sight = null;
       return;
     }
-    const v = cav.fromLumen(c, own, step, Math.max(4 * eff, 0.01));
-    const systems = v.outside ? [...new Set([...v.systems, ...cav.openSystems()])] : v.systems;
-    this.occ = { systems, hull: v.outside };
+    const v = this.cavityView(c, own, step, eff);
+    const systems = v.outside ? [...new Set([...v.systems, ...cav.openSystems()])].sort((a, b) => a - b) : v.systems;
+    this.setOcc(systems, v.outside);
     this.updateSight(c, own, v.outside, eff, step);
+  }
+
+  /**
+   * The cavity view of a camera at c in the lumen systems `own`: the latest answer that holds there
+   * (within its distance of where it was computed, and showing every system the camera is in), else
+   * computed now (see VIEW_SLACK). Keeps the occlusion worker's answers coming.
+   */
+  private cavityView(c: V3, own: number[], step: number, eff: number): { systems: number[]; outside: boolean } {
+    const svc = this.occSvc, near = Math.max(4 * eff, 0.01), cav = this.cav!;
+    if (svc?.views) {
+      // aimed at where the camera will be when the answer arrives (its motion per update × the
+      // answers' latency, at most VIEW_AHEAD updates; in a lumen there): the worker takes 15–200 ms
+      // per view, a flying camera left answers aimed at its position of the request behind
+      // (an answer is used from its arrival until the next one, about a latency later: aimed at the
+      // middle of that interval, it holds for half a latency of motion either way — the slack)
+      let a: V3 = c, aOwn = own;
+      const k = Math.min(1.5 * this.viewLat, VIEW_AHEAD), v = this.qVel;
+      if (k > 0 && v.lengthSq() > 0) {
+        const p: V3 = [c[0] + v.x * k, c[1] + v.y * k, c[2] + v.z * k];
+        const po = cav.ownAt(p);
+        if (po.length) { a = p; aOwn = po; }
+      }
+      const key = aOwn.join(','), r = this.viewReqC;
+      if (key !== this.viewReqKey || Math.hypot(a[0] - r[0], a[1] - r[1], a[2] - r[2]) > VIEW_REFRESH * eff) {
+        this.viewReqKey = key;
+        r[0] = a[0]; r[1] = a[1]; r[2] = a[2];
+        const slack = VIEW_SLACK * eff + (a === c ? VIEW_LAG : Math.min(VIEW_LAG, Math.max(1, 0.6 * this.viewLat))) * this.viewMotion;
+        this.viewReqFrame.set(++this.viewId, this.frame);
+        if (this.viewReqFrame.size > 64) this.viewReqFrame.delete(this.viewReqFrame.keys().next().value!);
+        svc.requestView({ id: this.viewId, c: a, own: aOwn, step, near: near + slack, slack });
+      }
+    }
+    const v = this.cview;
+    if (v && Math.hypot(c[0] - v.c[0], c[1] - v.c[1], c[2] - v.c[2]) <= v.valid && own.every((i) => v.systems.includes(i))) return v;
+    if (svc?.views) {
+      // the camera outran the worker's answers: everything its lumen components could show (a
+      // superset of any view from there) until the next answer arrives
+      const comps = cav.compsOf(own), systems: number[] = [];
+      let open = false;
+      for (let i = 0; i < this.cavComp.length; i++)
+        if (comps.includes(this.cavComp[i])) {
+          systems.push(i);
+          if (cav.isOpen(i)) open = true;
+        }
+      this.viewsWide++;
+      return { systems, outside: open };
+    }
+    const x = cav.fromLumen(c, own, step, near);
+    this.viewsInline++;
+    this.cview = { c, valid: OCC_MOVE * eff, systems: x.systems, outside: x.outside };
+    return this.cview;
+  }
+
+  /** A cavity view from the occlusion worker (the newest one wins; used where it holds). */
+  private onView(r: OccViewResult): void {
+    if (this.disposed) return;
+    if (r.id === this.leadWaitId) {
+      this.leadWaitUntil = 0;
+      // the destination's panorama is being cast after it (see prefetchView)
+      this.losReqKey = `${this.cav!.compsOf(r.own).join(',')}${r.outside ? '+out' : ''}`;
+    }
+    // (latency in updates, smoothed: how far ahead the next requests aim)
+    const f0 = this.viewReqFrame.get(r.id);
+    if (f0 !== undefined) {
+      this.viewReqFrame.delete(r.id);
+      this.viewLat = 0.7 * this.viewLat + 0.3 * Math.max(0, this.frame - f0);
+    }
+    if (r.id < this.viewAns) return;
+    this.viewAns = r.id;
+    this.cview = { c: r.c, valid: r.slack, systems: r.systems, outside: r.outside };
+    this.occDirty = true;
+  }
+
+  /** The occlusion set: a new object only when it changes (layerHidden answers are kept per set). */
+  private setOcc(systems: number[], hull: boolean): void {
+    const o = this.occ;
+    if (o && o.hull === hull && o.systems.length === systems.length && o.systems.every((x, i) => x === systems[i])) return;
+    this.occ = { systems, hull };
+    this.occId++;
   }
 
   /**
@@ -1956,9 +2887,11 @@ export class LodManager {
     const comps = [...new Set(own.map((i) => this.cavComp[i]))].sort((a, b) => a - b);
     const key = `${comps.join(',')}${outside ? '+out' : ''}`;
     const svc = this.occSvc;
-    if (svc && (key !== this.losReqKey || this.cam.distanceTo(this.losReqCam) > LOS_MOVE * eff)) {
+    // (a coarse panorama of a teleport destination is followed by the full one once it is there)
+    const refine = !!svc && !svc.inline && !svc.busy && !!this.sight && this.sight.R < LOS_RES && this.sightKey === key;
+    if (svc && (refine || key !== this.losReqKey || this.qcam.distanceTo(this.losReqCam) > LOS_MOVE * eff)) {
       this.losReqKey = key;
-      this.losReqCam.copy(this.cam);
+      this.losReqCam.copy(this.qcam);
       svc.requestPano({
         id: ++this.losReqId, c, comps, outside, R: svc.inline ? LOS_RES_INLINE : LOS_RES, step, tol: 0.75 * step, maxT: LOS_MAX_T,
       });
@@ -1981,10 +2914,10 @@ export class LodManager {
     this.sight = new SightMap(r.c, r.R, r.hits, 2 * step);
     this.sightKey = `${r.comps.join(',')}${r.outside ? '+out' : ''}`;
     this.sightVer++;
-    const moved = this.cam.distanceTo(new THREE.Vector3(r.c[0], r.c[1], r.c[2]));
+    const moved = this.qcam.distanceTo(new THREE.Vector3(r.c[0], r.c[1], r.c[2]));
     this.losNear = 2 * moved + 2 * eff;
     // the next update() re-evaluates validity against the current camera
-    this.occFrame = -100;
+    this.occDirty = true;
   }
 
   // ───────────────────────── display ─────────────────────────
@@ -1997,7 +2930,7 @@ export class LodManager {
     if (n.children)
       for (const c of n.children) {
         // (while prefetching, the display ignores the lead's occlusion: see prefetch)
-        if (c.slots[L].held === this.frame && !this.prefetching) { ok = false; break; }
+        if (c.stHeld & (1 << L) && !this.prefetching) { ok = false; break; }
         if (hasResult(c.slots[L])) continue;
         if (c.children && this.covered(c, L)) continue;
         ok = false;
@@ -2015,16 +2948,36 @@ export class LodManager {
   private selectRec(n: LodNode, mask: number, out: ChunkMesh[]): void {
     let down = 0;
     const f = this.frame, ch = n.children;
+    if (ch) {
+      let cov = 0;
+      for (let L = 0; L < NL; L++) if (mask & (1 << L) && this.covered(n, L)) cov |= 1 << L;
+      if (cov) down = this.balancedMask(n, cov);
+    }
+    if (n.rchF !== f) {
+      n.rchPF = n.rchF;
+      n.rchPM = n.rchM;
+      n.rchF = f;
+      n.rchM = 0;
+    }
+    n.rchM |= mask;
     for (let L = 0; L < NL; L++) {
       const b = 1 << L;
       if (!(mask & b)) continue;
       const s = n.slots[L];
-      s.rch = f;
-      if (ch && this.covered(n, L) && this.balancedDown(n, L)) { down |= b; s.dn = f; continue; }
+      if (down & b) { s.dn = f; continue; }
       // a hidden surface is not drawn at all (it is behind the skin / the walls of the camera's cavity;
-      // while prefetching, hidden from the lead pose, not from the camera: drawn)
-      if (!hasResult(s) || (s.hid === f && !this.prefetching)) continue;
+      // while prefetching, hidden from the lead pose, not from the camera: drawn). An empty region
+      // shows nothing and needs no seams (seamless / skirt test emptiness first): not selected — most
+      // of the slots the walk reaches (≈ 6 of 8 at heart_lv) are empty layers.
+      if (s.empty || !(s.res > 0) || (n.hidMask & b && !this.prefetching)) continue;
+      // (a slot newly shown, or shown at another resolution: its seams change, see updateSkirts)
+      if (s.sel !== f - 1 || s.selRes !== s.res) {
+        this.skirtChg.push(n, L);
+        this.selNew++;
+      }
       s.sel = f;
+      s.selRes = s.res;
+      this.selList.push(n, L);
       this.selHash = (Math.imul(this.selHash, 31) + ((n.key % 1000000007) | 0) + L * 7 + s.res) | 0;
       if (s.chunk) {
         out.push(s.chunk);
@@ -2035,46 +2988,68 @@ export class LodManager {
     if (down) for (const c of ch!) this.selectRec(c, down, out);
   }
 
+  /** Budget weight status of a shown chunk (see Slot.wst): its node's walk records change with it. */
+  private weighShown(n: LodNode, L: number, c: ChunkMesh): void {
+    const s = n.slots[L], st = !c.mesh.visible;
+    if (s.wst !== st) {
+      s.wst = st;
+      this.touch(n);
+    }
+  }
+
   private select(): void {
+    // (selected slots of the last display / of this one)
+    const sl = this.selPrev;
+    this.selPrev = this.selList;
+    this.selList = sl;
+    sl.length = 0;
     // (two lists alternate: the previous frame's is needed below to take what left the scene out)
     const out = this.shownSpare;
     out.length = 0;
     this.shownNodes.length = 0;
     this.shownLayers.length = 0;
     this.selHash = 17;
+    this.selNew = 0;
     let mask = 0;
     for (const L of this.visibleIdx) mask |= 1 << L;
     for (const t of this.tops) this.selectRec(t, mask, out);
     const f = this.frame;
     // arrival: shown chunks in view and in sight that are much coarser than wanted
-    const lim = READY_ERR * this.theta, maxDepth = this.quality.maxDepth;
-    let coarse = 0;
+    const lim = READY_ERR * this.theta, maxDepth = this.quality.maxDepth, mats = this.layerMats;
+    for (let L = 0; L < NL; L++) mats[L] = this.materials.layers[LAYERS[L]];
+    let coarse = 0, added = 0;
     for (let i = 0; i < out.length; i++) {
-      const c = out[i], n = this.shownNodes[i];
+      const c = out[i], n = this.shownNodes[i], L = this.shownLayers[i];
       // (a split node whose children are out of sight — reached only within the margin of its own
       // box — is not waiting for anything visible)
       // (and only nodes that cover a noticeable part of the screen: ≥ READY_PX across)
       if (n.inView && n.los && n.err > lim && n.depth < maxDepth && (!n.children || n.kidErr > this.theta) &&
         screenError(n.size, n.dist, this.view) >= READY_PX) coarse++;
       c.shownFrame = f;
-      const mat = this.materials.layers[c.layer];
+      const mat = mats[L]!;
       if (c.mesh.material !== mat) c.mesh.material = mat;
       if (!c.inScene) {
         this.group.add(c.mesh);
         c.inScene = true;
+        added++;
       }
       // hidden behind the depth drawn last frames (hardware occlusion queries): kept, not drawn.
       // A node well outside the view (its box grown by half its size misses the frustum) holds no
       // chunk in it: frustum-culled by three.js, no query (the LOD frustum is the camera's unless
       // prefetching)
-      c.mesh.visible = !this.prefetching && !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res);
+      const pad = this.dispVer ? this.chunkPad(c) : 0;
+      const vis = !this.prefetching && !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res, pad, this.dispOcc);
+      c.mesh.visible = vis;
+      const s = n.slots[L];
+      if (s.wst === vis) this.weighShown(n, L, c);
     }
     this.coarse = coarse;
     this.coarsePeak = Math.max(this.coarsePeak, coarse);
     this.culler.endFrame();
-    // chunks no longer shown leave the scene (many at once: one pass over the group's children)
+    // chunks no longer shown leave the scene (many at once: one pass over the group's children).
+    // (Chunks in the scene were all shown last time: with none added and as many shown, the same.)
     let gone = 0;
-    for (const c of this.shown) if (c.shownFrame !== f && c.inScene) gone++;
+    if (added || out.length !== this.shown.length) for (const c of this.shown) if (c.shownFrame !== f && c.inScene) gone++;
     if (gone > 8) {
       const rm = new Set<THREE.Object3D>();
       for (const c of this.shown)
@@ -2099,9 +3074,20 @@ export class LodManager {
     }
     this.shownSpare = this.shown;
     this.shown = out;
-    if (this.selHash !== this.lastSelHash) {
-      this.lastSelHash = this.selHash;
-      this.skirtsDirty = true;
+    if (this.selHash !== this.lastSelHash) this.lastSelHash = this.selHash;
+    // slots no longer shown: their neighbours' seams change (see updateSkirts), and their budget
+    // weight status (shown and not drawn, Slot.wst) ends. (Every slot selected now was selected last
+    // time and as many are: the same slots, none left.)
+    const prev = this.selPrev;
+    if (this.selNew === 0 && prev.length === sl.length) return;
+    for (let i = 0; i < prev.length; i += 2) {
+      const n = prev[i] as LodNode, L = prev[i + 1] as number, s = n.slots[L];
+      if (n.alive && s.sel === f) continue;
+      this.skirtChg.push(n, L);
+      if (n.alive && s.wst) {
+        s.wst = false;
+        this.touch(n);
+      }
     }
   }
 
@@ -2110,19 +3096,13 @@ export class LodManager {
    * a node of the same depth and resolution, or has no surface at all.
    */
   private seamless(n: LodNode, dx: number, dy: number, dz: number, L: number): boolean {
-    let d = n.depth, x = n.ix + dx, y = n.iy + dy, z = n.iz + dz;
-    if (x >= this.dims[0] << d || y >= this.dims[1] << d || z >= this.dims[2] << d) return true;
-    let m = this.nodes.get(((d * K + x) * K + y) * K + z);
-    if (m) {
-      const s = m.slots[L];
-      return s.empty || (s.sel === this.frame && s.res === n.slots[L].res);
-    }
-    while (d > 0) {
-      d--; x >>= 1; y >>= 1; z >>= 1;
-      m = this.nodes.get(((d * K + x) * K + y) * K + z);
-      if (m) return m.slots[L].empty;
-    }
-    return true;
+    // (the neighbour memo: the node at n's depth there, or the deepest one containing it; null outside)
+    const o = dx + 1 + 3 * (dy + 1) + 9 * (dz + 1);
+    const m = this.neighbours(n)[o < 13 ? o : o - 1];
+    if (!m) return true;
+    const s = m.slots[L];
+    if (m.depth < n.depth) return s.empty;
+    return s.empty || (s.sel === this.frame && s.res === n.slots[L].res);
   }
 
   private updateSkirts(): void {
@@ -2133,18 +3113,70 @@ export class LodManager {
         this.skirtsDirty = true;
       }
     }
-    if (!this.skirtsDirty) return;
-    this.skirtsDirty = false;
-    for (let i = 0; i < this.shown.length; i++) {
-      const n = this.shownNodes[i], L = this.shownLayers[i];
-      let mask = 0;
-      if (!this.noSkirts[L]) {
-        let diff = 0;
-        for (let o = 1; o < 8; o++) if (!this.seamless(n, o & 1, (o >> 1) & 1, (o >> 2) & 1, L)) diff |= 1 << o;
-        mask = CLASSES_FOR_DIFF[diff];
-      }
-      this.shown[i].setClasses(mask, this.drawInterior);
+    const chg = this.skirtChg, emp = this.skirtEmpty;
+    if (this.skirtsDirty) {
+      this.skirtsDirty = false;
+      chg.length = 0;
+      emp.length = 0;
+      for (let i = 0; i < this.shown.length; i++) this.skirt(this.shownNodes[i], this.shownLayers[i]);
+      return;
     }
+    const f = this.frame;
+    // a region now empty: the shown chunks of its layer in the subtrees on its −x/−y/−z sides (at its
+    // depth and finer) may face it
+    for (let i = 0; i < emp.length; i += 2) {
+      const m = emp[i] as LodNode, L = emp[i + 1] as number;
+      for (let o = 1; o < 8; o++) {
+        const q = this.across(m, -(o & 1), -((o >> 1) & 1), -((o >> 2) & 1));
+        if (q && q.depth === m.depth) this.skirtSubtree(q, L, f);
+      }
+    }
+    emp.length = 0;
+    // only where the display changed: a slot shown, no longer shown or shown at another resolution
+    // changes its own seams and those of the chunks at its depth whose +x/+y/+z sides face it
+    if (!chg.length) return;
+    for (let i = 0; i < chg.length; i += 2) {
+      const m = chg[i] as LodNode, L = chg[i + 1] as number;
+      if (m.alive && m.slots[L].sel === f) this.skirt(m, L);
+      for (let o = 1; o < 8; o++) {
+        const dx = o & 1, dy = (o >> 1) & 1, dz = (o >> 2) & 1;
+        // (the node at m's depth on the other side: through the memo, or looked up for a node gone)
+        let q: LodNode | null;
+        if (m.alive) {
+          const k = 1 - dx + 3 * (1 - dy) + 9 * (1 - dz);
+          q = this.neighbours(m)[k < 13 ? k : k - 1];
+        } else q = this.across(m, -dx, -dy, -dz);
+        if (q && q.depth === m.depth && q.slots[L].sel === f) this.skirt(q, L);
+      }
+    }
+    chg.length = 0;
+  }
+
+  /** Draw the skirt classes of the shown chunk of (n, L) that its seams need. */
+  private skirt(n: LodNode, L: number): void {
+    const c = n.slots[L].chunk;
+    if (!c) return;
+    let mask = 0;
+    if (!this.noSkirts[L]) {
+      // (seamless() for the 7 offsets o = x | y<<1 | z<<2, through one neighbour memo lookup)
+      const nb = this.neighbours(n), f = this.frame, d = n.depth, res = n.slots[L].res;
+      let diff = 0;
+      for (let o = 1; o < 8; o++) {
+        const k = 13 + (o & 1) + 3 * ((o >> 1) & 1) + 9 * ((o >> 2) & 1);
+        const m = nb[k - 1];
+        if (!m) continue;
+        const s = m.slots[L];
+        if (m.depth < d ? !s.empty : !(s.empty || (s.sel === f && s.res === res))) diff |= 1 << o;
+      }
+      mask = CLASSES_FOR_DIFF[diff];
+    }
+    c.setClasses(mask, this.drawInterior);
+  }
+
+  /** skirt() for every shown chunk of layer L in the subtree of n. */
+  private skirtSubtree(n: LodNode, L: number, f: number): void {
+    if (n.slots[L].sel === f) this.skirt(n, L);
+    if (n.children) for (const c of n.children) this.skirtSubtree(c, L, f);
   }
 
   // ───────────────────────── requests ─────────────────────────
@@ -2257,6 +3289,7 @@ export class LodManager {
     };
     if (!pool.submit(req)) return;
     this.requests.set(id, { node: n, res, layers: nd.layers });
+    this.touch(n);
     for (const L of nd.layers) {
       n.slots[L].pending = id;
       n.slots[L].pendingRes = res;
@@ -2283,6 +3316,7 @@ export class LodManager {
           s.pendingRes = 0;
         }
       }
+      if (n.alive) this.touch(n);
       if (r.canceled) continue;
       if (r.error) {
         if (this.errorsLogged++ < 5) console.error(`[lod] meshing failed for node ${n.key}:`, r.error);
@@ -2298,7 +3332,7 @@ export class LodManager {
           bytes += chunk.bytes;
         }
         if (n.alive) this.assign(n, L, r.res, lr.empty, chunk);
-        else if (chunk || lr.empty || r.res > 0) this.cache.put(cacheKey(n.key, L), { res: r.res, empty: lr.empty, chunk });
+        else if (chunk || lr.empty || r.res > 0) this.cache.put(cacheKey(n.key, L), { res: r.res, empty: lr.empty, chunk, coarse: n.depth <= SPLIT_LAYERS_DEPTH });
       }
     }
     if (i) q.splice(0, i);

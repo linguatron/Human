@@ -2,16 +2,18 @@
  * Control lines of the sheet- and strap-like muscles of the face and neck (LEFT side unless `mirror: false`;
  * the module mirrors them). Lengths in the spec are millimetres.
  *
- * The blob-sheet generator ./gen.ts (`npx tsx src/anatomy/modules/muscles/headneck/gen.ts`) bakes ./plates.ts
- * from this file. It resamples each centre line into stations every `step` mm, casts every station onto the body
- * hull along its direction, spreads it across the strip, and places flat ellipsoids ("blobs") whose outer face
- * lies `depth` mm under the skin surface (default 5.6: the 4 mm skin shell + 1.6 mm) — or, in 'deep' mode, whose
- * inner face rests on the first structure beneath (0.3 mm into a bone, or `clr` from a soft structure). Each
- * blob is then fitted and the smooth union verified: ≥ 1 mm under the inner skin surface, ≥ `clr` from organs,
- * vessels, nerves, glass, lumens and the body-layer walls, ≥ CLEARANCE from the reserved corridors (also as the
- * validator measures them), ≥ 0.3 mm from the trunk muscles (muscles agent) and from the strips named in
- * `under`; where the soft tissue allows it, the outer face stays above the bone (visible). A blob that cannot fit
- * is split into four smaller ones, or dropped. Regenerate plates.ts after editing.
+ * The ribbon generator ./gen.ts (`npx tsx src/anatomy/modules/muscles/headneck/gen.ts`) bakes ./plates.ts from
+ * this file. It casts the centre line onto the body hull along its direction, resamples it on the skin into
+ * stations every `step` mm and builds a smooth swept ribbon through them (./ribbon.ts: a round sweep for the width
+ * cut by a curved shell for the faces) whose outer face lies `depth` mm under the skin surface (default 5.6: the
+ * 4 mm skin shell + 1.6 mm) — or, in 'deep' mode, whose inner face rests on the first structure beneath (0.3 mm
+ * into a bone, or `clr` from a soft structure); a strip with `band` is instead a skin band between two depths,
+ * which follows the skin exactly, cut by the ribbon's outline. The ribbon is then verified on its real surface and
+ * repaired station by station: ≥ 1 mm under the inner skin surface, ≥ `clr` from organs, vessels, nerves, glass,
+ * lumens and the body-layer walls, ≥ CLEARANCE from the reserved corridors (also as the validator measures them),
+ * ≥ 0.3 mm from the trunk muscles (muscles agent) and from the strips named in `under`; where the soft tissue allows
+ * it, the outer face stays above the bone (visible). Stations without room are cut out. Regenerate plates.ts after
+ * editing.
  */
 import type { V3 } from '../../../../sdf/types';
 
@@ -36,20 +38,20 @@ export interface Strip {
   closed?: boolean;
   /** Mirror to the right side (default true; false for midline rings authored whole). */
   mirror?: boolean;
-  /** Station spacing along the strip (mm), default 6. */
+  /** Station spacing along the strip on the skin (mm), default 2.5. */
   step?: number;
-  /** Widest blob across the strip (mm), default 40: wider strips get several blobs side by side. */
-  across?: number;
   /** Clearance (mm) from soft structures, default 1.6 (muscles of the lips and cheek rest on the mucosa: less). */
   clr?: number;
-  /** Minimum thickness (mm) the fitting may thin a blob to, default 1.0. */
+  /** Minimum thickness (mm) the fitting may thin the ribbon to, default 1.0. */
   minT?: number;
+  /** Minimum width (mm) the fitting may narrow the ribbon to (then it thins it), default 2.0. */
+  minW?: number;
   /** false: the body-layer walls of cavities (the mucosa of the oral vestibule fills the lips and cheeks) are
    *  not obstacles — the muscle lies inside the wall, hidden by it, short of the lumen (`clr`); the skin shell
    *  itself is always kept ≥ 1 mm away. */
   walls?: boolean;
   /** Prefer placements whose outer face lies above the bone (default true in 'skin' mode): where the soft
-   *  tissue is thin the blob thins or rises to the skin limit instead of sinking into the skull; false keeps the
+   *  tissue is thin the ribbon thins or rises to the skin limit instead of sinking into the skull; false keeps the
    *  plain depth. */
   visible?: boolean;
   /** Clearance (mm) from the trunk muscles (muscles agent), default 0.3; negative: may sink that deep into them
@@ -58,12 +60,13 @@ export interface Strip {
   trunkClr?: number;
   /** Strips (ids, generated earlier) this one lies under: kept ≥ 0.3 mm from them. */
   under?: string[];
-}
-
-/** Smooth-union radius of a strip's blobs (metres): about the thinner half thickness, 0.8–2 mm. */
-export function stripK(s: Strip): number {
-  const t = typeof s.t === 'number' ? s.t : Math.min(...s.t);
-  return Math.max(0.8, Math.min(2.0, t * 0.6)) / 1000;
+  /** Fibre direction (LEFT side, mirrored with the muscle) when it is not along the centre line (default). */
+  fiber?: V3;
+  /** Depths (mm) of a skin band: the sheet follows the skin exactly between them (ribbon.ts bandNode), the
+   *  stations give only its outline (width); for thin soft tissue over bone. */
+  band?: [number, number];
+  /** Normal of the sheet: the skin normal (default) or the cast direction reversed ('cast', the lips). */
+  normal?: 'skin' | 'cast';
 }
 
 const B: V3 = [0, 0, -1];
@@ -71,71 +74,75 @@ const B: V3 = [0, 0, -1];
 export const STRIPS: Strip[] = [
   // ── muscles of facial expression ──
   {
-    // orbital part of the orbicularis oculi: a broad band around the margin of the orbit from its medial
-    // attachment (nasal part of the frontal bone, medial palpebral ligament, frontal process of the maxilla) over
-    // the brow, around the lateral margin and back under the eye (the lids are only skin-deep in this model, so
-    // the palpebral part is not built)
-    id: 'orb_oculi', key: 'mus_orbicularis_oculi', w: [7, 9, 11, 11, 11, 11, 11, 9, 7], t: 1.8, clr: 1.7, step: 6,
+    // orbital part of the orbicularis oculi: a broad flat ring around the margin of the orbit (attached medially to
+    // the nasal part of the frontal bone, the medial palpebral ligament and the frontal process of the maxilla),
+    // spreading onto the forehead, the temple and the cheek; concentric fibres. A skin band 5.05–6.15 mm under the
+    // skin surface (just under the skin limit): it follows the skin exactly and lies over the bone wherever the
+    // soft tissue is ≥ 6.2 mm; over the infraorbital margin and the upper medial rim (soft tissue 6–13 mm) the
+    // ring covers the margin itself, over the brow ridge and the upper lateral rim (3–5 mm of soft tissue, less
+    // than the skin limit) it passes just outside the crest, where the tissue thickens. The lids are skin-deep in
+    // this model, so the palpebral part is not built.
+    id: 'orb_oculi', key: 'mus_orbicularis_oculi', closed: true, walls: false, t: 1.1, clr: 1.5, depth: 5.05, band: [5.05, 6.15],
+    w: [10, 11, 12, 12, 12, 11, 9, 9],
     pts: [
-      [0.0215, 1.6530, 0.0870], [0.0340, 1.6590, 0.0830], [0.0510, 1.6510, 0.0710], [0.0580, 1.6320, 0.0580],
-      [0.0510, 1.6130, 0.0710], [0.0420, 1.6060, 0.0780], [0.0340, 1.6050, 0.0800], [0.0270, 1.6080, 0.0830],
-      [0.0225, 1.6120, 0.0850],
+      [0.0350, 1.6625, 0.0830], [0.0530, 1.6560, 0.0700], [0.0575, 1.6330, 0.0590], [0.0504, 1.6176, 0.0690],
+      [0.0330, 1.6140, 0.0800], [0.0210, 1.6200, 0.0840], [0.0170, 1.6340, 0.0870], [0.0190, 1.6480, 0.0870],
     ],
-    dirs: [[0, -0.2, -1], [0, -0.2, -1], [-0.5, -0.2, -1], [-1, 0, -0.5], [-0.5, 0.1, -1], [-0.2, 0.2, -1], [0, 0.2, -1], [0, 0.2, -1], [0, 0.2, -1]],
+    dirs: [[0, -0.2, -1], [-0.5, -0.2, -1], [-1, 0, -0.5], [-0.5, 0.1, -1], [0, 0.2, -1], [-0.2, 0.2, -1], [-0.4, 0, -1], [-0.1, -0.2, -1]],
   },
   {
     // corrugator supercilii: medial supraorbital ridge → skin of the middle of the brow (thin: the soft tissue
     // over the brow ridge leaves 1–2 mm under the skin)
-    id: 'corrugator', key: 'mus_corrugator', w: 6, t: 1.2, minT: 0.8, step: 5,
+    id: 'corrugator', key: 'mus_corrugator', w: 6, t: 1.2, minT: 0.8,
     pts: [[0.0100, 1.6500, 0.0890], [0.0200, 1.6560, 0.0880], [0.0300, 1.6600, 0.0850]],
   },
   {
     // procerus: nasal bones → skin between the brows (the two halves meet in the midline)
-    id: 'procerus', key: 'mus_procerus', w: 8, t: 1.2, minT: 0.8, clr: 1.2, step: 5,
+    id: 'procerus', key: 'mus_procerus', w: 8, t: 1.2, minT: 0.8, clr: 1.2,
     pts: [[0.0050, 1.6380, 0.0920], [0.0050, 1.6500, 0.0920], [0.0060, 1.6620, 0.0900]],
   },
   {
     // nasalis, transverse part: maxilla above the canine → over the side of the nose to the dorsal aponeurosis
-    id: 'nasalis', walls: false, key: 'mus_nasalis', w: 6, t: 1.0, clr: 1.0, step: 4,
+    id: 'nasalis', walls: false, key: 'mus_nasalis', w: 6, t: 1.0, clr: 1.0,
     pts: [[0.0210, 1.5930, 0.0890], [0.0180, 1.6030, 0.0930], [0.0120, 1.6120, 0.0990]],
     dirs: [[-0.5, 0, -1], [-0.8, 0, -0.7], [-0.9, 0.1, -0.5]],
   },
   {
     // levator labii superioris: infraorbital margin → skin of the upper lip and the nasolabial fold
-    id: 'lev_labii', walls: false, key: 'mus_levator_labii', w: [12, 10, 8], t: 1.6, step: 5,
+    id: 'lev_labii', walls: false, key: 'mus_levator_labii', w: [12, 10, 8], t: 1.6, under: ['orb_oculi'],
     pts: [[0.0265, 1.6130, 0.0830], [0.0210, 1.5950, 0.0890], [0.0155, 1.5790, 0.0950]],
   },
   {
-    id: 'zyg_minor', walls: false, key: 'mus_zygomaticus_minor', w: 6, t: 1.5, step: 5,
+    id: 'zyg_minor', walls: false, key: 'mus_zygomaticus_minor', w: 6, t: 1.5, under: ['orb_oculi'],
     pts: [[0.0440, 1.6110, 0.0720], [0.0320, 1.5940, 0.0830], [0.0200, 1.5770, 0.0920]],
   },
   {
     // zygomaticus major: zygomatic bone in front of the zygomaticotemporal suture → modiolus at the mouth corner
-    id: 'zyg_major', walls: false, key: 'mus_zygomaticus_major', w: [9, 8, 7, 6], t: [2.2, 2.6, 2.4, 2.0], step: 5,
+    id: 'zyg_major', walls: false, key: 'mus_zygomaticus_major', w: [9, 8, 7, 6], t: [2.2, 2.6, 2.4, 2.0],
     pts: [[0.0580, 1.6120, 0.0520], [0.0480, 1.5970, 0.0650], [0.0380, 1.5820, 0.0750], [0.0290, 1.5680, 0.0830]],
     dirs: [[-1, 0, -0.6], [-0.6, 0, -1], [-0.3, 0, -1], [-0.2, 0, -1]],
   },
   {
     // risorius: masseteric fascia → corner of the mouth (horizontal)
-    id: 'risorius', walls: false, key: 'mus_risorius', w: [7, 6, 4], t: 1.2, step: 5, clr: 0.8,
+    id: 'risorius', walls: false, key: 'mus_risorius', w: [7, 6, 4], t: 1.2, clr: 0.8,
     pts: [[0.0600, 1.5650, 0.0400], [0.0450, 1.5650, 0.0640], [0.0310, 1.5650, 0.0800]],
     dirs: [[-1, 0, -0.4], [-0.7, 0, -1], [-0.3, 0, -1]],
   },
   {
     // depressor anguli oris: triangular, from the base of the mandible (oblique line) → corner of the mouth
-    id: 'dao', walls: false, key: 'mus_depressor_anguli', w: [18, 11, 5], t: 1.6, step: 5, clr: 0.8,
+    id: 'dao', walls: false, key: 'mus_depressor_anguli', w: [18, 11, 5], t: 1.6, clr: 0.8,
     pts: [[0.0400, 1.5300, 0.0660], [0.0340, 1.5450, 0.0740], [0.0290, 1.5590, 0.0810]],
     dirs: [[-0.4, 0.5, -1], [-0.3, 0.2, -1], [-0.2, 0, -1]],
   },
   {
     // depressor labii inferioris: mandible between the mental foramen and the symphysis → lower lip (deep to the DAO)
-    id: 'dli', walls: false, key: 'mus_depressor_labii', w: 10, t: 1.3, step: 5, clr: 0.8, depth: 6.4,
+    id: 'dli', walls: false, key: 'mus_depressor_labii', w: 10, t: 1.3, clr: 0.8, depth: 6.4,
     pts: [[0.0170, 1.5330, 0.0850], [0.0140, 1.5430, 0.0890], [0.0100, 1.5530, 0.0920]],
     dirs: [[0, 0.4, -1], B, B],
   },
   {
     // mentalis: incisive fossa of the mandible → skin of the chin (the two muscles meet in the midline)
-    id: 'mentalis', walls: false, key: 'mus_mentalis', w: 7, t: 2.5, mode: 'deep', step: 5, clr: 0.8,
+    id: 'mentalis', walls: false, key: 'mus_mentalis', w: 7, t: 2.5, mode: 'deep', clr: 0.8,
     pts: [[0.0050, 1.5480, 0.0890], [0.0060, 1.5330, 0.0920]],
   },
   {
@@ -143,19 +150,19 @@ export const STRIPS: Strip[] = [
     // mucosa of the oral vestibule
     id: 'orb_oris', walls: false, key: 'mus_orbicularis_oris', closed: true, mirror: false, t: 1.6,
     w: [6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6],
-    mode: 'deep', clr: 0.65, minT: 1.0, step: 4.5,
+    mode: 'deep', clr: 0.5, minT: 0.9, minW: 3, normal: 'cast',
     pts: [
-      [0.0000, 1.5825, 0.0970], [0.0100, 1.5822, 0.0960], [0.0200, 1.5800, 0.0910], [0.0280, 1.5740, 0.0840],
-      [0.0345, 1.5650, 0.0790], [0.0290, 1.5540, 0.0810], [0.0200, 1.5495, 0.0860], [0.0100, 1.5500, 0.0890],
-      [0.0000, 1.5510, 0.0900], [-0.0100, 1.5500, 0.0890], [-0.0200, 1.5495, 0.0860], [-0.0290, 1.5540, 0.0810],
-      [-0.0345, 1.5650, 0.0790], [-0.0280, 1.5740, 0.0840], [-0.0200, 1.5800, 0.0910], [-0.0100, 1.5822, 0.0960],
+      [0.0000, 1.5790, 0.0990], [0.0100, 1.5785, 0.0975], [0.0200, 1.5765, 0.0920], [0.0280, 1.5720, 0.0850],
+      [0.0335, 1.5655, 0.0790], [0.0280, 1.5590, 0.0820], [0.0200, 1.5555, 0.0860], [0.0100, 1.5545, 0.0950],
+      [0.0000, 1.5545, 0.0980], [-0.0100, 1.5545, 0.0950], [-0.0200, 1.5555, 0.0860], [-0.0280, 1.5590, 0.0820],
+      [-0.0335, 1.5655, 0.0790], [-0.0280, 1.5720, 0.0850], [-0.0200, 1.5765, 0.0920], [-0.0100, 1.5785, 0.0975],
     ],
     dirs: [B, B, [-0.3, 0, -1], [-0.5, 0, -1], [-0.7, 0, -1], [-0.5, 0, -1], [-0.3, 0, -1], B, B, B, [0.3, 0, -1], [0.5, 0, -1], [0.7, 0, -1], [0.5, 0, -1], [0.3, 0, -1], B],
   },
   {
     // buccinator: the muscular wall of the cheek, lateral to the oral vestibule, from the pterygomandibular
     // raphe and the alveolar processes at the molars forward to the modiolus
-    id: 'buccinator', walls: false, key: 'mus_buccinator', w: [16, 18, 14, 8], t: 2.2, mode: 'deep', clr: 0.5, step: 5,
+    id: 'buccinator', walls: false, key: 'mus_buccinator', w: [16, 18, 14, 8], t: 2.2, mode: 'deep', clr: 0.5,
     pts: [[0.0470, 1.5660, 0.0400], [0.0450, 1.5660, 0.0520], [0.0400, 1.5650, 0.0640], [0.0320, 1.5650, 0.0740]],
     dirs: [[-1, 0, -0.2], [-1, 0, -0.5], [-0.8, 0, -1], [-0.5, 0, -1]],
   },
@@ -165,63 +172,66 @@ export const STRIPS: Strip[] = [
     // masseter: superficial part from the anterior two thirds of the zygomatic arch down and back to the angle and
     // the lower lateral ramus; the deep part (posterior arch, vertical fibres) lies under it in one belly, on the
     // lateral surface of the ramus.
-    id: 'masseter', key: 'mus_masseter', w: [24, 26, 26, 24, 18], t: [5, 7, 8, 7, 5], step: 5,
+    id: 'masseter', key: 'mus_masseter', w: [24, 26, 26, 24, 18], t: [5, 7, 8, 7, 5],
     pts: [[0.0640, 1.6080, 0.0340], [0.0620, 1.5920, 0.0280], [0.0600, 1.5750, 0.0220], [0.0580, 1.5580, 0.0160], [0.0550, 1.5430, 0.0110]],
     dir: [-1, 0, -0.1],
+    // one fibre record for the whole belly (zygomatic arch → angle of the mandible); per-piece records crossfade
+    fiber: [-0.13, -0.94, -0.33],
   },
 
   // ── muscles of the neck ──
   {
     // sternocleidomastoid: mastoid process and the lateral superior nuchal line → sternal head (manubrium);
     // under the platysma, over the carotid sheath
-    id: 'scm', key: 'mus_sternocleidomastoid', w: [15, 18, 18, 17, 16, 13], t: [5, 7, 7, 7, 6, 5], depth: 6.6, step: 7,
+    id: 'scm', key: 'mus_sternocleidomastoid', w: [15, 18, 18, 17, 16, 13], t: [5, 7, 7, 7, 6, 5], depth: 6.6,
     pts: [[0.0575, 1.5880, -0.0200], [0.0520, 1.5620, -0.0040], [0.0450, 1.5340, 0.0130], [0.0370, 1.5050, 0.0290], [0.0290, 1.4760, 0.0440], [0.0220, 1.4520, 0.0560]],
     dirs: [[-1, 0, 0.1], [-0.9, 0, -0.3], [-0.8, 0, -0.6], [-0.7, 0, -0.7], [-0.6, 0, -0.8], [-0.4, 0.2, -0.9]],
   },
   {
     // clavicular head of the sternocleidomastoid: medial third of the clavicle → joins the sternal head
-    id: 'scm_clav', key: 'mus_sternocleidomastoid', w: [10, 12, 14], t: [6, 5, 4], depth: 6.8, step: 6,
+    id: 'scm_clav', key: 'mus_sternocleidomastoid', w: [10, 12, 14], t: [6, 5, 4], depth: 6.8,
     pts: [[0.0400, 1.5000, 0.0260], [0.0420, 1.4720, 0.0360], [0.0450, 1.4480, 0.0440]],
     dirs: [[-0.8, 0, -0.6], [-0.7, 0, -0.7], [-0.5, 0.2, -0.9]],
   },
   {
     // infrahyoid: sternohyoid — manubrium → body of the hyoid, beside the midline, in front of the larynx
-    id: 'sternohyoid', key: 'mus_sternohyoid', w: 8, t: 2.2, mode: 'deep', depth: 6.6, clr: 1.2, step: 6,
+    id: 'sternohyoid', key: 'mus_sternohyoid', w: 8, t: 2.2, mode: 'deep', depth: 6.6, clr: 1.2,
     pts: [[0.0095, 1.4400, 0.0640], [0.0095, 1.4620, 0.0580], [0.0090, 1.4860, 0.0500], [0.0075, 1.5010, 0.0470]],
   },
   {
     // thyrohyoid: oblique line of the thyroid cartilage → greater horn of the hyoid (on the cartilage)
-    id: 'thyrohyoid', key: 'mus_thyrohyoid', w: 8, t: 1.6, mode: 'deep', depth: 6.6, clr: 1.0, step: 5,
+    id: 'thyrohyoid', key: 'mus_thyrohyoid', w: 8, t: 1.6, mode: 'deep', depth: 6.6, clr: 1.0,
     pts: [[0.0170, 1.4870, 0.0440], [0.0180, 1.5020, 0.0400]],
     dir: [-0.4, 0, -1],
   },
   {
     // omohyoid, superior belly: body of the hyoid → down and out over the carotid sheath to the intermediate
     // tendon beside the internal jugular vein (deep to the sternocleidomastoid)
-    id: 'omohyoid', key: 'mus_omohyoid', w: 7, t: 2.0, mode: 'deep', depth: 6.6, clr: 1.2, step: 6,
+    id: 'omohyoid', key: 'mus_omohyoid', w: 7, t: 2.0, mode: 'deep', depth: 6.6, clr: 1.2,
     pts: [[0.0140, 1.5020, 0.0460], [0.0230, 1.4830, 0.0460], [0.0330, 1.4650, 0.0440], [0.0430, 1.4500, 0.0400]],
     dir: [-0.3, 0, -1],
   },
   {
     // digastric, anterior belly: intermediate tendon at the hyoid → digastric fossa of the mandible, just above the
     // platysma in the submental triangle (the posterior belly and the tendon are deep tubes, TUBES)
-    id: 'digastric_ant', key: 'mus_digastric', w: [5, 7, 6], t: 3.0, depth: 6.4, step: 4,
+    id: 'digastric_ant', key: 'mus_digastric', w: [5, 7, 6], t: 3.0, depth: 6.4, clr: 1.0, minT: 0.8,
     pts: [[0.0140, 1.5170, 0.0420], [0.0110, 1.5220, 0.0520], [0.0080, 1.5270, 0.0630]],
-    dir: [0, 1, -0.15],
+    dirs: [[0, 0.6, -0.8], [0, 1, -0.3], [0, 1, -0.15]],
   },
   {
     // mylohyoid: the muscular floor of the mouth (oral diaphragm) from the mylohyoid line of the mandible to the
-    // median raphe and the hyoid, under the tongue; cast from below, resting on the floor of the mouth
-    id: 'mylohyoid', key: 'mus_mylohyoid', w: [12, 16, 16], t: 1.6, mode: 'deep', clr: 0.8, step: 5,
-    under: ['digastric_ant'],
-    pts: [[0.0080, 1.5270, 0.0600], [0.0140, 1.5220, 0.0460], [0.0200, 1.5180, 0.0340]],
+    // median raphe and the hyoid, under the tongue; cast from below (the submental skin), resting on the floor of
+    // the mouth — the part over the submental triangle (behind it the skin below is the neck); transverse fibres
+    id: 'mylohyoid', key: 'mus_mylohyoid', w: [12, 16, 16], t: 1.6, mode: 'deep', clr: 0.8,
+    under: ['digastric_ant'], fiber: [1, -0.35, 0],
+    pts: [[0.0110, 1.5260, 0.0740], [0.0130, 1.5240, 0.0630], [0.0150, 1.5220, 0.0530]],
     dir: [0, 1, -0.15],
   },
   {
     // splenius capitis: nuchal ligament and spinous processes C7–Th3 → mastoid process and the lateral superior
     // nuchal line; under the trapezius (muscles of the trunk), which hides its lower part: only the upper part,
     // seen in the posterior triangle of the neck, is built
-    id: 'splenius', key: 'mus_splenius_capitis', w: [16, 20, 18, 14], t: 3.5, depth: 13, step: 8, trunkClr: -40,
+    id: 'splenius', key: 'mus_splenius_capitis', w: [16, 20, 18, 14], t: 3.5, depth: 13, trunkClr: -40,
     pts: [[0.0200, 1.5050, -0.0680], [0.0310, 1.5400, -0.0550], [0.0420, 1.5720, -0.0460], [0.0490, 1.5940, -0.0370]],
     dirs: [[-0.3, 0, 1], [-0.5, 0, 1], [-0.8, 0, 1], [-0.9, 0, 0.6]],
   },

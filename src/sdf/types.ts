@@ -84,8 +84,73 @@ export interface DispNode {
  * Override tissue and/or label for EVERYTHING below this node (outermost tag wins).
  * Used e.g. to give a wall's outer surface a different tissue than the lumen lining.
  * `lo` marks the subtree as label-only (see LabelOnly, build.ts labelOnly()).
+ * `fb` gives the subtree a muscle-fibre direction (see FiberSpec, build.ts fiber(); innermost wins).
  */
-export interface TagNode { op: 'tag'; ch: SdfNode; t?: string; l?: string; lo?: LabelOnly }
+export interface TagNode { op: 'tag'; ch: SdfNode; t?: string; l?: string; lo?: LabelOnly; fb?: FiberSpec }
+
+// ───────────────────────────── muscle-fibre directions ─────────────────────────────
+
+/**
+ * Muscle-fibre direction of a subtree (authoring form; build.ts fiber()). Fibres are axial: d and −d
+ * are the same direction. The renderer's fibre relief ('fibres' pattern tissues: muscle, tendon,
+ * myocardium, diaphragm, …) runs along it, projected onto the surface; without one it runs along
+ * world Y.
+ *  - V3                 constant direction (any length; normalised at compile time);
+ *  - 'axis'             the subtree's own axis, from its FIRST leaf that has one (depth first, children
+ *                       in authoring order: put the belly first) — capsule / cone / cylinder: a → b;
+ *                       ellipsoid: its largest radius; box: its longest half-extent; tube: along its
+ *                       polyline (as `path`); torus / arc: around the ring (as `ring`). Spheres and
+ *                       planes have no axis and are skipped;
+ *  - 'each'             the leaves' own axes (as 'axis'): one DIR / FAN fitted to them all when they
+ *                       are near-parallel or converge on a point (within 20°: the rays of a sheet),
+ *                       else every leaf its own (leaves without one: none);
+ *  - { fan: apex }      straight fibres through a point (fan-shaped muscles converging on a tendon:
+ *                       pectoralis major, deltoid, trapezius, temporalis): direction p − apex.
+ *                       Optional `axis`: the fan's mean direction from the apex (default: towards the
+ *                       centre of the subtree's bounds; fibres up to ≈ 150° from it render well),
+ *                       `radius`: typical fibre length from the apex (default: distance to that centre);
+ *  - { ring, axis }     circular fibres around the line through `ring` along `axis` (sphincters, the
+ *                       orbicular muscles): direction axis × (p − ring). `tilt` (radians) inclines
+ *                       them towards the axis (a helix, e.g. the myocardium); `tiltIn`, if given, is
+ *                       used instead on surfaces that face the axis (inner walls); `radius`: typical
+ *                       ring radius (default from the subtree's bounds);
+ *  - { path: pts }      along a polyline: the circular arc through its ends and middle (a ring), or
+ *                       its chord when it is nearly straight or S-shaped.
+ */
+export type FiberSpec =
+  | V3
+  | 'axis'
+  | 'each'
+  | { fan: V3; axis?: V3; radius?: number }
+  | { ring: V3; axis: V3; tilt?: number; tiltIn?: number; radius?: number }
+  | { path: V3[] };
+
+/**
+ * Compiled fibre field (CPrim.fb): a flat record `[kind, id, …]` (sdf/fiber.ts FIBER_LEN layout) of
+ * kind FIBER_DIR (parallel), FIBER_FAN (through an apex) or FIBER_RING (around an axis; polylines
+ * become an arc or a chord). `id` is its global index in the compiling thread's registry
+ * (sdf/fiber.ts fiberRegistry(): the renderer's fibre table, aFiber). Leaves under one fiber() share
+ * the record. Evaluated by sdf/fiber.ts fiberCoords() / fiberAt() and by the tissue shader.
+ */
+export type CFiber = number[];
+export const FIBER_DIR = 1;
+export const FIBER_FAN = 2;
+export const FIBER_RING = 3;
+
+/**
+ * Fibre metadata of compiled nodes (ordinary enumerable fields: survive structured clone; prune(),
+ * cull(), geometryOnly() and materialTree() keep primitives as they are):
+ *  - fb (primitives): the leaf's fibre record (its innermost fiber(), else its tissue's default,
+ *    CompileOptions.fiberDefaults; absent = none). BatchEvaluator.mat reports the winning leaf's; a
+ *    clipping surface without fibres (intersection, subtraction) shows the fibres of what it clips;
+ *  - fs (any node): the node is the top of a fiber() subtree — its volume is a fibre SOURCE;
+ *  - fc (primitives): the leaf belongs to a fibreless subtree that clips fibre-bearing ones (an
+ *    operand of an intersection, the cutter of a subtraction). Where a chunk's cull removed the
+ *    clipped muscle (deep inside it) and only the clip is left, the mesher gives the clip's vertices
+ *    the record of the source containing them (meshing/chunkMesher.ts fiberFallback; the full
+ *    material tree keeps the marks). Untagged muscles (no fc) keep world-Y fibres.
+ */
+export interface FiberMark { fb?: CFiber; fs?: CFiber; fc?: 1 }
 
 /**
  * Label-only subtree (a region-naming copy, e.g. a gyrus: the cortex inflated by 50 µm and clipped
@@ -127,7 +192,7 @@ export interface CullBound { cb?: Float64Array; cs?: number }
 /** Label-only marker of a compiled subtree (see LabelOnly); absent on ordinary nodes. */
 export interface LabelMark { lo?: LabelOnly }
 
-export interface CPrimBase extends CullBound, LabelMark { tid: number; lid: number; bb: Box }
+export interface CPrimBase extends CullBound, LabelMark, FiberMark { tid: number; lid: number; bb: Box }
 export type CPrim =
   | (Omit<Sphere, 't' | 'l'> & CPrimBase)
   | (Omit<Ellipsoid, 't' | 'l'> & CPrimBase)
@@ -140,7 +205,7 @@ export type CPrim =
   | (Omit<Tube, 't' | 'l'> & CPrimBase & { len: number[] })
   | (Omit<Plane, 't' | 'l'> & CPrimBase);
 
-export type COp = CullBound & LabelMark & (
+export type COp = CullBound & LabelMark & Pick<FiberMark, 'fs'> & (
   | { op: 'union'; ch: CNode[]; k: number; bb: Box }
   | { op: 'inter'; ch: CNode[]; k: number; bb: Box }
   | { op: 'sub'; a: CNode; b: CNode; k: number; bb: Box }

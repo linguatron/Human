@@ -34,6 +34,7 @@ import { patchTissueShader } from './tissueShader';
 import { LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
 import { CAVITY, updateCavity } from './cavity';
 import { getActiveRenderer } from './renderer';
+import { createFiberTable, syncFiberTable } from './fiberTable';
 
 type U<T> = { value: T };
 
@@ -49,6 +50,8 @@ interface SharedUniforms {
   uTsBackTint: U<THREE.Color>;
   /** Baked relief noise (precision.ts bakeNoiseSlice). */
   uTsNoise: U<THREE.DataTexture>;
+  /** Muscle-fibre table (fiberTable.ts; aFiber ids → fibre fields). */
+  uTsFib: U<THREE.DataTexture>;
 }
 
 /**
@@ -96,6 +99,11 @@ export class TissueMaterials {
   private camPos = new THREE.Vector3();
   /** Depth-only twin of the glass material (prepass, see the class comment). */
   readonly glassDepth: THREE.MeshPhysicalMaterial;
+  /**
+   * Muscle-fibre twins of the layer materials (TS_FIBERS: the fibre-field relief; layer material
+   * userData.fiberTwin): chunks with fibre records draw with them (fiberTable.ts useFiberTwin).
+   */
+  private readonly fiberTwins: THREE.MeshPhysicalMaterial[] = [];
   private prepassFrame = -1;
   /** Glass chunks drawn by the last depth prepass (diagnostics). */
   prepassCount = 0;
@@ -118,10 +126,17 @@ export class TissueMaterials {
       // a darker, redder variant of the subcutis colour for the inside of cut tissue
       uTsBackTint: { value: new THREE.Color(bc[0] * 0.55, bc[1] * 0.22, bc[2] * 0.18) },
       uTsNoise: { value: createNoiseTexture() },
+      uTsFib: { value: createFiberTable() },
     };
 
     const layers = {} as Record<LayerId, THREE.Material>;
     for (const id of LAYERS) layers[id] = this.make(id);
+    for (const id of LAYERS) {
+      if (id === 'glass') continue; // (membranes have no fibre tissues)
+      const t = this.make(id, false, true);
+      layers[id].userData.fiberTwin = t;
+      this.fiberTwins.push(t);
+    }
     this.layers = layers;
     this.glassDepth = this.make('glass', true);
     layers.glass.onBeforeRender = (renderer, scene, camera) => this.glassPrepass(renderer, scene, camera);
@@ -164,7 +179,7 @@ export class TissueMaterials {
     this.prepassCount = n;
   }
 
-  private make(id: LayerId, depthOnly = false): THREE.MeshPhysicalMaterial {
+  private make(id: LayerId, depthOnly = false, fibers = false): THREE.MeshPhysicalMaterial {
     const glass = id === 'glass';
     const xray = id === 'body';
     const m = new THREE.MeshPhysicalMaterial({
@@ -197,6 +212,7 @@ export class TissueMaterials {
     m.defines = { TISSUE_BUMP: '', TS_BANDS: this.bands, TS_LIGHTS: this.lightSet };
     if (glass) m.defines.TISSUE_GLASS = '';
     if (xray) m.defines.TISSUE_XRAY = '';
+    if (fibers) { m.defines.TS_FIBERS = ''; m.name += '+fibers'; }
     const uniforms: Record<string, { value: unknown }> = { ...this.shared };
     if (xray) Object.assign(uniforms, this.xrayU);
     m.onBeforeCompile = (shader) => {
@@ -244,6 +260,7 @@ export class TissueMaterials {
     this.shared.uTsCamLo.value.set(lx, ly, lz);
     this.shared.uTsTime.value = time;
     this.shared.uTsScale.value = state.effectiveScale;
+    syncFiberTable(this.shared.uTsFib);
 
     if (state.quality.id !== this.qualityId) {
       this.qualityId = state.quality.id;
@@ -271,7 +288,7 @@ export class TissueMaterials {
 
   /** Every tissue program material (layers + the glass depth twin). */
   private all(): THREE.MeshPhysicalMaterial[] {
-    return [...Object.values(this.layers), this.glassDepth] as THREE.MeshPhysicalMaterial[];
+    return [...Object.values(this.layers), this.glassDepth, ...this.fiberTwins] as THREE.MeshPhysicalMaterial[];
   }
 
   private setDefine(key: string, value: number): void {
@@ -281,6 +298,21 @@ export class TissueMaterials {
       m.needsUpdate = true;
     }
   }
+
+  /**
+   * Physiology animation (src/physio): the vertex displacement hook is compiled in (define PHYSIO)
+   * only while the animation is drawn — switched off, the programs are exactly those without it.
+   */
+  setPhysio(on: boolean): void {
+    if (this.physio === on) return;
+    this.physio = on;
+    for (const m of this.all()) {
+      if (on) m.defines!.PHYSIO = '';
+      else delete m.defines!.PHYSIO;
+      m.needsUpdate = true;
+    }
+  }
+  private physio = false;
 
   /** Light set currently compiled into the programs (diagnostics / tests). */
   get compiledLightSet(): LightSet {
@@ -294,7 +326,7 @@ export class TissueMaterials {
    * renderer and the scene (the camera is part of it: lights, environment and fog define the program).
    */
   private prewarm(camera: THREE.Camera): void {
-    const key = `${this.bands}|${this.bodyTransparent}`;
+    const key = `${this.bands}|${this.bodyTransparent}|${this.physio}`;
     if (key === this.warmKey) return;
     const r = getActiveRenderer();
     let scene: THREE.Object3D = camera;
@@ -311,6 +343,7 @@ export class TissueMaterials {
       g.setAttribute('aMat', new THREE.Float32BufferAttribute(new Array(12).fill(0.5), 4));
       g.setAttribute('aDepth', new THREE.Float32BufferAttribute([0, 0, 0], 1));
       g.setAttribute('aOpen', new THREE.Float32BufferAttribute([2, 2, 2], 1));
+      g.setAttribute('aFiber', new THREE.BufferAttribute(new Uint8Array(12), 4));
       this.dummy = new THREE.Scene();
       for (const m of mats) this.dummy.add(new THREE.Mesh(g, m));
     }
@@ -331,7 +364,9 @@ export class TissueMaterials {
     LIGHT_SET.listeners.delete(this.onLightSet);
     for (const m of Object.values(this.layers)) m.dispose();
     this.glassDepth.dispose();
+    for (const m of this.fiberTwins) m.dispose();
     this.shared.uTsNoise.value.dispose();
+    this.shared.uTsFib.value.dispose();
     const d = this.dummy?.children[0] as THREE.Mesh | undefined;
     d?.geometry.dispose();
     this.dummy = null;

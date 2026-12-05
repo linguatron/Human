@@ -474,7 +474,8 @@ describe('relief noise: gradient table', () => {
     expect(TISSUE_FRAG_PARS).toContain('uniform sampler2D uTsNoise;');
     expect(TISSUE_FRAG_PARS).toContain(`#define TS_NOISE_MASK ${NOISE_P - 1}`);
     expect(TISSUE_FRAG_PARS).toContain('textureLod( uTsNoise');
-    expect(TISSUE_FRAG_PARS).not.toContain('texelFetch');
+    // (the only texel fetches: the muscle-fibre record of a fibre fragment, three per fragment)
+    expect(TISSUE_FRAG_PARS.match(/texelFetch\( (\w+)/g)).toEqual(Array(3).fill('texelFetch( uTsFib'));
     expect(TISSUE_FRAG_PARS).not.toContain('tsPcg3d');
     expect(TISSUE_FRAG_PARS).not.toContain('tsNoised');
   });

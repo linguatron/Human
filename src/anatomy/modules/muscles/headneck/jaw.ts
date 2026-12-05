@@ -21,7 +21,8 @@ function temporalisL(): SdfNode {
   const fossa = slab([0.0580, 1.6310, 0.0210], [0, 1, 0.15], [1, 0, 0], [0.0190, 0.0120, 0.0034], MUSCLE, 'mus_temporalis');
   const belly = S.tube([[0.0545, 1.6260, 0.0290], [0.0505, 1.6120, 0.0320], [0.0480, 1.6020, 0.0320], CORONOID],
     [0.0040, 0.0045, 0.0040, 0.0028], { ...T, l: 'mus_temporalis', smooth: 3 });
-  return S.smooth(0.003, fan, fossa, belly);
+  // fibres converge from the fan on the side of the vault to the coronoid process
+  return S.fiber(S.smooth(0.003, fan, fossa, belly), S.fan(CORONOID));
 }
 
 export function masticatoryMuscles(): SdfNode[] {

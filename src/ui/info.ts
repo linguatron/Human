@@ -26,7 +26,7 @@ export class InfoCard {
         h('button', { class: 'hv-icon-btn', type: 'button', 'aria-label': 'Скрыть карточку', title: 'I — скрыть', onclick: () => opts.onClose() }, icon('close')),
       ),
       this.body,
-      h('footer', { class: 'hv-info-foot' }, h('kbd', { class: 'hv-kbd' }, 'I'), ' — скрыть карточку'),
+      h('footer', { class: 'hv-info-foot hv-k-only' }, h('kbd', { class: 'hv-kbd' }, 'I'), ' — скрыть карточку'),
     );
   }
 

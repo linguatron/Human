@@ -205,6 +205,8 @@ export class QueryCuller {
   /** Camera move per frame (decaying maximum) and this frame's angular box growth (rad). */
   private motion = 0;
   private growAngle = GROW_ANGLE;
+  /** Lower bound of the distance to the nearest possible occluder this frame (m). */
+  private wall = 1;
   /** This frame issues a batch of queries; the frame of the last batch; interval and result age limit. */
   private batch = false;
   private every = QUERY_EVERY;
@@ -215,6 +217,8 @@ export class QueryCuller {
   private readonly lastCam = new THREE.Vector3(Infinity, 0, 0);
   private readonly cam = new THREE.Vector3();
   private readonly box = new THREE.Box3();
+  /** test(): per frustum plane, the distance of the box's nearest corner inside it (/ |n|₁). */
+  private readonly inner = new Float64Array(6);
   private readonly viewProj = new THREE.Matrix4();
   private readonly rot = new THREE.Matrix4();
   private readonly f32 = new Float32Array(16);
@@ -257,7 +261,8 @@ export class QueryCuller {
     // batch interval, result age limit (results of the moving interval stay valid when it stops)
     this.every = this.motion < STILL_MOTION * eff ? QUERY_EVERY_STILL : QUERY_EVERY;
     this.maxAge = this.every + AGE_SLACK;
-    this.growAngle = GROW_ANGLE + (this.maxAge * this.motion) / Math.max(wall, 1e-9);
+    this.wall = Math.max(wall, 1e-9);
+    this.growAngle = GROW_ANGLE + (this.maxAge * this.motion) / this.wall;
     this.batch = frame - this.lastBatch >= this.every || frame < this.lastBatch;
     if (this.batch) this.lastBatch = frame;
     const gl = this.gl;
@@ -295,7 +300,7 @@ export class QueryCuller {
    * its result lost as in test(). Cheap: no box test.
    */
   outside(c: ChunkMesh): true {
-    const st = this.states.get(c);
+    const st = c.mesh.userData.qst as QState | undefined;
     if (st) st.inFrustumSince = Infinity;
     return true;
   }
@@ -303,43 +308,72 @@ export class QueryCuller {
   /**
    * Should this chunk be drawn this frame? (`cellSize`: its mesh cell, m.) Registers it for this
    * frame's queries. Chunks outside the frustum (culled by three.js anyway) lose their result.
+   *
+   * Animated anatomy (physiology: vertices displaced in the shader by a bounded amount): `pad` is the
+   * largest displacement of the chunk's own surface (its box grows by it), `occluders` bounds the
+   * displacement of anything in a box — the occluders between the camera and the chunk lie in the box
+   * spanning both, and an edge of one moving by D at distance ≥ `wall` (the nearest solid) uncovers
+   * at most D / wall radians, which the box grows by as for camera motion.
    */
-  test(c: ChunkMesh, frustum: THREE.Frustum, cellSize: number): boolean {
+  test(c: ChunkMesh, frustum: THREE.Frustum, cellSize: number, pad = 0, occluders: ((box: THREE.Box3) => number) | null = null): boolean {
     if (!this.active || this.growAngle > MAX_GROW_ANGLE) return true;
     const tris = c.triangles;
     if (tris < MIN_TRIS || Array.isArray(c.mesh.material)) return true;
     // dilated world box of the mesh
     const bb = c.geometry.boundingBox;
     if (!bb) return true;
-    let st = this.states.get(c);
+    // (the state rides on the mesh: a property read instead of a map lookup per chunk and frame)
+    let st = c.mesh.userData.qst as QState | undefined;
     const p = c.mesh.position, box = this.box;
     box.min.copy(bb.min).add(p);
     box.max.copy(bb.max).add(p);
-    if (!frustum.intersectsBox(box)) {
-      if (st) st.inFrustumSince = Infinity;
-      return true;
+    if (pad > 0) box.expandByScalar(pad);
+    // one pass over the planes: the box misses the frustum (→ three.js culls it), and how far inside
+    // each plane its nearest corner lies (the grown box must stay inside, below)
+    const P = frustum.planes, inner = this.inner;
+    const x0 = box.min.x, y0 = box.min.y, z0 = box.min.z, x1 = box.max.x, y1 = box.max.y, z1 = box.max.z;
+    for (let i = 0; i < 6; i++) {
+      const q = P[i].normal, k = P[i].constant;
+      if (q.x * (q.x > 0 ? x1 : x0) + q.y * (q.y > 0 ? y1 : y0) + q.z * (q.z > 0 ? z1 : z0) + k < 0) {
+        if (st) st.inFrustumSince = Infinity;
+        return true;
+      }
+      inner[i] = (q.x * (q.x > 0 ? x0 : x1) + q.y * (q.y > 0 ? y0 : y1) + q.z * (q.z > 0 ? z0 : z1) + k) / (Math.abs(q.x) + Math.abs(q.y) + Math.abs(q.z));
     }
     const dist = box.distanceToPoint(this.cam);
-    const g = GROW_CELLS * cellSize + this.growAngle * dist;
-    box.expandByScalar(g);
+    let angle = this.growAngle;
+    if (occluders) {
+      box.expandByPoint(this.cam);
+      const d = occluders(box);
+      box.min.copy(bb.min).add(p);
+      box.max.copy(bb.max).add(p);
+      if (pad > 0) box.expandByScalar(pad);
+      if (d > 0) angle += d / this.wall;
+      if (angle > MAX_GROW_ANGLE) return true;
+    }
+    const g = GROW_CELLS * cellSize + angle * dist;
     // the camera in (or at) the box: its faces are clipped by the near plane — always drawn
     if (dist <= g) return true;
     // a box reaching out of the view can only be tested on screen: turning would bring its untested
-    // part into view (with whatever it hides) before a new result arrives — always drawn
-    if (!insideFrustum(frustum, box)) {
-      if (st) st.inFrustumSince = Infinity;
-      return true;
-    }
+    // part into view (with whatever it hides) before a new result arrives — always drawn (the box
+    // grown by g moves its nearest corner g·|n|₁ towards each plane's back side: inner[i] < g)
+    for (let i = 0; i < 6; i++)
+      if (inner[i] < g) {
+        if (st) st.inFrustumSince = Infinity;
+        return true;
+      }
+    box.expandByScalar(g);
     if (!st) {
       st = { q: null, issued: 0, resultFrame: -1, prevResult: -1, hiddenRun: 0, inFrustumSince: this.frame, seen: this.frame, qGrow: 0, lastGrow: 0, runGrow: Infinity };
       this.states.set(c, st);
+      c.mesh.userData.qst = st;
     }
     if (st.inFrustumSince === Infinity) st.inFrustumSince = this.frame;
     st.seen = this.frame;
     this.stats.candidates++;
     // (results of boxes grown for slower motion than now do not count)
     const culled = st.hiddenRun >= QUERY_HIDDEN_RUN && this.frame - st.resultFrame <= this.maxAge &&
-      st.inFrustumSince <= st.prevResult && st.runGrow >= 0.7 * this.growAngle;
+      st.inFrustumSince <= st.prevResult && st.runGrow >= 0.7 * angle;
     if (culled) {
       this.stats.culled++;
       this.stats.culledTris += tris;
@@ -348,7 +382,7 @@ export class QueryCuller {
     if (this.batch && !st.q) {
       const c0 = this.cam;
       this.items.push({
-        st, grow: this.growAngle,
+        st, grow: angle,
         min: [box.min.x - c0.x, box.min.y - c0.y, box.min.z - c0.z],
         size: [box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z],
       });
@@ -359,7 +393,11 @@ export class QueryCuller {
   /** Drop the states of chunks not seen for a while (call once per frame after the tests). */
   endFrame(): void {
     if (this.states.size < 4096 && this.frame % 64) return;
-    for (const [c, st] of this.states) if (this.frame - st.seen > 120 && !st.q) this.states.delete(c);
+    for (const [c, st] of this.states)
+      if (this.frame - st.seen > 120 && !st.q) {
+        this.states.delete(c);
+        if (c.mesh.userData.qst === st) delete c.mesh.userData.qst;
+      }
   }
 
   /**
@@ -385,6 +423,7 @@ export class QueryCuller {
       if (this.prog) gl.deleteProgram(this.prog);
       if (this.vao) gl.deleteVertexArray(this.vao);
     }
+    for (const c of this.states.keys()) delete c.mesh.userData.qst;
     this.states.clear();
     this.pool.length = 0;
     this.pendingList.length = 0;

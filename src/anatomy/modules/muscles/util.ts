@@ -15,7 +15,7 @@
  * Every primitive inside a muscle is tagged with tissue 'muscle' (or 'tendon' / 'aponeurosis' for
  * the tendinous parts, outside the clip) and the whole muscle with its label.
  */
-import type { SdfNode, V3, M3 } from '../../../sdf/types';
+import type { SdfNode, V3, M3, FiberSpec } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { add, sub, mul, norm, cross, dot, lerp, len, frame, frameY } from '../../../sdf/math';
 import { compile } from '../../../sdf/compile';
@@ -239,17 +239,30 @@ export interface MPart {
   tendons?: SdfNode[];
   /** Smooth-intersection radius of geom. */
   k?: number;
+  /**
+   * Muscle-fibre direction of the fleshy part (sdf/build.ts fiber(); default 'each': every leaf along
+   * its own axis — the bellies, spindles and fascicles are laid along the fibres, belly first; the
+   * planes and clips that trim them have none and show the fibres of what they clip).
+   */
+  fb?: FiberSpec;
+  /** Fibre direction of the tendons (default 'each': along each tendon / plate). */
+  tendonFb?: FiberSpec;
 }
 
-export function muscle(label: string, geom: SdfNode[], o: { labelParts?: SdfNode[]; tendons?: SdfNode[]; k?: number; core?: SdfNode } = {}): MPart {
+export function muscle(label: string, geom: SdfNode[], o: { labelParts?: SdfNode[]; tendons?: SdfNode[]; k?: number; core?: SdfNode; fb?: FiberSpec; tendonFb?: FiberSpec } = {}): MPart {
   return { label, geom, ...o };
 }
 
 /** Label-copy inflation (the copy wins the label inside its own muscle; meshing skips it). */
 const LABEL_EPS = 0.0003;
 
-/** Envelope of a part (its geometry grown by the groove), for label carving of the muscles under it. */
-export function envOf(p: MPart, grow = GAP): SdfNode {
+/**
+ * Envelope of a part (its core, or its geometry, grown by `grow`). For label carving of the muscles
+ * under it (labelParts / under: S.neg(env)) keep grow = 0: the region it takes from their copies is then
+ * exactly the one its own copy names (a larger envelope left a shell around it named by neither: the
+ * generic «Скелетная мышца»).
+ */
+export function envOf(p: MPart, grow = 0): SdfNode {
   if (p.core) return S.offset(p.core, grow);
   return S.offset(p.geom.length > 1 ? S.inter(...p.geom) : p.geom[0], grow);
 }
@@ -259,9 +272,10 @@ export function envOf(p: MPart, grow = GAP): SdfNode {
  * pruned to the group, minus the neurovascular corridors near it) tagged 'muscle', the tendons
  * clipped and tagged with their tissue, and one label-only copy per muscle and per tendon.
  */
-export function assemble(parts: MPart[], o: { clip?: SdfNode | null; segs?: Seg[]; carve?: SdfNode[]; k?: number } = {}): SdfNode[] {
+export function assemble(parts: MPart[], o: { clip?: SdfNode | null; segs?: Seg[]; carve?: SdfNode[]; k?: number; tendonClip?: SdfNode } = {}): SdfNode[] {
   const out: SdfNode[] = [];
-  const vols = parts.map((p) => (!p.geom.length ? null : p.geom.length > 1 ? S.smoothInter(p.k ?? K_EDGE, ...p.geom) : p.geom[0]));
+  const raw = parts.map((p) => (!p.geom.length ? null : p.geom.length > 1 ? S.smoothInter(p.k ?? K_EDGE, ...p.geom) : p.geom[0]));
+  const vols = raw.map((v, i) => (v ? S.fiber(v, parts[i].fb ?? 'each') : null));
   const fleshy = vols.filter((v): v is SdfNode => !!v);
   if (fleshy.length) {
     const union = fleshy.length === 1 ? fleshy[0] : S.union(...fleshy);
@@ -274,20 +288,30 @@ export function assemble(parts: MPart[], o: { clip?: SdfNode | null; segs?: Seg[
     }
     const carve = [...(o.carve ?? [])];
     // (corridors tested against the clipped volume: a band keeps only a thin layer of a sheet's footprint)
-    if (o.segs && box) { const c = channelsNear(o.segs, fleshy.flatMap(nodeBoxes), ch.length > 1 ? S.inter(...ch) : union); if (c) carve.push(c); }
+    let chan: SdfNode | null = null;
+    if (o.segs && box) { chan = channelsNear(o.segs, fleshy.flatMap(nodeBoxes), ch.length > 1 ? S.inter(...ch) : union); if (chan) carve.push(chan); }
     if (carve.length) ch.push(S.neg(carve.length === 1 ? carve[0] : S.union(...carve)));
-    if (inside) out.push(S.tag(ch.length > 1 ? S.smoothInter(o.k ?? K_EDGE, ...ch) : ch[0], MUSCLE, GENERIC_MUSCLE));
+    if (inside) {
+      const k = o.k ?? K_EDGE;
+      const n = S.tag(ch.length > 1 ? S.smoothInter(k, ...ch) : ch[0], MUSCLE, GENERIC_MUSCLE);
+      if (o.clip && box && SHARED_CLIPS.has(o.clip)) PENDING.set(n, { geom: union, clip: o.clip, k, t: MUSCLE, l: GENERIC_MUSCLE, box, chan, keep: o.carve ?? [] });
+      out.push(n);
+    }
   }
   // tendons by tissue, clipped once per tissue
   const byTissue = new Map<string, SdfNode[]>();
   for (const p of parts) for (const t of p.tendons ?? []) {
     const tissue = (t as { t?: string }).t ?? TENDON;
-    byTissue.set(tissue, [...(byTissue.get(tissue) ?? []), t]);
+    byTissue.set(tissue, [...(byTissue.get(tissue) ?? []), S.fiber(t, p.tendonFb ?? 'each')]);
   }
+  // (tendonClip: the tendons' own clip, e.g. the band of the sheets with its outer face a little
+  // deeper — a tendinous sheet under the muscles of its band where they overlap it, instead of sharing
+  // their outer surface)
+  const tclip = o.tendonClip ?? o.clip;
   for (const [tissue, all] of byTissue) {
     // tendons that stay clear of the clip surface (deep ones) need no clip: only the others share it
     const deep: SdfNode[] = [], ts: SdfNode[] = [];
-    if (o.clip) for (const t of all) (clearOfClip(t, o.clip) ? deep : ts).push(t);
+    if (tclip) for (const t of all) (clearOfClip(t, tclip) ? deep : ts).push(t);
     else ts.push(...all);
     if (deep.length) {
       const du = deep.length === 1 ? deep[0] : S.union(...deep);
@@ -299,23 +323,32 @@ export function assemble(parts: MPart[], o: { clip?: SdfNode | null; segs?: Seg[
     const u = ts.length === 1 ? ts[0] : S.union(...ts);
     const tb = nodeBox(u);
     const ch: SdfNode[] = [u];
-    const c = o.clip && tb ? pruneNode(o.clip, tb, PRUNE_SAFETY) : null;
+    const c = tclip && tb ? pruneNode(tclip, tb, PRUNE_SAFETY) : null;
     if (c) ch.push(c);
     // tendons keep clear of the corridors too (only the capsules near each tendon)
     const keep = [...(o.carve ?? [])];
-    if (o.segs) { const cc = channelsNear(o.segs, ts.flatMap(nodeBoxes), u); if (cc) keep.push(cc); }
+    const cc = o.segs ? channelsNear(o.segs, ts.flatMap(nodeBoxes), u) : null;
+    if (cc) keep.push(cc);
     if (keep.length) ch.push(S.neg(keep.length === 1 ? keep[0] : S.union(...keep)));
-    out.push(S.tag(ch.length > 1 ? S.smoothInter(0.0012, ...ch) : u, tissue, GENERIC_TENDON));
+    const n = S.tag(ch.length > 1 ? S.smoothInter(0.0012, ...ch) : u, tissue, GENERIC_TENDON);
+    if (c && tb && SHARED_CLIPS.has(tclip!)) PENDING.set(n, { geom: u, clip: tclip!, k: 0.0012, t: tissue, l: GENERIC_TENDON, box: tb, chan: cc, keep: o.carve ?? [] });
+    out.push(n);
   }
   // names: label-only copies (they carry the tissue of the surface they name)
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i], v = vols[i];
     if (v) {
       const lp = p.labelParts ?? [];
-      const c = p.core ?? v;
+      const c = p.core ?? raw[i]!;
       out.push(S.labelOnly(S.tag(S.offset(lp.length ? S.inter(c, ...lp) : c, LABEL_EPS), MUSCLE, p.label)));
     }
-    for (const t of p.tendons ?? []) out.push(S.labelOnly(S.tag(S.offset(t, LABEL_EPS * 2), (t as { t?: string }).t ?? TENDON, p.label)));
+    // (a part without fleshy geometry applies its labelParts to its tendons' copies: e.g. the fascia
+    // under the muscles of its band yields their names to them)
+    const tlp = !v && p.labelParts?.length ? p.labelParts : null;
+    for (const t of p.tendons ?? []) {
+      const tc = S.offset(t, LABEL_EPS * 2);
+      out.push(S.labelOnly(S.tag(tlp ? S.inter(tc, ...tlp) : tc, (t as { t?: string }).t ?? TENDON, p.label)));
+    }
   }
   return out;
 }
@@ -434,7 +467,7 @@ export function pruneNode(n: SdfNode, q: number[], lvl: number, kParent = 0): Sd
  * the skin) and their thickness with a single copy of the region.
  */
 export function band(region: SdfNode, d0: number, d1: number): SdfNode {
-  return S.shell(S.offset(region, -(d0 + d1) / 2), (d1 - d0) / 2);
+  return sharedClip(region, `b${d0},${d1}`, () => S.shell(S.offset(region, -(d0 + d1) / 2), (d1 - d0) / 2));
 }
 
 /**
@@ -443,11 +476,17 @@ export function band(region: SdfNode, d0: number, d1: number): SdfNode {
  * rays (points in the band, origin → insertion), so the sheet is continuous between the rays and its
  * borders are rounded; the band itself gives the thickness. The label copy is the footprint.
  */
-export function sheet(label: string, rays: V3[][], r: number | number[], o: { k?: number; tendons?: SdfNode[] } = {}): MPart {
+export function sheet(label: string, rays: V3[][], r: number | number[], o: { k?: number; tendons?: SdfNode[]; rayFb?: (FiberSpec | undefined)[] } = {}): MPart {
   const R = typeof r === 'number' ? rays.map(() => r) : r;
-  const tubes = rays.map((pts, i) => (pts.length === 2 ? S.capsule(pts[0], pts[1], R[i]) : S.tube(pts, R[i])));
+  // (fibres along the rays: 'each' tube along its polyline; rayFb overrides a ray, e.g. a closing ray
+  // along the origin line that is not a fibre)
+  const tubes = rays.map((pts, i) => {
+    const t = pts.length === 2 ? S.capsule(pts[0], pts[1], R[i]) : S.tube(pts, R[i]);
+    const f = o.rayFb?.[i];
+    return f ? S.fiber(t, f) : t;
+  });
   const fp = tubes.length === 1 ? tubes[0] : S.smooth(o.k ?? 0.012, ...tubes);
-  return muscle(label, [fp], { core: fp, tendons: o.tendons });
+  return muscle(label, [fp], { core: fp, tendons: o.tendons, fb: 'each' });
 }
 
 /**
@@ -456,7 +495,7 @@ export function sheet(label: string, rays: V3[][], r: number | number[], o: { k?
  * pulled in by GAP — and by the box of the outline grown by `margin`. Better than sheet() where the
  * fibres fan out widely (no gaps between rays). The label copy is the same prism.
  */
-export function sheetPoly(label: string, poly: V3[], normal: (p: V3) => V3, o: { margin?: number; extra?: SdfNode[]; tendons?: SdfNode[] } = {}): MPart {
+export function sheetPoly(label: string, poly: V3[], normal: (p: V3) => V3, o: { margin?: number; extra?: SdfNode[]; tendons?: SdfNode[]; fb: FiberSpec }): MPart {
   const c = poly.reduce<V3>((a, p) => add(a, mul(p, 1 / poly.length)), [0, 0, 0]);
   const planes = poly.map((a, i) => {
     const b = poly[(i + 1) % poly.length];
@@ -467,12 +506,112 @@ export function sheetPoly(label: string, poly: V3[], normal: (p: V3) => V3, o: {
   const bx = boxOf(poly, o.margin ?? 0.025);
   const box = S.box([(bx[0] + bx[3]) / 2, (bx[1] + bx[4]) / 2, (bx[2] + bx[5]) / 2], [(bx[3] - bx[0]) / 2, (bx[4] - bx[1]) / 2, (bx[5] - bx[2]) / 2]);
   const geom = [box, ...planes, ...(o.extra ?? [])];
-  return muscle(label, geom, { core: S.inter(...geom), tendons: o.tendons });
+  // (the prism has no fibre axis of its own: `fb` is required — a fan to the insertion or a direction)
+  return muscle(label, geom, { core: S.inter(...geom), tendons: o.tendons, fb: o.fb });
+}
+
+/**
+ * Apex of a fan of fibres (S.fan) for a muscle converging on `insertion`: the insertion moved `d` metres
+ * further from the muscle (the centroid of `from`), so the fleshy part never reaches the fan's centre,
+ * where the fibre relief would crowd into noise.
+ */
+export function fanApex(insertion: V3, from: V3[], d: number): V3 {
+  const c = from.reduce<V3>((a, p) => add(a, mul(p, 1 / from.length)), [0, 0, 0]);
+  return add(insertion, mul(norm(sub(insertion, c)), d));
 }
 
 /** Skin clip of a hull region: the region shrunk by INSET (+ extra). */
 export function skinClip(region: SdfNode, extra = 0): SdfNode {
-  return S.offset(region, -(INSET + extra));
+  return sharedClip(region, `c${extra}`, () => S.offset(region, -(INSET + extra)));
+}
+
+// ───────────────────────── shared skin clips ─────────────────────────
+//
+// Every group used to carry its own copy of its skin clip (pruned to the group's box): where groups
+// meet — and along the midline, where both mirrored halves of a group are evaluated — the mesher
+// evaluated the same region several times per sample. The groups clipped by the same clip node are now
+// pooled under ONE copy of it (sharedClips(), muscles.ts), and the regions symmetric about x = 0 (the
+// trunk, the whole hull) clip the mirrored pair of a pool once. assemble() still returns the clipped
+// groups (usable as they are); the pooled form is recorded beside them (PENDING).
+
+/** Clip nodes made by skinClip() / band(): one per region and depth (pooled by node identity). */
+const SHARED_CLIPS = new WeakSet<SdfNode>();
+const CLIP_MEMO = new WeakMap<SdfNode, Map<string, SdfNode>>();
+/** Regions symmetric about x = 0 (skin.ts: the trunk and the whole hull). */
+const SYMMETRIC = new WeakSet<SdfNode>();
+
+function sharedClip(region: SdfNode, key: string, make: () => SdfNode): SdfNode {
+  let m = CLIP_MEMO.get(region);
+  if (!m) CLIP_MEMO.set(region, (m = new Map()));
+  let c = m.get(key);
+  if (!c) {
+    c = make();
+    m.set(key, c);
+    SHARED_CLIPS.add(c);
+    if (SYMMETRIC.has(region)) SYMMETRIC.add(c);
+  }
+  return c;
+}
+
+/** Declare a skin region symmetric about x = 0 (its clips may clip a mirrored pair at once). */
+export function markSymmetric(region: SdfNode): SdfNode {
+  SYMMETRIC.add(region);
+  return region;
+}
+
+/**
+ * A clipped group (assemble()): its geometry before the clip, the clip, and what is carved after the
+ * clip — the corridor capsules near the group (`chan`) and its keep-out volumes (`keep`).
+ */
+interface Pending {
+  geom: SdfNode; clip: SdfNode; k: number; t: string; l: string; box: number[];
+  chan: SdfNode | null; keep: SdfNode[];
+}
+const PENDING = new WeakMap<SdfNode, Pending>();
+
+const boxUnion = (a: number[], b: number[]): number[] =>
+  [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[3], b[3]), Math.max(a[4], b[4]), Math.max(a[5], b[5])];
+
+/**
+ * One solid of the layer from assembled LEFT-side nodes (mirrored with S.bilateral when `mirror`):
+ * the clipped groups that share a clip node, rounding, tissue, label and keep-out volumes are pooled
+ * under one copy of the clip, pruned to the pool's box, and the union of their corridor capsules is
+ * carved after it; pools of a symmetric clip are mirrored before the clip (one copy for both sides).
+ * Exact: x ↦ smax(smax(x, clip), ¬carve) is monotone, so it maps min(a, b) to the min of the images;
+ * and a group's capsules are all those within reach of it (channelsNear()), so the capsules a pool
+ * adds from the other groups lie beyond the rounding radius of it and change nothing there.
+ */
+export function sharedClips(nodes: SdfNode[], mirror: boolean): SdfNode {
+  const plain: SdfNode[] = [];
+  const pools = new Map<string, Pending[]>();
+  const ids = new Map<SdfNode, number>();
+  for (const n of nodes) {
+    const p = PENDING.get(n);
+    if (!p) { plain.push(n); continue; }
+    for (const n of [p.clip, ...p.keep]) if (!ids.has(n)) ids.set(n, ids.size);
+    const key = `${[p.clip, ...p.keep].map((n) => ids.get(n)).join(',')}|${p.k}|${p.t}|${p.l}`;
+    const a = pools.get(key);
+    if (a) a.push(p); else pools.set(key, [p]);
+  }
+  const mirrored: SdfNode[] = [];
+  for (const ps of pools.values()) {
+    const { clip, k, t, l, keep } = ps[0];
+    const sym = mirror && SYMMETRIC.has(clip);
+    let box = ps.slice(1).reduce((b, p) => boxUnion(b, p.box), ps[0].box);
+    if (sym) box = boxUnion(box, [-box[3], box[1], box[2], -box[0], box[4], box[5]]);
+    const c = pruneNode(clip, box, PRUNE_SAFETY);
+    if (!c) continue;
+    const u = ps.length === 1 ? ps[0].geom : S.union(...ps.map((p) => p.geom));
+    const cv = [...keep, ...ps.map((p) => p.chan).filter((x): x is SdfNode => !!x)];
+    const cu = cv.length ? (cv.length === 1 ? cv[0] : S.union(...cv)) : null;
+    const ch = [sym ? S.bilateral(u) : u, c];
+    if (cu) ch.push(S.neg(sym ? S.bilateral(cu) : cu));
+    const g = S.smoothInter(k, ...ch);
+    (sym ? mirrored : plain).push(S.tag(g, t, l));
+  }
+  const side = plain.length ? (plain.length === 1 ? plain[0] : S.union(...plain)) : null;
+  const all = [...(side ? [mirror ? S.bilateral(side) : side] : []), ...mirrored];
+  return all.length === 1 ? all[0] : S.union(...all);
 }
 
 /** Axis-aligned box of a node (prims exactly or conservatively; planes/neg: unbounded → null). */

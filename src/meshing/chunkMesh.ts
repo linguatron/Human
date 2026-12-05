@@ -7,6 +7,12 @@
  *   normal    vec3  unit SDF gradient, pointing out of the solid (direction of increasing distance)
  *   color     vec3  tissue colour, linear RGB
  *   aMat      vec4  roughness, wetness, bump, patternId (tissue procedural pattern)
+ *   aFiber    vec4  (4 unsigned bytes, not normalized) muscle-fibre records of the vertex (the
+ *                   renderer's fibre table, sdf/fiber.ts): id lo = x + 256·y, hi = lo + z (z = 0: one
+ *                   record), w/255 = weight of hi (crossfade near a boundary; chunkMesher.ts
+ *                   encodeFiberPair). lo = 0: none (fibre relief along world Y; also the WebGL default
+ *                   when missing). Only on chunks with a record (ChunkMeshData.fibers): they draw
+ *                   with the layer material's fibre twin (render/fiberTable.ts useFiberTwin)
  *   aDepth    float signed distance from the vertex to the body hull (Anatomy.hull) in metres:
  *                   negative inside the body, ≈ 0 on the skin surface, −SKIN_T on the inner side of
  *                   the skin shell; exact within ±DEPTH_CAP (0.05 m) and clamped to ±DEPTH_CAP
@@ -34,6 +40,7 @@
 import * as THREE from 'three';
 import type { LayerId } from '../anatomy/types';
 import { FACE_CLASSES, INTERIOR, type ChunkMeshData } from './chunkMesher';
+import { hasFiberRecords, useFiberTwin } from '../render/fiberTable';
 
 export { DEPTH_CAP, OPEN_NONE } from './chunkMesher';
 
@@ -88,6 +95,9 @@ export class ChunkMesh {
     g.setAttribute('aMat', new THREE.BufferAttribute(data.mat, 4));
     g.setAttribute('aDepth', new THREE.BufferAttribute(data.depth, 1));
     g.setAttribute('aOpen', new THREE.BufferAttribute(data.open, 1));
+    // muscle-fibre records: only chunks that have some (drawn with the layer's fibre twin, below)
+    const fibers = data.fibers ?? hasFiberRecords(data.fiber, data.vertexCount);
+    if (fibers) g.setAttribute('aFiber', new THREE.BufferAttribute(data.fiber, 4));
     this.indexAttr = new THREE.BufferAttribute(data.index, 1);
     g.setIndex(this.indexAttr);
     const b = data.bbox, s = data.sphere;
@@ -101,9 +111,10 @@ export class ChunkMesh {
     this.occ = data.occ ?? null;
     this.vertexCount = data.vertexCount;
     this.bytes = data.position.byteLength + data.normal.byteLength + data.color.byteLength + data.mat.byteLength +
-      data.depth.byteLength + data.open.byteLength + data.index.byteLength + this.tail.byteLength + 512;
+      (fibers ? data.fiber.byteLength : 0) + data.depth.byteLength + data.open.byteLength + data.index.byteLength + this.tail.byteLength + 512;
 
     const m = new THREE.Mesh(g, material);
+    if (fibers) useFiberTwin(m);
     m.position.set(min[0], min[1], min[2]);
     m.matrixAutoUpdate = false;
     m.updateMatrix();

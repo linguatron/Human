@@ -24,6 +24,9 @@ export const CLEARANCE = 0.0015;
 export const LUMEN_CONNECTIONS: [string, string][] = [
   ['respiratory', 'digestive'], // pharynx is shared by the airway and the food passage
   ['respiratory', 'ear'],       // Eustachian tube opens into the nasopharynx
+  // the thoracic duct opens into the left venous angle (lymphatic/gen.ts keeps it ≥ 1.5 mm from every
+  // other lumen elsewhere: only this pair is unchecked by the validator)
+  ['lymphatic', 'cardio'],
 ];
 
 /** Mirror a left-side point to the right side (and vice versa). */

@@ -1253,7 +1253,8 @@ describe('baked relief noise (iteration 5: relief cost)', () => {
 
   it('the shader: triplanar weights from the unbumped world normal, one textureLod per projection', () => {
     expect(TISSUE_FRAG_PARS).toContain('vec4 tsBand( float lvl, ivec3 ax, vec3 local, vec3 tw, float lod )');
-    expect((TISSUE_FRAG_PARS.match(/tsSlice\(/g) ?? []).length).toBe(4); // definition + 3 projections
+    // definition + 3 projections in tsBand + 3 in tsBandC (the same in muscle-fibre coordinates)
+    expect((TISSUE_FRAG_PARS.match(/tsSlice\(/g) ?? []).length).toBe(7);
     expect(TS.TISSUE_FRAG_NORMAL).toContain('vec3 tsTw = ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz;');
     expect(TS.TISSUE_FRAG_NORMAL).toContain('float tsLod = max( log2( tsPx * exp2( tsLvl ) * TS_NOISE_R ) - 1.0, 0.0 );');
     expect(TS.TISSUE_FRAG_NORMAL).not.toContain('texelFetch');

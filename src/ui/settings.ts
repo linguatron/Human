@@ -9,6 +9,7 @@ import type { UIActions } from './UI';
 import { h, nextId } from './dom';
 import { LAYER_HINTS, LAYER_NAMES, QUALITY_HINTS } from './format';
 import { icon } from './icons';
+import { PHYSIO_SPEEDS } from '../physio';
 
 type ModeId = 'xray' | 'collision' | 'autoScale' | 'headlamp' | 'minimap' | 'narration';
 
@@ -97,6 +98,7 @@ export class SettingsPanel {
         h('section', { class: 'hv-sec' },
           h('h3', { class: 'hv-sec-title' }, 'Режимы'),
           modes),
+        this.physioSection(),
       ),
       h('footer', { class: 'hv-dialog-foot' },
         h('button', { class: 'hv-btn', type: 'button', onclick: () => o.onHelp() }, icon('help', 16), 'Справка'),
@@ -123,6 +125,57 @@ export class SettingsPanel {
     m.get('headlamp')!.checked = s.headlamp;
     m.get('narration')!.checked = s.narration && this.o.actions.narrationAvailable();
     m.get('minimap')!.checked = this.o.getMinimap();
+    this.syncPhysio();
+  }
+
+  // ── «Физиология» (src/physio): the animation switch and its playback speed ──
+  private physioInput: HTMLInputElement | null = null;
+  private readonly physioSpeedBtns = new Map<number, HTMLButtonElement>();
+
+  private physioSection(): HTMLElement {
+    const s = this.o.state;
+    const input = h('input', { type: 'checkbox', role: 'switch', class: 'hv-check-input' });
+    input.addEventListener('change', () => s.set('physio', input.checked));
+    this.physioInput = input;
+    const hints: Record<number, string> = { 0.25: 'в 4 раза медленнее', 0.5: 'вдвое медленнее', 1: 'как в жизни' };
+    const seg = h('div', { class: 'hv-seg', role: 'radiogroup', 'aria-label': 'Скорость анимации физиологии' });
+    for (const v of PHYSIO_SPEEDS) {
+      const b = h('button', {
+        class: 'hv-seg-btn', type: 'button', role: 'radio', 'aria-checked': 'false', title: hints[v],
+        onclick: () => s.set('physioSpeed', v),
+      }, h('span', { class: 'hv-seg-name' }, `×${String(v).replace('.', ',')}`), h('span', { class: 'hv-seg-hint' }, hints[v]));
+      this.physioSpeedBtns.set(v, b);
+      seg.appendChild(b);
+    }
+    return h('section', { class: 'hv-sec' },
+      h('h3', { class: 'hv-sec-title' }, 'Физиология', h('span', { class: 'hv-sec-keys' }, h('kbd', { class: 'hv-kbd' }, 'J'))),
+      h('p', { class: 'hv-sec-note' },
+        'Сердце сокращается 72 раза в минуту (систола предсердий, систола желудочков, диастола; створки клапанов открываются и закрываются), '
+        + 'лёгкие дышат 14 раз в минуту (купол диафрагмы опускается на вдохе, грудная клетка расширяется), '
+        + 'по пищеводу и антральному отделу желудка бегут перистальтические волны, эритроциты в артериях ускоряются в систолу. '
+        + 'Немного нагружает видеокарту; Shift+J — сменить скорость.'),
+      h('div', { class: 'hv-checks' },
+        h('label', { class: 'hv-check hv-switch' },
+          input,
+          h('span', { class: 'hv-switch-track', 'aria-hidden': 'true' }),
+          h('span', { class: 'hv-check-text' },
+            h('span', { class: 'hv-check-name' }, 'Анимация физиологии'),
+            h('span', { class: 'hv-check-hint' }, 'Сердцебиение, дыхание, перистальтика, ток крови')),
+          h('span', { class: 'hv-check-key', 'aria-hidden': 'true' }, 'J'),
+        )),
+      seg,
+    );
+  }
+
+  private syncPhysio(): void {
+    const s = this.o.state;
+    if (this.physioInput) this.physioInput.checked = s.physio;
+    for (const [v, b] of this.physioSpeedBtns) {
+      const on = Math.abs(s.physioSpeed - v) < 1e-6;
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      b.classList.toggle('is-on', on);
+      b.tabIndex = on ? 0 : -1;
+    }
   }
 
   /** Focus the selected quality button (first control). */

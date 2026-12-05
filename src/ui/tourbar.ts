@@ -6,8 +6,8 @@
  */
 import type { TourView } from '../tours/player';
 import { TOUR_SPEEDS } from '../tours/player';
-import { h, setFlag, setText } from './dom';
-import { systemColor, systemName } from './format';
+import { h, inputEnv, setFlag, setText } from './dom';
+import { plural, systemColor, systemName } from './format';
 import { icon } from './icons';
 
 export interface TourBarActions {
@@ -43,6 +43,8 @@ export class TourBar {
   private readonly cardBtn: HTMLButtonElement;
   private readonly voiceBtn: HTMLButtonElement;
   private readonly speedBtns = new Map<number, HTMLButtonElement>();
+  /** Narrow touch layouts: one button that cycles the speed instead of the four-way switch. */
+  private readonly speedCycle: HTMLButtonElement;
   private readonly hint: HTMLElement;
   private view: TourView | null = null;
   private lastKey = '';
@@ -71,19 +73,28 @@ export class TourBar {
       this.a.setSpeed(k);
       requestAnimationFrame(() => this.speedBtns.get(k)?.focus());
     });
+    this.speedCycle = h('button', {
+      class: 'hv-btn hv-tb-btn hv-tb-speed-cycle', type: 'button',
+      onclick: () => {
+        const i = TOUR_SPEEDS.findIndex((k) => Math.abs(k - (this.view?.speed ?? 1)) < 1e-9);
+        this.a.setSpeed(TOUR_SPEEDS[(i + 1) % TOUR_SPEEDS.length]);
+      },
+    }, speedLabel(1));
     this.voiceBtn = h('button', { class: 'hv-icon-btn hv-tb-voice', type: 'button', 'aria-pressed': 'false', onclick: () => this.a.setVoice(!(this.view?.voice ?? false)) },
       icon('mute', 18));
     this.controls = h('div', { class: 'hv-tb-controls' }, this.pauseBtn, this.nextBtn, this.cardBtn,
-      h('div', { class: 'hv-tb-right' }, speed, this.voiceBtn));
+      h('div', { class: 'hv-tb-right' }, speed, this.speedCycle, this.voiceBtn));
     this.doneRow = h('div', { class: 'hv-tb-controls', hidden: true },
       h('button', { class: 'hv-btn hv-tb-btn', type: 'button', onclick: () => this.view && this.a.restart(this.view.id) }, icon('replay', 16), 'Ещё раз'),
       h('button', { class: 'hv-btn hv-tb-btn', type: 'button', onclick: () => this.a.openTours() }, icon('route', 16), 'Другие экскурсии'),
       h('button', { class: 'hv-btn hv-btn-primary hv-tb-btn', type: 'button', onclick: () => this.a.stop() }, icon('check', 16), 'Закрыть'));
     this.hint = h('div', { class: 'hv-tb-hint' },
-      h('kbd', { class: 'hv-kbd' }, 'W'), h('kbd', { class: 'hv-kbd' }, 'A'), h('kbd', { class: 'hv-kbd' }, 'S'), h('kbd', { class: 'hv-kbd' }, 'D'),
-      ', мышь в полёте или ', h('kbd', { class: 'hv-kbd' }, 'Esc'), ' — взять управление · ',
-      h('kbd', { class: 'hv-kbd' }, 'P'), ' пауза · ', h('kbd', { class: 'hv-kbd' }, '→'), ' далее · ',
-      h('kbd', { class: 'hv-kbd' }, 'F6'), ' кнопки');
+      h('span', { class: 'hv-k-only' },
+        h('kbd', { class: 'hv-kbd' }, 'W'), h('kbd', { class: 'hv-kbd' }, 'A'), h('kbd', { class: 'hv-kbd' }, 'S'), h('kbd', { class: 'hv-kbd' }, 'D'),
+        ', мышь в полёте или ', h('kbd', { class: 'hv-kbd' }, 'Esc'), ' — взять управление · ',
+        h('kbd', { class: 'hv-kbd' }, 'P'), ' пауза · ', h('kbd', { class: 'hv-kbd' }, '→'), ' далее · ',
+        h('kbd', { class: 'hv-kbd' }, 'F6'), ' кнопки'),
+      h('span', { class: 'hv-t-only' }, 'Джойстик, кнопки ▲ ▼ или движение пальцем по экрану — взять управление'));
     this.body = h('div', { class: 'hv-tb-body', 'aria-live': 'polite', 'aria-atomic': 'true' }, this.kicker, this.stopName, this.text);
     this.el = h('section', { class: 'hv-tourbar hv-glass', 'aria-label': 'Экскурсия', hidden: true },
       h('div', { class: 'hv-tb-head' },
@@ -130,8 +141,8 @@ export class TourBar {
       if (done) {
         setText(this.kicker, 'Экскурсия завершена');
         setText(this.stopName, v.title);
-        setText(this.text, `Вы прошли ${v.stopCount} остановок. Теперь можно летать самостоятельно — кликните по сцене, `
-          + 'или выберите другую экскурсию.');
+        setText(this.text, `Вы прошли ${v.stopCount} ${plural(v.stopCount, 'остановку', 'остановки', 'остановок')}. Теперь можно летать самостоятельно — `
+          + `${inputEnv.touch ? 'джойстиком слева внизу' : 'кликните по сцене'}, или выберите другую экскурсию.`);
         this.kicker.style.color = '';
       } else if (v.phase === 'stop' && v.stop) {
         const sys = systemName(v.stop.label?.system);
@@ -171,6 +182,8 @@ export class TourBar {
       b.classList.toggle('is-on', on);
       b.tabIndex = on ? 0 : -1;
     }
+    setText(this.speedCycle, speedLabel(v.speed));
+    this.speedCycle.setAttribute('aria-label', `Скорость экскурсии ${speedLabel(v.speed)} — нажмите, чтобы сменить`);
     setFlag(this.voiceBtn, 'hidden', !v.voiceAvailable);
     this.voiceBtn.setAttribute('aria-pressed', String(v.voice));
     const vl = v.voice ? 'Озвучка: вкл' : 'Озвучка: выкл';

@@ -4,7 +4,7 @@
  * starts, Esc closes (UI). Click selects, double-click or the button starts.
  */
 import type { TourInfo } from '../tours/player';
-import { h, nextId, setText } from './dom';
+import { byInput, h, nextId, setText } from './dom';
 import { formatDuration, systemColor, systemName, plural } from './format';
 import { icon } from './icons';
 
@@ -39,10 +39,11 @@ export class ToursPanel {
       ),
       h('p', { class: 'hv-tours-lead' },
         'Автопилот проведёт вас по полостям тела и остановится у главных структур с коротким рассказом. ',
-        'Любая клавиша полёта, движение мыши в полёте или Esc вернут управление вам.'),
+        byInput(['Любая клавиша полёта, движение мыши в полёте или Esc вернут управление вам.'],
+          ['Джойстик, кнопки ▲ ▼ или движение пальцем по экрану вернут управление вам.'])),
       h('div', { class: 'hv-tours-body' }, this.list, this.detail),
       h('footer', { class: 'hv-dialog-foot' },
-        h('span', { class: 'hv-foot-hint' },
+        h('span', { class: 'hv-foot-hint hv-k-only' },
           h('kbd', { class: 'hv-kbd' }, '↑'), h('kbd', { class: 'hv-kbd' }, '↓'), ' выбор · ',
           h('kbd', { class: 'hv-kbd' }, 'Enter'), ' начать · ',
           h('kbd', { class: 'hv-kbd' }, 'Esc'), ' закрыть'),

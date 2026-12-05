@@ -4,7 +4,8 @@
  * for the final vertices.
  *
  * Material channels (CH = 6 floats per point): r, g, b (linear), roughness, wetness, bump.
- * Plus a dominant tissue id per point.
+ * Plus a dominant tissue id per point, and optionally the global id of the winning leaf's fibre
+ * record (CFiber[1], see sdf/fiber.ts; 0 = none).
  */
 import type { CNode, CPrim } from './types';
 import { isCPrim } from './types';
@@ -131,11 +132,18 @@ export class BatchEvaluator {
 
   // ───────────────────────── distance + material ─────────────────────────
   /**
-   * outD: distance; outC: CH channels per point (interleaved); outT: dominant tissue id.
+   * outD: distance; outC: CH channels per point (interleaved); outT: dominant tissue id; outF
+   * (optional; three sections of outF.length / 3 ≥ cnt): [0, S) the fibre record id of the winning
+   * leaf (0 = none; −1 = a fibreless clipping leaf, FiberMark.fc, see pickFiber), [S, 2S) the
+   * runner-up record of a union (the nearest other record competing for the point; 0 = none) and
+   * [2S, 3S) its gap (the difference of the two distances, m; NO_GAP = none) — the renderer
+   * crossfades two records near their boundary. The fibre follows the tissue, except that a winner
+   * without fibres in an intersection or subtraction (a clipping surface: a shared skin clip, a
+   * corridor) keeps the fibres of what it clips.
    */
   mat(
     n: CNode, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number,
-    outD: Float32Array, outC: Float32Array, outT: Float32Array,
+    outD: Float32Array, outC: Float32Array, outT: Float32Array, outF?: Float32Array,
   ): void {
     if (isCPrim(n)) {
       primBatch(n, X, Y, Z, cnt, outD);
@@ -147,18 +155,26 @@ export class BatchEvaluator {
         for (let c = 0; c < CH; c++) outC[j + c] = tc[o + c];
         outT[i] = tid;
       }
+      if (outF) {
+        const p = n as CPrim, S = outF.length / 3;
+        outF.fill(p.fb ? p.fb[1] : p.fc ? -1 : 0, 0, cnt);
+        outF.fill(0, S, S + cnt);
+        outF.fill(NO_GAP, 2 * S, 2 * S + cnt);
+      }
       return;
     }
     const pool = this.pool;
     switch (n.op) {
       case 'union': case 'inter': {
         const isU = n.op === 'union';
-        this.mat(n.ch[0], X, Y, Z, cnt, outD, outC, outT);
+        this.mat(n.ch[0], X, Y, Z, cnt, outD, outC, outT, outF);
         if (n.ch.length === 1) return;
         const tD = pool.get(outD.length), tC = pool.get(outC.length), tT = pool.get(outT.length);
+        const tF = outF ? pool.get(outF.length) : undefined;
+        const S = outF ? outF.length / 3 : 0, S2 = 2 * S;
         const k = n.k, ik = k > 0 ? 1 / k : 0;
         for (let c = 1; c < n.ch.length; c++) {
-          this.mat(n.ch[c], X, Y, Z, cnt, tD, tC, tT);
+          this.mat(n.ch[c], X, Y, Z, cnt, tD, tC, tT, tF);
           for (let i = 0; i < cnt; i++) {
             const a = outD[i], b = tD[i];
             let h: number; // weight of a
@@ -177,15 +193,39 @@ export class BatchEvaluator {
               else { for (let q = 0; q < CH; q++) outC[j + q] = tC[j + q] + (outC[j + q] - tC[j + q]) * h; }
               if (h < 0.5) outT[i] = tT[i];
             }
+            if (tF) {
+              const F = outF!, fa = F[i], fb = tF[i];
+              if (isU) {
+                // the winner's fibres; the runner-up: the loser's record (gap = the difference of
+                // the two distances) or the winner's own runner-up, whichever is closer
+                const gap = a > b ? a - b : b - a;
+                if (h < 0.5) {
+                  F[i] = fb;
+                  if (fa > 0 && fa !== fb && gap < tF[S2 + i]) { F[S + i] = fa; F[S2 + i] = gap; }
+                  else { F[S + i] = tF[S + i]; F[S2 + i] = tF[S2 + i]; }
+                } else if (fb > 0 && fb !== fa && gap < F[S2 + i]) { F[S + i] = fb; F[S2 + i] = gap; }
+              } else {
+                // intersection: the winner's, else the loser's (a clip shows the fibres of what it
+                // clips); the runner-up goes with the record
+                const f = h < 0.5 ? pickFiber(fb, fa) : pickFiber(fa, fb);
+                if (f !== fa) {
+                  F[i] = f;
+                  if (f === fb) { F[S + i] = tF[S + i]; F[S2 + i] = tF[S2 + i]; } else { F[S + i] = 0; F[S2 + i] = NO_GAP; }
+                }
+              }
+            }
           }
         }
         pool.put(tD); pool.put(tC); pool.put(tT);
+        if (tF) pool.put(tF);
         return;
       }
       case 'sub': {
-        this.mat(n.a, X, Y, Z, cnt, outD, outC, outT);
+        this.mat(n.a, X, Y, Z, cnt, outD, outC, outT, outF);
         const tD = pool.get(outD.length), tC = pool.get(outC.length), tT = pool.get(outT.length);
-        this.mat(n.b, X, Y, Z, cnt, tD, tC, tT);
+        const tF = outF ? pool.get(outF.length) : undefined;
+        const S = outF ? outF.length / 3 : 0, S2 = 2 * S;
+        this.mat(n.b, X, Y, Z, cnt, tD, tC, tT, tF);
         const k = n.k, ik = k > 0 ? 1 / k : 0;
         for (let i = 0; i < cnt; i++) {
           const a = outD[i], b = -tD[i];
@@ -202,29 +242,40 @@ export class BatchEvaluator {
             const j = i * CH;
             if (h <= 0) { for (let q = 0; q < CH; q++) outC[j + q] = tC[j + q]; }
             else { for (let q = 0; q < CH; q++) outC[j + q] = tC[j + q] + (outC[j + q] - tC[j + q]) * h; }
-            if (h < 0.5) outT[i] = tT[i];
+            if (h < 0.5) {
+              outT[i] = tT[i];
+              // the cut surface: b's fibres, else those of the solid it cuts
+              if (tF) {
+                const F = outF!, fa = F[i], f = pickFiber(tF[i], fa);
+                if (f !== fa) {
+                  F[i] = f;
+                  if (f === tF[i]) { F[S + i] = tF[S + i]; F[S2 + i] = tF[S2 + i]; } else { F[S + i] = 0; F[S2 + i] = NO_GAP; }
+                }
+              }
+            }
           }
         }
         pool.put(tD); pool.put(tC); pool.put(tT);
+        if (tF) pool.put(tF);
         return;
       }
       case 'shell': {
-        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT, outF);
         for (let i = 0; i < cnt; i++) outD[i] = Math.abs(outD[i]) - n.t;
         return;
       }
       case 'offset': {
-        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT, outF);
         for (let i = 0; i < cnt; i++) outD[i] -= n.r;
         return;
       }
       case 'neg': {
-        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT, outF);
         for (let i = 0; i < cnt; i++) outD[i] = -outD[i];
         return;
       }
       case 'disp': {
-        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT);
+        this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT, outF);
         const { fn, amp, freq, axis, seed } = n;
         const lim = Math.abs(amp) * 4 + 1e-9;
         for (let i = 0; i < cnt; i++) {
@@ -235,6 +286,18 @@ export class BatchEvaluator {
       }
     }
   }
+}
+
+/** Gap of "no runner-up" in BatchEvaluator.mat's fibre channel. */
+export const NO_GAP = 1e9;
+
+/**
+ * Fibre of a surface whose winner has fibre value w and the other operand l (intersection,
+ * subtraction): a record (> 0) of the winner, else of the other; else "clip" (−1: a fibreless clipping
+ * leaf, resolved by the mesher, see FiberMark.fc) if either is; else none (0).
+ */
+function pickFiber(w: number, l: number): number {
+  return w > 0 ? w : l > 0 ? l : w < 0 || l < 0 ? -1 : 0;
 }
 
 /** Evaluate one primitive over many points (specialised loops for the hot primitive kinds). */

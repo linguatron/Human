@@ -44,6 +44,9 @@ export class BloodField {
   private readonly rot = new Float32Array(9);
   private queue: [number, number, number, number][] = [];
 
+  /** Relative flow speed in the lumen with this lining tissue / label (1 = steady; physio sets it). */
+  flowOf: ((tid: number, lid: number) => number) | null = null;
+
   constructor(private readonly lumens: LumenQuery | null, private readonly tissues: TissueDef[]) {}
 
   private isBlood(tid: number): boolean {
@@ -75,7 +78,8 @@ export class BloodField {
       this.estimateAxis(L, cam, s);
     }
     // flow speed ∝ observer size (followable at every scale)
-    const v = 2.2 * s * dt;
+    // (physiology animation: pulsatile in the arteries and ventricles, see physio bloodFlow)
+    const v = 2.2 * s * dt * (this.flowOf ? this.flowOf(this.info.tid, this.info.lid) : 1);
     this.offset[0] += this.axis[0] * v; this.offset[1] += this.axis[1] * v; this.offset[2] += this.axis[2] * v;
   }
 

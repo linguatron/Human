@@ -5,7 +5,7 @@
  */
 import type { Bookmark } from '../tours/views';
 import { MAX_NAME } from '../tours/views';
-import { h, nextId, setFlag } from './dom';
+import { focusField, h, nextId, setFlag } from './dom';
 import { formatDay, formatScale } from './format';
 import { icon } from './icons';
 
@@ -82,7 +82,8 @@ export class BookmarksPanel {
     setFlag(this.linkBox, 'hidden', !showLink);
     if (showLink) this.linkInput.value = showLink;
     this.render();
-    requestAnimationFrame(() => (showLink ? this.linkInput : this.nameInput).focus({ preventScroll: true }));
+    // (touch: no on-screen keyboard over the list until the user taps the name field)
+    requestAnimationFrame(() => (showLink ? this.linkInput.focus({ preventScroll: true }) : focusField(this.nameInput)));
   }
 
   /** Show a link that could not be copied automatically. */
@@ -113,7 +114,7 @@ export class BookmarksPanel {
     this.countEl.textContent = items.length ? String(items.length) : '';
     if (!items.length) {
       this.listEl.replaceChildren(h('li', { class: 'hv-bm-empty' },
-        'Пока нет закладок. Сохраните текущий вид — к нему можно будет вернуться одним щелчком или поделиться ссылкой.'));
+        'Пока нет закладок. Сохраните текущий вид — к нему можно будет вернуться одним нажатием или поделиться ссылкой.'));
       return;
     }
     this.listEl.replaceChildren(...items.slice().reverse().map((b) => (this.editing === b.id ? this.editRow(b) : this.row(b))));

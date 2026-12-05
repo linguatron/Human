@@ -9,5 +9,12 @@ interface WorkerScope {
   onmessage: ((e: MessageEvent<ToOcc>) => void) | null;
 }
 const scope = self as unknown as WorkerScope;
-const handle = createOcclusionCore((m, t) => scope.postMessage(m, t));
+// yields between work slices: a MessageChannel task runs right after the pending messages
+const ch = new MessageChannel();
+const tasks: (() => void)[] = [];
+ch.port1.onmessage = () => tasks.shift()?.();
+const handle = createOcclusionCore((m, t) => scope.postMessage(m, t), (task) => {
+  tasks.push(task);
+  ch.port2.postMessage(0);
+});
 scope.onmessage = (e) => handle(e.data);

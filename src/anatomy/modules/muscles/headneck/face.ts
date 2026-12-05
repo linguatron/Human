@@ -46,15 +46,16 @@ export function temporalRegion(): SdfNode {
 
 export function epicranius(): SdfNode {
   const fr = frontalRegion(), oc = occipitalRegion(), tp = temporalRegion();
-  const frontalL = envSheet(EPI0, EPI1, fr, MUSCLE, 'mus_frontalis');
-  const occipitalL = envSheet(EPI0, EPI1, oc, MUSCLE, 'mus_occipitalis');
+  // fibres: the frontal and occipital bellies vertical (up into the galea), the galea front to back
+  const frontalL = S.fiber(envSheet(EPI0, EPI1, fr, MUSCLE, 'mus_frontalis'), [0, 1, 0]);
+  const occipitalL = S.fiber(envSheet(EPI0, EPI1, oc, MUSCLE, 'mus_occipitalis'), [0, 1, 0.25]);
   // galea aponeurotica: the rest of the vault above the temporal lines, between the bellies
   const notBellies = S.union(fr, S.mirrorX(fr), oc, S.mirrorX(oc), tp, S.mirrorX(tp));
-  const galea = S.tag(S.subtract(
+  const galea = S.fiber(S.tag(S.subtract(
     S.inter(S.shell(S.offset(brainEnvelope(), (EPI0 + EPI1) / 2), (EPI1 - EPI0) / 2),
       half([0, -1, 0], [0, 1.650, 0]), half([0, -1, 0.9], [0, 1.700, 0.060])),
     notBellies,
-  ), APONEUROSIS, 'mus_galea');
+  ), APONEUROSIS, 'mus_galea'), [0, 0, 1]);
   return S.union(galea, S.bilateral(frontalL), S.bilateral(occipitalL));
 }
 

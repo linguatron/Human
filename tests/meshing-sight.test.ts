@@ -5,7 +5,9 @@ import type { Box, CNode, SdfNode, V3 } from '../src/sdf/types';
 import { Cavities } from '../src/meshing/occlusion';
 import { SightMap, castPanorama, coneAngle, cubeDir, cubeTexel } from '../src/meshing/sight';
 import { evalD } from '../src/sdf/evalScalar';
-import { createOcclusionCore, type FromOcc, type OccContactsMsg, type OccPanoResult } from '../src/meshing/occlusionCore';
+import {
+  createOcclusionCore, type FromOcc, type OccContactsMsg, type OccPanoResult, type OccViewResult, type OccWarmResult,
+} from '../src/meshing/occlusionCore';
 import { OcclusionService } from '../src/meshing/occlusionService';
 
 const C = (n: SdfNode): CNode => compile(n, { tissue: () => 0, label: () => 0 });
@@ -201,13 +203,62 @@ describe('occlusion worker core and service', () => {
 
     // panoramas: same hits as castPanorama on the free field, buffer transferred
     const transfers: Transferable[][] = [];
-    const core2 = createOcclusionCore((m, t) => { msgs.push(m); transfers.push(t); });
+    // (synchronous yields: the core's slices run back to back)
+    const core2 = createOcclusionCore((m, t) => { msgs.push(m); transfers.push(t); }, (t) => t());
     core2({ type: 'init', hull, systems, comp, clamp: CLAMP, search: false });
     core2({ type: 'pano', id: 7, c: [0, -0.04, 0], comps: [0], outside: false, R: 8, step: 0.0002, tol: 0.00015, maxT: 5 });
     const pano = msgs.find((m): m is OccPanoResult => m.type === 'pano')!;
     expect(pano.id).toBe(7);
     expect(Array.from(pano.hits)).toEqual(Array.from(castPanorama(cav.freeField([0], false), [0, -0.04, 0], 8, 0.0002, 0.00015, 5, CLAMP)));
     expect(transfers.at(-1)).toContain(pano.hits.buffer);
+  });
+
+  it('views and warmed destinations: as Cavities.fromLumen in-thread; a view with slack holds near its origin; views go before panoramas', () => {
+    const { cav, hull, systems, comp } = cavities();
+    const msgs: FromOcc[] = [];
+    const tasks: (() => void)[] = [];
+    const core = createOcclusionCore((m) => msgs.push(m), (t) => tasks.push(t));
+    core({ type: 'init', hull, systems, comp, clamp: CLAMP, search: true });
+    const run = () => { while (tasks.length) tasks.shift()!(); };
+    // a panorama, then a view: the view is answered first (between the panorama's slices)
+    core({ type: 'pano', id: 1, c: [0, -0.04, 0], comps: [0], outside: false, R: 16, step: 0.0002, tol: 0.00015, maxT: 5 });
+    const c: V3 = [0.06, 0.05, 0];
+    core({ type: 'view', id: 2, c, own: [0], step: 0.0004, near: 0.001, slack: 0 });
+    run();
+    const kinds = msgs.filter((m) => m.type !== 'contacts').map((m) => m.type);
+    expect(kinds).toEqual(['view', 'pano']);
+    const v = msgs.find((m): m is OccViewResult => m.type === 'view')!;
+    const ref = cav.fromLumen(c, [0], 0.0004, 0.001);
+    expect({ systems: v.systems, outside: v.outside }).toEqual(ref);
+    // slack: never shows less than the exact view of any camera within the slack
+    const slack = 0.004;
+    const loose = cav.fromLumen(c, [0], 0.0004, 0.001 + slack, slack);
+    for (const d of [[slack, 0, 0], [0, -slack, 0], [0, 0, slack * 0.7]] as V3[]) {
+      const c2: V3 = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+      const own = cav.ownAt(c2);
+      if (!own.length) continue;
+      const x = cav.fromLumen(c2, own, 0.0004, 0.001);
+      for (const s of x.systems) expect(loose.systems).toContain(s);
+      if (x.outside) expect(loose.outside).toBe(true);
+    }
+    // a queue of plain view requests: only the newest is answered (the older ones are superseded);
+    // a request with a panorama (a teleport destination) is kept
+    msgs.length = 0;
+    core({ type: 'view', id: 10, c, own: [0], step: 0.0004, near: 0.001, slack: 0 });
+    core({ type: 'view', id: 11, c, own: [0], step: 0.0004, near: 0.001, slack: 0, pano: { id: 12, R: 8, step: 0.0004, tol: 0.0003, maxT: 5 } });
+    core({ type: 'view', id: 13, c, own: [0], step: 0.0004, near: 0.001, slack: 0 });
+    core({ type: 'view', id: 14, c, own: [0], step: 0.0004, near: 0.001, slack: 0 });
+    run();
+    expect(msgs.filter((m): m is OccViewResult => m.type === 'view').map((m) => m.id)).toEqual([11, 14]);
+    // warm-up: a destination's view and panorama as asked for separately
+    msgs.length = 0;
+    core({ type: 'warm', items: [{ key: 'k', c, near: 0.001, R: 8, step: 0.0004, tol: 0.0003, maxT: 5 }] });
+    run();
+    const w = msgs.find((m): m is OccWarmResult => m.type === 'warm')!;
+    expect(w.key).toBe('k');
+    expect(w.where).toBe('lumen');
+    expect({ systems: w.systems, outside: w.outside }).toEqual(ref);
+    expect(Array.from(w.hits!)).toEqual(Array.from(castPanorama(cav.freeField(w.comps, w.outside), c, 8, 0.0004, 0.0003, 5, CLAMP)));
   });
 
   it('without workers the service runs in-thread: the caller searches, panoramas answer asynchronously, newest request wins', async () => {

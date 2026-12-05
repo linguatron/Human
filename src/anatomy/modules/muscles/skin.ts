@@ -15,6 +15,7 @@ import { buildArmL } from '../body/arm';
 import { buildLegL } from '../body/leg';
 import { buildTrunk } from '../body/torso';
 import { buildBodyHull } from '../body';
+import { markSymmetric } from './util';
 
 /** Axillary hollow carved from the arm/trunk blend (as in body.ts buildBodyHull). */
 const axillaL = (): SdfNode => S.ellipsoid([0.163, 1.312, -0.016], [0.0105, 0.030, 0.021]);
@@ -35,7 +36,9 @@ export function skinRegions(): SkinRegions {
   return {
     arm: S.subtract(buildArmL(), ax, 0.007),
     leg: buildLegL(),
-    trunk: S.subtract(buildTrunk(), S.bilateral(ax), 0.007),
+    // (the trunk is exactly symmetric about x = 0: util.ts sharedClips() clips both halves of the
+    // muscles with one copy of its clips; the whole hull is not — its two sides differ by up to 0.4 mm)
+    trunk: markSymmetric(S.subtract(buildTrunk(), S.bilateral(ax), 0.007)),
     full: buildBodyHull(),
   };
 }

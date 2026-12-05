@@ -125,7 +125,9 @@ describe('teleport arrival: prefetch and readiness', () => {
     const d0 = depthAt(I, target);
     // the teleport starts: the camera is still at A for the fade-out
     lod.prefetch(target, [0.06, 0.9, 0.03], 0.01);
-    for (let i = 0; i < 60; i++) {
+    // (until the target region is finer: under load the in-thread mesher delivers fewer results per
+    // update; the prefetch itself lasts PREFETCH_MS)
+    for (let i = 0; i < 300 && (i < 60 || depthAt(I, target) <= d0 + 1); i++) {
       lod.update(camA, state);
       await tick();
     }
@@ -232,10 +234,11 @@ describe('triangle budget: trim of the hysteresis band', () => {
     // the same view with a third of the budget: θ rises, and the families in the band merge
     const tight = { ...q, triBudget: Math.round(tris / 3) };
     lod.setQuality(tight);
-    for (let i = 0; i < 3; i++) lod.update(camAt([0, 1, 0.2], [0, 1, 0]), state);
+    // (the merges are spread over frames within the heavy-work budget: a few frames under load)
+    for (let i = 0; i < 60 && !(i >= 3 && I.estTris <= tight.triBudget * 1.06); i++) lod.update(camAt([0, 1, 0.2], [0, 1, 0]), state);
     expect(I.estTris).toBeLessThanOrEqual(tight.triBudget * 1.06);
     lod.dispose();
-  }, 120000);
+  }, 600000);
 });
 
 describe('draw order', () => {

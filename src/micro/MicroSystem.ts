@@ -17,6 +17,7 @@
  */
 import * as THREE from 'three';
 import type { AnatomyRuntime } from '../anatomy/runtime';
+import type { Physio } from '../physio';
 import type { AppState } from '../app/state';
 import type { V3 } from '../sdf/types';
 import {
@@ -179,6 +180,8 @@ export class MicroSystem {
   private readonly rng = new Rng(12345);
   private readonly dir: number[] = [0, 0, 0];
   private stat: MicroStats = { active: false, instances: 0, rbc: 0, cells: 0, listCells: 0, seeds: 0, sdfEvals: 0, prunes: 0, perProto: {}, frameMs: 0 };
+  /** Physiology animation (set by App): rest-space placement, pulsatile blood flow. */
+  physio: Pick<Physio, 'active' | 'rest' | 'bloodFlow'> | null = null;
 
   constructor(
     readonly scene: THREE.Scene,
@@ -188,6 +191,7 @@ export class MicroSystem {
     const A = runtime.anatomy;
     this.probe = new SurfaceProbe(A, () => this.state.layers);
     this.blood = new BloodField(A.lumens ? this.probe : null, A.tissues);
+    this.blood.flowOf = (tid, lid) => this.physio ? this.physio.bloodFlow(A.tissues[tid]?.key, A.labels[lid]?.key) : 1;
     this.protos = PROTOS.map((def) => ({ def, vis: 0, mesh: null, cap: 0, count: 0 }));
   }
 
@@ -229,6 +233,9 @@ export class MicroSystem {
     camera.getWorldPosition(this.camV);
     const cam = this.cam;
     cam[0] = this.camV.x; cam[1] = this.camV.y; cam[2] = this.camV.z;
+    // physiology animation: place on the REST anatomy around the camera's rest point; the instances
+    // are drawn moved by d (microMaterials.ts), the anchor (mesh.position = cam) with them
+    if (this.physio?.active) this.physio.rest(cam[0], cam[1], cam[2], cam);
     if (this.probe.sync()) this.clearCaches();
     const evals0 = this.probe.evals;
 

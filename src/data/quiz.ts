@@ -6,7 +6,7 @@
 import type { SystemId } from '../anatomy/types';
 
 export type QuizTopicId =
-  | 'respiratory' | 'digestive' | 'cardio' | 'nervous' | 'sensory' | 'skeleton' | 'muscles' | 'body' | 'all';
+  | 'respiratory' | 'digestive' | 'cardio' | 'nervous' | 'sensory' | 'skeleton' | 'muscles' | 'lymph' | 'endocrine' | 'body' | 'all';
 
 export interface QuizTopicDef {
   id: QuizTopicId;
@@ -30,6 +30,8 @@ export const QUIZ_TOPICS: QuizTopicDef[] = [
   { id: 'sensory', name: 'Органы чувств', systems: ['sensory'], short: 'Глаз и ухо' },
   { id: 'skeleton', name: 'Скелет', systems: ['skeletal'], short: 'Кости, суставы, позвоночник' },
   { id: 'muscles', name: 'Мышцы', systems: ['muscular'], short: 'Скелетные мышцы и сухожилия' },
+  { id: 'lymph', name: 'Лимфатическая и иммунная система', systems: ['immune'], short: 'Грудной проток, лимфатические узлы, тимус, селезёнка' },
+  { id: 'endocrine', name: 'Эндокринные железы', systems: ['endocrine'], short: 'Гипофиз, эпифиз, щитовидная и околощитовидные железы, надпочечники' },
   { id: 'body', name: 'Внешнее строение тела', systems: ['integumentary', 'general'], short: 'Области тела и кожа' },
   { id: 'all', name: 'Все системы', systems: ALL_SYSTEMS, short: 'Вопросы обо всём теле вперемешку' },
 ];
@@ -112,6 +114,9 @@ export const QUIZ_GROUPS: QuizGroupDef[] = [
   { id: 'ossicles', name: 'Слуховые косточки', distinct: true, members: ['ear_malleus', 'ear_incus', 'ear_stapes'] },
   { id: 'labyrinth', name: 'Внутреннее ухо', distinct: true, members: ['ear_vestibule', 'ear_semicircular', 'ear_cochlea'] },
   { id: 'eye_muscles', name: 'Мышцы глазного яблока', members: ['eye_rectus_*', 'eye_oblique_*'] },
+  // lymphatic system
+  { id: 'thoracic_duct', name: 'Грудной проток', members: ['lym_cisterna', 'lym_thoracic_duct', 'lym_duct_arch', 'lym_duct_valve'] },
+  { id: 'lymph_nodes', name: 'Лимфатические узлы', members: ['lym_nodes_*'] },
 ];
 
 /**
@@ -124,6 +129,7 @@ export const QUIZ_EXCLUDE: ReadonlySet<string> = new Set([
   'skel_nasal_cavity', // bony nasal cavity: the same place as «Носовая полость»
   'resp_bronchus_small', 'resp_bronchiole', // generic «мелкие бронхи» / «бронхиолы» around the modelled tree
   'cardio_pa_lobar', // a lobar pulmonary artery without a side / lobe
+  'lym_efferent', 'lym_duct_valve', // generic vessels between the nodes; a valve inside the thoracic duct
 ]);
 
 // ───────────────────────────── «Факты» ─────────────────────────────
@@ -190,13 +196,13 @@ export const QUIZ_LOOKALIKE: string[][] = [
 
 /**
  * Labels asked in another topic than their system's: regions of the body surface named after a bone
- * or a muscle belong to «Внешнее строение тела»; the pineal gland and the pituitary to the brain.
+ * or a muscle belong to «Внешнее строение тела». (The pineal gland and the pituitary, system 'endocrine',
+ * are asked in «Эндокринные железы».)
  */
 export const QUIZ_TOPIC_OF: Readonly<Record<string, Exclude<QuizTopicId, 'all'>>> = {
   body_clavicle: 'body', body_scapula: 'body', body_elbow: 'body', body_wrist: 'body', body_thumb: 'body', body_fingers: 'body',
   body_knee: 'body', body_ankle: 'body', body_heel: 'body', body_toes: 'body', body_nape: 'body', body_flank: 'body',
   body_buttocks: 'body', body_calf: 'body',
-  nerv_pineal: 'nervous', nerv_pituitary: 'nervous',
 };
 
 // Hand-checked against the Russian anatomy textbooks (Сапин; Привес, Лысенков, Бушкович).
@@ -460,4 +466,84 @@ export const QUIZ_FACTS: QuizFactDef[] = [
     q: 'Что образует кадык — выступ на передней поверхности шеи?',
     options: ['Щитовидный хрящ гортани', 'Подъязычная кость', 'Перстневидный хрящ', 'Щитовидная железа'],
     why: 'Выступ гортани образуют сходящиеся под углом пластинки щитовидного хряща; у мужчин угол острее и выступ заметнее.' },
+
+  // ── лимфатическая и иммунная система
+  { id: 'lym_duct_end', topic: 'lymph', ref: 'lym_duct_arch',
+    q: 'Куда впадает грудной проток?',
+    options: ['В левый венозный угол', 'В правое предсердие', 'В воротную вену', 'В нижнюю полую вену'],
+    why: 'Грудной проток впадает в левый венозный угол — место слияния левых внутренней яремной и подключичной вен; так лимфа возвращается в кровь.' },
+  { id: 'lym_cisterna', topic: 'lymph', ref: 'lym_cisterna',
+    q: 'Как называется расширенное начало грудного протока в брюшной полости?',
+    options: ['Цистерна грудного протока', 'Венозный угол', 'Кишечный ствол', 'Лимфатический синус'],
+    why: 'Цистерна лежит на уровне XII грудного – II поясничного позвонков позади аорты; в неё впадают поясничные и кишечный стволы.' },
+  { id: 'lym_right_duct', topic: 'lymph', ref: 'lym_right_duct',
+    q: 'Верно ли, что правый лимфатический проток собирает лимфу от правой половины головы и шеи, правой руки и правой половины грудной клетки?',
+    options: ['Верно', 'Неверно'],
+    why: 'Правый проток собирает лимфу примерно с четверти тела, всю остальную лимфу несёт грудной проток.' },
+  { id: 'lym_thymus_t', topic: 'lymph', ref: 'lym_thymus',
+    q: 'В каком органе созревают Т-лимфоциты?',
+    options: ['В вилочковой железе (тимусе)', 'В селезёнке', 'В лимфатических узлах', 'В печени'],
+    why: 'Т-лимфоциты созревают и проходят отбор в тимусе — буква «Т» в их названии и означает «тимус».' },
+  { id: 'lym_thymus_age', topic: 'lymph', ref: 'lym_thymus',
+    q: 'Верно ли, что вилочковая железа с возрастом становится всё больше?',
+    options: ['Неверно', 'Верно'],
+    why: 'Тимус крупнее всего к половому созреванию, затем он уменьшается и постепенно замещается жировой тканью.' },
+  { id: 'lym_valves', topic: 'lymph', ref: 'lym_thoracic_duct',
+    q: 'Что не даёт лимфе течь по лимфатическим сосудам обратно?',
+    options: ['Клапаны', 'Мышечные сфинктеры', 'Реснички эпителия', 'Давление в артериях'],
+    why: 'Лимфатические сосуды и протоки снабжены многочисленными клапанами, которые пропускают лимфу только в сторону сердца.' },
+  { id: 'lym_node_role', topic: 'lymph', ref: 'lym_nodes_cervical',
+    q: 'Какую работу выполняют лимфатические узлы?',
+    options: ['Фильтруют лимфу и участвуют в иммунной защите', 'Вырабатывают жёлчь', 'Образуют эритроциты', 'Вырабатывают гормон роста'],
+    why: 'В узлах лимфа очищается от микробов и чужеродных частиц, здесь размножаются и активируются лимфоциты; поэтому при инфекции узлы увеличиваются.' },
+  { id: 'lym_spleen', topic: 'lymph', ref: 'dig_spleen',
+    q: 'Какой орган фильтрует кровь и удаляет из неё старые эритроциты?',
+    options: ['Селезёнка', 'Вилочковая железа', 'Нёбная миндалина', 'Поджелудочная железа'],
+    why: 'Селезёнка лежит в левом подреберье: в её красной пульпе разрушаются старые эритроциты, в белой размножаются лимфоциты.' },
+  { id: 'lym_ring', topic: 'lymph', ref: 'resp_tonsil',
+    q: 'Что образуют нёбные, глоточная, язычная и трубные миндалины?',
+    options: ['Лимфоэпителиальное глоточное кольцо', 'Артериальный круг большого мозга', 'Пупочное кольцо', 'Фиброзное кольцо'],
+    why: 'Кольцо миндалин (Пирогова — Вальдейера) окружает вход в глотку и первым встречает микробов из вдыхаемого воздуха и пищи.' },
+  { id: 'lym_chyle', topic: 'lymph', ref: 'lym_intestinal_trunk',
+    q: 'Почему после жирной еды лимфа кишечного ствола молочно-белая?',
+    options: ['В ней много всосавшихся жиров', 'В ней много эритроцитов', 'В ней много жёлчи', 'В ней много кальция'],
+    why: 'Жиры из кишки всасываются в лимфатические капилляры ворсинок; такую лимфу называют хилусом.' },
+
+  // ── эндокринные железы
+  { id: 'endo_master', topic: 'endocrine', ref: 'nerv_pituitary',
+    q: 'Какая железа внутренней секреции управляет работой многих других желёз?',
+    options: ['Гипофиз', 'Щитовидная железа', 'Надпочечник', 'Шишковидное тело'],
+    why: 'Гормоны гипофиза регулируют щитовидную железу, кору надпочечников, половые железы и рост; сам гипофиз подчиняется гипоталамусу.' },
+  { id: 'endo_sella', topic: 'endocrine', ref: 'nerv_pituitary',
+    q: 'Где лежит гипофиз?',
+    options: ['В турецком седле клиновидной кости', 'В стенке III желудочка мозга', 'На верхнем полюсе почки', 'Впереди трахеи'],
+    why: 'Гипофиз лежит в гипофизарной ямке турецкого седла и ножкой (воронкой) связан с гипоталамусом.' },
+  { id: 'endo_iodine', topic: 'endocrine', ref: 'resp_thyroid_gland',
+    q: 'Для синтеза гормонов какой железы необходим йод?',
+    options: ['Щитовидной железы', 'Поджелудочной железы', 'Надпочечника', 'Вилочковой железы'],
+    why: 'Тироксин и трийодтиронин содержат йод; при его нехватке щитовидная железа разрастается — развивается зоб.' },
+  { id: 'endo_insulin', topic: 'endocrine', ref: 'dig_pancreas',
+    q: 'Какие клетки вырабатывают инсулин?',
+    options: ['Бета-клетки островков поджелудочной железы', 'Клетки коры надпочечника', 'Клетки печени', 'Клетки щитовидной железы'],
+    why: 'Островки Лангерганса составляют 1–2 % массы поджелудочной железы: бета-клетки выделяют инсулин, снижающий уровень глюкозы, альфа-клетки — глюкагон, повышающий его.' },
+  { id: 'endo_adrenaline', topic: 'endocrine', ref: 'dig_adrenal',
+    q: 'Какая часть надпочечника выделяет адреналин?',
+    options: ['Мозговое вещество', 'Корковое вещество', 'Капсула', 'Клубочковая зона'],
+    why: 'Мозговое вещество выделяет адреналин и норадреналин, а кора — кортизол, альдостерон и половые гормоны.' },
+  { id: 'endo_parathyroid_ca', topic: 'endocrine', ref: 'endo_parathyroid',
+    q: 'Верно ли, что околощитовидные железы регулируют уровень кальция в крови?',
+    options: ['Верно', 'Неверно'],
+    why: 'Паратгормон повышает уровень кальция в крови, а кальцитонин щитовидной железы понижает его.' },
+  { id: 'endo_parathyroid_n', topic: 'endocrine', ref: 'endo_parathyroid',
+    q: 'Сколько обычно околощитовидных желёз у человека?',
+    options: ['Четыре', 'Две', 'Одна', 'Шесть'],
+    why: 'Обычно две верхние и две нижние околощитовидные железы лежат на задней поверхности долей щитовидной железы.' },
+  { id: 'endo_melatonin', topic: 'endocrine', ref: 'nerv_pineal',
+    q: 'Какой гормон шишковидное тело (эпифиз) выделяет в темноте?',
+    options: ['Мелатонин', 'Адреналин', 'Инсулин', 'Тироксин'],
+    why: 'Мелатонин согласует суточные ритмы сна и бодрствования со сменой дня и ночи; на свету его выработка падает.' },
+  { id: 'endo_no_ducts', topic: 'endocrine',
+    q: 'Верно ли, что железы внутренней секреции выделяют гормоны прямо в кровь, без выводных протоков?',
+    options: ['Верно', 'Неверно'],
+    why: 'У эндокринных желёз нет выводных протоков: гормоны поступают в кровь и лимфу и разносятся по всему телу.' },
 ];

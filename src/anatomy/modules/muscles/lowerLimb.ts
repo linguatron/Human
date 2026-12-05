@@ -6,7 +6,7 @@
  * the iliotibial tract are fans / straps of spindles along their fibres. Straps lying on top of the
  * thigh muscles (sartorius, iliotibial tract) carve a bed into them so they stay visible.
  */
-import type { SdfNode, V3 } from '../../../sdf/types';
+import type { FiberSpec, SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { LIMBS, footLayout } from '../../landmarks';
 import { ISCHIAL_TUBEROSITY, ILIAC_CREST } from '../skeleton/pelvis';
@@ -51,7 +51,7 @@ const GMAX_T = 0.022;
 
 // ───────────────────────── sector muscles (same scheme as the arm) ─────────────────────────
 
-interface SectorOpts { off?: number; W?: number; T?: number; thc?: number; deep?: SdfNode; outside?: SdfNode; under?: SdfNode[]; tendons?: SdfNode[] }
+interface SectorOpts { off?: number; W?: number; T?: number; thc?: number; deep?: SdfNode; outside?: SdfNode; under?: SdfNode[]; tendons?: SdfNode[]; fb?: FiberSpec }
 
 function sector(label: string, F: LimbFrame, key: string, s0: number, s1: number, th0: number, th1: number, o: SectorOpts = {}): MPart {
   const rs = skinR(key, (s0 + s1) / 2);
@@ -68,7 +68,7 @@ function sector(label: string, F: LimbFrame, key: string, s0: number, s1: number
   for (const u of o.under ?? []) labelParts.push(S.neg(u));
   // the label copy: the belly alone (neighbouring bellies barely overlap), inside the deep cone if any
   const core = o.deep ? S.inter(geom[0], o.deep) : geom[0];
-  return muscle(label, geom, { labelParts, tendons: o.tendons, core });
+  return muscle(label, geom, { labelParts, tendons: o.tendons, core, fb: o.fb });
 }
 
 /**
@@ -99,10 +99,15 @@ function hip(sk: SkinRegions, segs: Seg[]): { nodes: SdfNode[]; tflEnv: SdfNode 
   // the lateral border of the sacrum and coccyx, the gluteal fold and the iliotibial tract
   const { P, normal } = skinProjector(sk.full);
   const gc = INSET + GMAX_T / 2;
-  const gmPoly: V3[] = [[0.042, 0.985, -0.100], [0.118, 0.958, -0.072], [0.158, 0.897, -0.032], [0.150, 0.805, -0.026],
+  // (its upper medial angle chamfered: the border runs from the posterior superior iliac spine obliquely
+  // down along the sacrum — it lies on the thoracolumbar fascia there, which stays visible above it)
+  const gmPoly: V3[] = [[0.040, 0.955, -0.098], [0.069, 0.976, -0.090], [0.118, 0.958, -0.072], [0.158, 0.897, -0.032], [0.150, 0.805, -0.026],
     [0.092, 0.778, -0.062], [0.032, 0.842, -0.092]];
-  const gmax = sheetPoly('musc_gluteus_maximus', gmPoly.map((p) => P(p, gc)), normal, { margin: 0.035 });
-  const gmaxEnv = envOf(gmax);
+  // (its fibres run down and laterally, nearly parallel, to the iliotibial tract and the gluteal
+  // tuberosity: a fan from far below and lateral — ≈ 40° to the horizontal above, ≈ 25° below)
+  const gmax = sheetPoly('musc_gluteus_maximus', gmPoly.map((p) => P(p, gc)), normal, { margin: 0.035, fb: S.fan([0.385, 0.683, 0.0]) });
+  // (geometry: the gluteus medius keeps a groove under the gluteus maximus)
+  const gmaxEnv = envOf(gmax, GAP);
   const notGmax = S.neg(gmaxEnv);
   // gluteus medius: outer surface of the ilium below the crest → greater trochanter (fan)
   const gt = B.greaterTrochanter;
@@ -138,7 +143,7 @@ function iliopsoas(segs: Seg[]): SdfNode[] {
   const iliacus = S.smooth(0.008, ...iliacO.map((o) => spindle(o, [0.1020, 0.9050, 0.0250], 0.030, 0.0055, norm([-1, 0.3, 0.3]), 0.004)));
   return assemble([
     muscle('musc_psoas_major', [psoas]),
-    muscle('musc_iliacus', [iliacus], { labelParts: [S.neg(S.offset(psoas, GAP))] }),
+    muscle('musc_iliacus', [iliacus], { labelParts: [S.neg(psoas)] }),
   ], { segs, carve: [pelvisKeepout()] });
 }
 
@@ -236,7 +241,8 @@ function leg(sk: SkinRegions, segs: Seg[]): SdfNode[] {
   const fhl = sector('musc_fhl', LG, 'LG', 0.36, 0.88, 120, 190, {
     deep: split, thc: 160, tendons: [tendon([LG.at(0.86, 175, 0.012), add(A, [-0.012, -0.016, -0.018]), [0.0800, 0.0150, 0.0400], toeBase(0, -0.006)], 0.0017)],
   });
-  const pop = sector('musc_popliteus', LG, 'LG', 0.0, 0.20, 150, 250, { deep: split, thc: 205 });
+  // (oblique fibres from the lateral femoral condyle down and medially to the back of the tibia)
+  const pop = sector('musc_popliteus', LG, 'LG', 0.0, 0.20, 150, 250, { deep: split, thc: 205, fb: [-0.62, -0.78, -0.05] });
   return assemble([ta, edl, ehl, fl, fb, gl, gmh, sol, achillesPart, fdl, tp, fhl, pop], { clip, segs });
 }
 

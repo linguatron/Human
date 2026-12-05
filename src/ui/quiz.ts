@@ -14,7 +14,7 @@ import type { Outcome } from '../quiz/round';
 import { formatPoints, ratio, type BestScore } from '../quiz/scores';
 import { MODE_NAMES, type QuizResults, type QuizResultItem, type QuizTopicInfo, type QuizView } from '../quiz/session';
 import type { SurveyView } from '../quiz/survey';
-import { focusables, h, nextId, setFlag, setText } from './dom';
+import { focusables, h, inputEnv, nextId, setFlag, setText } from './dom';
 import { plural, systemColor } from './format';
 import { icon } from './icons';
 
@@ -108,7 +108,7 @@ export class QuizPanel {
       h('div', { class: 'hv-tours-body' }, this.list, this.detail));
     this.results = h('div', { class: 'hv-qz-results hv-dialog-scroll', hidden: true });
     this.foot = h('footer', { class: 'hv-dialog-foot' },
-      h('span', { class: 'hv-foot-hint' },
+      h('span', { class: 'hv-foot-hint hv-k-only' },
         h('kbd', { class: 'hv-kbd' }, '↑'), h('kbd', { class: 'hv-kbd' }, '↓'), ' тема · ',
         h('kbd', { class: 'hv-kbd' }, '←'), h('kbd', { class: 'hv-kbd' }, '→'), ' вид вопросов · ',
         h('kbd', { class: 'hv-kbd' }, 'Enter'), ' начать · ',
@@ -335,7 +335,7 @@ function topicMeta(info: QuizTopicInfo): string {
 
 const TOPIC_SYSTEM: Record<QuizTopicId, string> = {
   respiratory: 'respiratory', digestive: 'digestive', cardio: 'cardiovascular', nervous: 'nervous', sensory: 'sensory',
-  skeleton: 'skeletal', muscles: 'muscular', body: 'integumentary', all: 'general',
+  skeleton: 'skeletal', muscles: 'muscular', lymph: 'immune', endocrine: 'endocrine', body: 'integumentary', all: 'general',
 };
 
 export function topicColor(id: QuizTopicId): string {
@@ -498,6 +498,15 @@ export class QuizBar {
   private renderKeys(v: QuizView): void {
     const k = (t: string) => h('kbd', { class: 'hv-kbd' }, t);
     const parts: (Node | string)[] = [];
+    // touch: the buttons say it all — only how a «Найди» answer is given
+    if (inputEnv.touch) {
+      const find = v.phase === 'ask' && v.kind === 'find';
+      if (find) parts.push('долетите до структуры и наведите на неё прицел — HUD назовёт её');
+      this.keys.replaceChildren(...parts);
+      setFlag(this.keys, 'hidden', !find);
+      return;
+    }
+    setFlag(this.keys, 'hidden', false);
     if (v.phase === 'ask' && v.options) parts.push(k('1'), '…', k(String(v.options.length)), ' ответ');
     else if (v.phase === 'ask' && v.kind === 'find') parts.push('наведите прицел на структуру — HUD назовёт её');
     else parts.push(k('→'), ' далее');

@@ -68,39 +68,49 @@ export function coneAngle(R: number): number {
  */
 export function castPanorama(field: CNode, c: V3, R: number, step: number, tol: number, maxT: number, clamp?: Box): Float32Array {
   const out = new Float32Array(6 * R * R);
+  castTexels(field, c, R, step, tol, maxT, clamp, out, 0, out.length);
+  return out;
+}
+
+/**
+ * The texels [t0, t1) of castPanorama into `out` (the occlusion worker casts a panorama in slices, so
+ * that a cavity view request is answered between them).
+ */
+export function castTexels(
+  field: CNode, c: V3, R: number, step: number, tol: number, maxT: number, clamp: Box | undefined,
+  out: Float32Array, t0: number, t1: number,
+): void {
   const d = [0, 0, 0];
   const k = Math.tan(coneAngle(R)), lip = 1 + k;
-  for (let f = 0; f < 6; f++)
-    for (let j = 0; j < R; j++)
-      for (let i = 0; i < R; i++) {
-        cubeDir(f, ((i + 0.5) / R) * 2 - 1, ((j + 0.5) / R) * 2 - 1, d);
-        const dx = d[0], dy = d[1], dz = d[2];
-        // the part of the ray inside the clamp box (beyond it everything counts as free)
-        let t = 0, tMax = maxT;
-        if (clamp) {
-          for (let a = 0; a < 3; a++) {
-            const da = d[a];
-            if (Math.abs(da) < 1e-12) {
-              if (c[a] < clamp[a] || c[a] > clamp[a + 3]) tMax = -1;
-              continue;
-            }
-            let lo = (clamp[a] - c[a]) / da, hi = (clamp[a + 3] - c[a]) / da;
-            if (lo > hi) { const x = lo; lo = hi; hi = x; }
-            if (lo > t) t = lo;
-            if (hi < tMax) tMax = hi;
-          }
+  for (let tx = t0; tx < t1; tx++) {
+    const i = tx % R, j = ((tx / R) | 0) % R, f = (tx / (R * R)) | 0;
+    cubeDir(f, ((i + 0.5) / R) * 2 - 1, ((j + 0.5) / R) * 2 - 1, d);
+    const dx = d[0], dy = d[1], dz = d[2];
+    // the part of the ray inside the clamp box (beyond it everything counts as free)
+    let t = 0, tMax = maxT;
+    if (clamp) {
+      for (let a = 0; a < 3; a++) {
+        const da = d[a];
+        if (Math.abs(da) < 1e-12) {
+          if (c[a] < clamp[a] || c[a] > clamp[a + 3]) tMax = -1;
+          continue;
         }
-        let hit = Infinity;
-        if (t < tMax)
-          for (let s = 0; s < MAX_STEPS; s++) {
-            const q = evalD(field, c[0] + dx * t, c[1] + dy * t, c[2] + dz * t) - k * t - tol;
-            if (q > 0) { hit = t; break; }
-            t += Math.max(-q / lip, step);
-            if (t >= tMax) break;
-          }
-        out[(f * R + j) * R + i] = hit;
+        let lo = (clamp[a] - c[a]) / da, hi = (clamp[a + 3] - c[a]) / da;
+        if (lo > hi) { const x = lo; lo = hi; hi = x; }
+        if (lo > t) t = lo;
+        if (hi < tMax) tMax = hi;
       }
-  return out;
+    }
+    let hit = Infinity;
+    if (t < tMax)
+      for (let s = 0; s < MAX_STEPS; s++) {
+        const q = evalD(field, c[0] + dx * t, c[1] + dy * t, c[2] + dz * t) - k * t - tol;
+        if (q > 0) { hit = t; break; }
+        t += Math.max(-q / lip, step);
+        if (t >= tMax) break;
+      }
+    out[tx] = hit;
+  }
 }
 
 interface Layout {

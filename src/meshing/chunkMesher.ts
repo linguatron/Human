@@ -16,7 +16,8 @@
  *     culled from 8³-cell super-group trees, culled in turn from the chunk tree.
  *  6. Normal = that normalised SDF gradient (the gradient of a distance field is constant along the
  *     normal ray, so it equals the gradient at the refined vertex).
- *  7. BatchEvaluator.mat at the final vertices → colour + roughness/wetness/bump + pattern id.
+ *  7. BatchEvaluator.mat at the final vertices → colour + roughness/wetness/bump + pattern id, and the
+ *     muscle-fibre record of the winning leaf (aFiber; sdf/fiber.ts, from the same pass).
  *  8. Hull depth per vertex (`depth`, the aDepth attribute): signed distance to the body hull, exact
  *     within ±DEPTH_CAP — the hull culled with that margin per chunk, then per vertex block (a block
  *     that culls to EMPTY / FULL gets ±DEPTH_CAP without evaluation). Then the opening attribute
@@ -66,6 +67,7 @@
 import type { Box, CNode, COp } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { BatchEvaluator, CH } from '../sdf/evalBatch';
+import { evalD } from '../sdf/evalScalar';
 import { cull, EMPTY, FULL, type XSub } from './cull';
 import { DistEvaluator } from './evalDist';
 import { thickenTree } from './thicken';
@@ -92,6 +94,21 @@ export interface ChunkMeshData {
   color: Float32Array;
   /** vec4: roughness, wetness, bump, patternId. */
   mat: Float32Array;
+  /**
+   * Per vertex (aFiber), 4 bytes: [lo & 255, lo >> 8, delta, w·255] — the muscle-fibre records of the
+   * vertex (sdf/fiber.ts, global ids CFiber[1]): `lo` and, near the boundary with another record
+   * (BatchEvaluator.mat runner-up within FIBER_BLEND), `hi = lo + delta` with weight w of hi (the
+   * crossfade; delta 0 = one record). The winning record alone has the larger weight. lo = 0: none
+   * (fibre relief along world Y). The renderer reads the ids flat (per triangle) and the weight
+   * interpolated, and evaluates the records' fibre coordinates per fragment. See encodeFiberPair.
+   */
+  fiber: Uint8Array;
+  /**
+   * Whether any vertex has a fibre record (`fiber`): the renderer draws such chunks with the fibre twin
+   * of the layer material and uploads aFiber only for them (render/fiberTable.ts useFiberTwin).
+   * Absent (older producers): ChunkMesh scans `fiber`.
+   */
+  fibers?: boolean;
   /**
    * Per vertex: signed distance to the body hull (m; negative inside), exact within ±DEPTH_CAP and
    * clamped to it. +DEPTH_CAP everywhere when the mesher has no hull.
@@ -185,6 +202,85 @@ const THICK_CELLS = 2;
 const VPAD = 0.55;
 /** Vertex group edge (cells). */
 const VGROUP = 4;
+/** Pattern id of the fibre relief (anatomy/tissues.ts PATTERNS.fibers): tissues that show fibres. */
+export const FIBER_PATTERN = 4;
+/**
+ * Width of the crossfade between two fibre records (m): a runner-up record whose surface is this much
+ * farther than the winner's gets no weight; at equal distances both get ½ (see encodeFiberPair).
+ */
+export const FIBER_BLEND = 0.003;
+
+/**
+ * aFiber of a vertex (ChunkMeshData.fiber) from the material pass: record r (≤ 0: none), runner-up r2
+ * at gap g (difference of the two surfaces' distances). Within `blend` of the boundary both records,
+ * the runner-up weighted ½·(1 − g / blend)² … ½ (smooth), ordered (lo, hi) with the weight of hi;
+ * ids above 65535 or more than 255 apart: the winner alone.
+ */
+export function encodeFiberPair(r: number, r2: number, g: number, blend: number, out: Uint8Array, o: number): void {
+  if (!(r > 0) || r > 65535) { out[o] = out[o + 1] = out[o + 2] = out[o + 3] = 0; return; }
+  let lo = r, delta = 0, w = 0;
+  if (r2 > 0 && r2 !== r && g < blend && Math.abs(r2 - r) <= 255 && r2 <= 65535) {
+    const t = 1 - g / blend, w2 = 0.5 * t * t;
+    // (a runner-up whose weight rounds to nothing: the winner alone)
+    if (Math.round(w2 * 255) > 0) {
+      if (r2 < r) { lo = r2; delta = r - r2; w = 1 - w2; } else { delta = r2 - r; w = w2; }
+    }
+  }
+  out[o] = lo & 255; out[o + 1] = lo >> 8; out[o + 2] = delta; out[o + 3] = Math.round(w * 255);
+}
+
+/** A fibre source (FiberMark.fs) of a material tree: its node, record, nesting depth, size. */
+interface FiberSource { node: CNode; id: number; tid: number; depth: number; leaves: number }
+
+/** Fibre sources per (material) tree (depth first; nested sources have a larger depth). */
+const FIBER_SOURCES = new WeakMap<CNode, FiberSource[]>();
+function fiberSources(root: CNode): FiberSource[] {
+  let r = FIBER_SOURCES.get(root);
+  if (!r) {
+    const out: FiberSource[] = [];
+    const walk = (n: CNode, depth: number): void => {
+      if (n.fs) {
+        // the tissue of the source: that of its first leaf with this record
+        let tid = -1;
+        const find = (m: CNode): void => {
+          if (tid >= 0) return;
+          if (isCPrim(m)) { if (m.fb === n.fs) tid = m.tid; return; }
+          const o = m as COp;
+          switch (o.op) {
+            case 'union': case 'inter': for (const c of o.ch) find(c); break;
+            case 'sub': find(o.a); break;
+            default: find(o.ch);
+          }
+        };
+        find(n);
+        // (an unbounded source — a complement, a half-space operand of an intersection — cannot tell
+        // where its muscle is)
+        const b = n.bb, bounded = b[3] - b[0] < 2 && b[4] - b[1] < 2 && b[5] - b[2] < 2;
+        if (tid >= 0 && bounded) out.push({ node: n, id: n.fs[1], tid, depth, leaves: countLeavesCapped(n, 1 << 20) });
+        depth++;
+      }
+      if (isCPrim(n)) return;
+      const o = n as COp;
+      switch (o.op) {
+        case 'union': case 'inter': for (const c of o.ch) walk(c, depth); break;
+        case 'sub': walk(o.a, depth); walk(o.b, depth); break;
+        default: walk(o.ch, depth);
+      }
+    };
+    walk(root, 0);
+    FIBER_SOURCES.set(root, (r = out));
+  }
+  return r;
+}
+/** Fibre sources of the tree whose bounds overlap the box (see ChunkMesher.fiberFallback). */
+function fiberCandidates(root: CNode, box: Box): FiberSource[] {
+  const all = fiberSources(root);
+  if (!all.length) return all;
+  return all.filter((c) => {
+    const b = c.node.bb;
+    return !(b[0] > box[3] || b[3] < box[0] || b[1] > box[4] || b[4] < box[1] || b[2] > box[5] || b[5] < box[2]);
+  });
+}
 /** Vertex super-group edge (cells, multiple of VGROUP): their trees are culled from the chunk tree. */
 const SGROUP = 8;
 /** Super-group trees with at most this many leaves are not culled further per group. */
@@ -291,6 +387,12 @@ export class ChunkMesher {
   private readonly D = new Float32Array(CAP);
   private readonly C = new Float32Array(CAP * CH);
   private readonly T = new Float32Array(CAP);
+  /** Fibre channel of the material pass (records, runner-ups, gaps: BatchEvaluator.mat). */
+  private readonly F = new Float32Array(3 * CAP);
+  /** Fibre sources of the material tree near the current chunk (see fiberFallback). */
+  private fcand: FiberSource[] = [];
+  private readonly gcand: FiberSource[] = [];
+  private gval = new Float64Array(4096);
   /** Vertex indices of a batch. */
   private readonly VI = new Int32Array(CAP);
   /** aOpen: float32 sample positions / depths of a batch's vertices within the cap. */
@@ -485,6 +587,7 @@ export class ChunkMesher {
     const normal = new Float32Array(nv * 3);
     const color = new Float32Array(nv * 3);
     const mat = new Float32Array(nv * 4);
+    const fiber = new Uint8Array(nv * 4);
     // vertices are refined onto the un-inflated surface (thin solids keep their width)
     let geoTop: CNode = top;
     if (geo !== sign) {
@@ -498,8 +601,10 @@ export class ChunkMesher {
       const p = cull(matRoot, box, this.margin);
       if (p !== EMPTY && p !== FULL) matTop = p;
     }
+    this.fcand = fiberCandidates(matRoot, box);
+    if (this.gval.length < this.fcand.length) this.gval = new Float64Array(this.fcand.length * 2);
     const e0 = this.de.primEvals;
-    this.refine(geoTop, matTop, nv, position, normal, color, mat);
+    this.refine(geoTop, matTop, nv, position, normal, color, mat, fiber);
     if (timing) timing.evalsRefine += this.de.primEvals - e0;
     const t4 = now();
     if (timing) timing.refine += t4 - t3;
@@ -517,7 +622,7 @@ export class ChunkMesher {
     if (timing) timing.evalsDepth += this.de.primEvals - e1;
     const t6 = now();
     // 9. index buffer (sorted by index class), occlusion statistics
-    const mesh = this.build(nv, position, normal, color, mat, depth, open, bbox, sphere, interior);
+    const mesh = this.build(nv, position, normal, color, mat, fiber, depth, open, bbox, sphere, interior);
     if (this.occFields.length) mesh.occ = this.occStats(nv, bbox, depth);
     const t7 = now();
     if (timing) {
@@ -618,6 +723,7 @@ export class ChunkMesher {
 
   private refine(
     top: CNode, matTop: CNode, nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array,
+    fiber: Uint8Array,
   ): void {
     const N = this.N, M = N - 1, M2 = M * M;
     const cells = this.vertCells.data;
@@ -659,7 +765,7 @@ export class ChunkMesher {
         const gbox = this.rangeBox(gx, gy, gz, gx + VGROUP + 1, gy + VGROUP + 1, gz + VGROUP + 1, VPAD);
         const tree = small ? sTree : this.cullOr(sTree, gbox);
         const matTree = small ? sMat : sep ? this.cullOr(sMat, gbox) : tree;
-        this.refineGroup(tree, matTree, order, start, end, position, normal, color, mat);
+        this.refineGroup(tree, matTree, order, start, end, position, normal, color, mat, fiber, gbox);
       }
     }
   }
@@ -674,9 +780,10 @@ export class ChunkMesher {
   /** Newton step + normal + material for the vertices order[start..end). */
   private refineGroup(
     tree: CNode, matTree: CNode, order: Int32Array, start: number, end: number,
-    position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array,
+    position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array, fiber: Uint8Array,
+    gbox: Box,
   ): void {
-    const { X, Y, Z, D, C, T, P, be, de } = this;
+    const { X, Y, Z, D, C, T, F, P, be, de } = this;
     const N = this.N, M = N - 1, M2 = M * M;
     const cell = this.cell, mx = this.mx, my = this.my, mz = this.mz;
     const cells = this.vertCells.data;
@@ -684,6 +791,7 @@ export class ChunkMesher {
     const maxStep = cell;
     const pat = this.tissuePatterns;
     const fit = this.fit;
+    const fblend = Math.max(FIBER_BLEND, 1.5 * cell);
     const B = (CAP / 4) | 0;
     for (let s = start; s < end; s += B) {
       const n = Math.min(B, end - s);
@@ -735,15 +843,77 @@ export class ChunkMesher {
         const o = order[s + j] * 3;
         X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
       }
-      be.mat(matTree, X, Y, Z, n, D, C, T);
+      be.mat(matTree, X, Y, Z, n, D, C, T, F);
+      if (this.fcand.length) this.fiberFallback(n, gbox);
       for (let j = 0; j < n; j++) {
         const v = order[s + j], o = v * 3, q = j * CH;
         color[o] = C[q]; color[o + 1] = C[q + 1]; color[o + 2] = C[q + 2];
         const m4 = v * 4;
         mat[m4] = C[q + 3]; mat[m4 + 1] = C[q + 4]; mat[m4 + 2] = C[q + 5];
         mat[m4 + 3] = pat[T[j] | 0] ?? 0;
+        // muscle-fibre records (same pass: no extra SDF evaluation; −1: an unresolved clip, none)
+        encodeFiberPair(F[j], F[CAP + j], F[2 * CAP + j], fblend, fiber, m4);
         position[o] = P[o] - mx; position[o + 1] = P[o + 1] - my; position[o + 2] = P[o + 2] - mz;
       }
+    }
+  }
+
+  /**
+   * Fibres of clipping surfaces whose clipped muscle the chunk's cull removed. A muscle clipped by a
+   * shared fibreless clip (e.g. the skin region of a whole group, `(∪ muscles) ∩ clip`) shows its own
+   * fibres there (BatchEvaluator.mat) — unless the chunk lies deep inside the muscle: cull() then
+   * prunes the union as FULL and only the clip is left, without fibres. Vertices of a fibre-pattern
+   * tissue won by such a clip (F = −1, FiberMark.fc) take the record of the fibre SOURCE
+   * (FiberMark.fs: the volume of a fiber() subtree in the full material tree) of the same tissue
+   * that contains them (within one cell; the innermost of nested sources, else the deepest) — other
+   * tissues and untagged muscles keep theirs. Sources are pre-selected per chunk (bounds) and per
+   * vertex group (one evaluation at the group centre, Lipschitz bound); a source containing the whole
+   * group decides without per-vertex evaluation (the usual case). Counted in primEvals (leaves of the
+   * source per evaluation).
+   */
+  private fiberFallback(n: number, gbox: Box): void {
+    const { X, Y, Z, F, T } = this, pat = this.tissuePatterns, be = this.be;
+    let need = false;
+    for (let j = 0; j < n; j++) if (F[j] < 0 && pat[T[j] | 0] === FIBER_PATTERN) { need = true; break; }
+    if (!need) return;
+    const g = this.gcand, gv = this.gval;
+    g.length = 0;
+    const cx = (gbox[0] + gbox[3]) / 2, cy = (gbox[1] + gbox[4]) / 2, cz = (gbox[2] + gbox[5]) / 2;
+    // (1.5 × the half diagonal: ellipsoid estimates and stretched frames are not exactly 1-Lipschitz)
+    const R = 0.75 * Math.hypot(gbox[3] - gbox[0], gbox[4] - gbox[1], gbox[5] - gbox[2]);
+    const tol = this.cell;
+    for (const c of this.fcand) {
+      const b = c.node.bb;
+      if (pat[c.tid] !== FIBER_PATTERN) continue;
+      if (b[0] > gbox[3] + tol || b[3] < gbox[0] - tol || b[1] > gbox[4] + tol || b[4] < gbox[1] - tol || b[2] > gbox[5] + tol || b[5] < gbox[2] - tol) continue;
+      be.primEvals += c.leaves;
+      const d = evalD(c.node, cx, cy, cz);
+      if (d - R < tol) { gv[g.length] = d; g.push(c); }
+    }
+    if (!g.length) return;
+    for (let j = 0; j < n; j++) {
+      if (F[j] >= 0 || pat[T[j] | 0] !== FIBER_PATTERN) continue;
+      const tid = T[j];
+      // a source of this tissue containing the whole group decides without evaluating the vertex
+      let id = 0, depth = -1, best = Infinity;
+      for (let k = 0; k < g.length; k++) {
+        const c = g[k];
+        if (c.tid !== tid || !(gv[k] + R < 0)) continue;
+        if (c.depth > depth || (c.depth === depth && gv[k] < best)) { depth = c.depth; best = gv[k]; id = c.id; }
+      }
+      if (!id) {
+        const x = X[j], y = Y[j], z = Z[j];
+        best = tol;
+        for (const c of g) {
+          if (c.tid !== tid) continue;
+          const b = c.node.bb;
+          if (x < b[0] || x > b[3] || y < b[1] || y > b[4] || z < b[2] || z > b[5]) continue;
+          be.primEvals += c.leaves;
+          const d = evalD(c.node, x, y, z);
+          if (d < tol && (c.depth > depth || (c.depth === depth && d < best))) { depth = c.depth; best = d; id = c.id; }
+        }
+      }
+      F[j] = id;
     }
   }
 
@@ -1000,8 +1170,8 @@ export class ChunkMesher {
   // ───────────────────────── index buffer ─────────────────────────
 
   private build(
-    nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array, depth: Float32Array,
-    open: Float32Array, bbox: Float32Array, sphere: Float32Array, interior: Uint8Array | null,
+    nv: number, position: Float32Array, normal: Float32Array, color: Float32Array, mat: Float32Array, fiber: Uint8Array,
+    depth: Float32Array, open: Float32Array, bbox: Float32Array, sphere: Float32Array, interior: Uint8Array | null,
   ): ChunkMeshData {
     const q = this.quads, P = this.P;
     const nq = q.count, qv = q.v, qc = q.cls;
@@ -1035,7 +1205,9 @@ export class ChunkMesher {
       }
       cur[qc[i]] = w;
     }
-    return { vertexCount: nv, position, normal, color, mat, depth, open, index, classStart, bbox, sphere };
+    let fibers = false;
+    for (let v = 0; v < nv && !fibers; v++) fibers = (fiber[4 * v] | fiber[4 * v + 1]) !== 0;
+    return { vertexCount: nv, position, normal, color, mat, fiber, fibers, depth, open, index, classStart, bbox, sphere };
   }
 }
 

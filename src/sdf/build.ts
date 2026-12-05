@@ -8,10 +8,11 @@
  */
 import type {
   SdfNode, V3, M3, Prim, Sphere, Ellipsoid, Capsule, Cone, BoxPrim, Torus, Arc, Cylinder, Tube, Plane,
-  DispNode, UnionNode,
+  DispNode, UnionNode, FiberSpec,
 } from './types';
 import { isPrim } from './types';
 import { catmullRom, catmullRomRadii, mirrorM3, mirrorXv, frameY, norm } from './math';
+import { mapDet, mapFiberSpec } from './fiber';
 
 export interface Tags { t?: string; l?: string }
 
@@ -128,6 +129,64 @@ export const tag = (ch: SdfNode, t?: string, l?: string): SdfNode => {
 export const labelOnly = (ch: SdfNode, o?: { tissue?: boolean }): SdfNode =>
   ({ op: 'tag', ch, lo: o?.tissue ? 'tissue' : 'label' });
 
+// ───────── muscle-fibre directions ─────────
+
+/**
+ * Give a subtree a muscle-fibre direction: the renderer's fibre relief (tissues with the 'fibres'
+ * pattern: muscle, tendon, aponeurosis …) runs along it (without one it runs along world Y).
+ * Metadata only: the shape, tissues and labels are unchanged, and meshing costs no extra evaluation.
+ * The innermost fiber() wins, so a muscle-wide field can be refined for one part. A surface that
+ * clips the subtree (intersection or subtraction: a shared skin clip, a corridor) shows the fibres of
+ * what it clips. mirrorX() / bilateral() / translate() transform the spec (mirrored helices flip).
+ * Specs (FiberSpec in types.ts; sdf/fiber.ts renders them exactly, any scale, no seams):
+ *
+ *   S.fiber(belly, 'axis')                          the first leaf's own axis: capsule / cone /
+ *                                                   cylinder a → b, ellipsoid / box longest axis, tube
+ *                                                   along it (arc or chord), torus / arc around it
+ *   S.fiber(sheet, 'each')                          the leaves' own axes: when they are near-parallel
+ *                                                   or converge on one point (the rays of a sheet),
+ *                                                   ONE field fitted to them all (a direction / a fan,
+ *                                                   no seams between the rays); else every leaf its
+ *                                                   own (neighbouring leaves then meet along a seam:
+ *                                                   prefer one field per muscle)
+ *   S.fiber(obliqueSheet, [0.6, -0.8, 0.2])         a constant direction (any length, either sign)
+ *   S.fiber(pectoralis, S.fan(insertion))           fan: straight fibres through a point (the tendon);
+ *                                                   fibres up to ≈ 150° from the mean direction
+ *   S.fiber(orbicularisOris, S.ring(mouth, fwd))    circular fibres around an axis (sphincters)
+ *   S.fiber(sternocleido, S.along([mastoid, mid, sternum]))  a polyline: the arc through its ends and
+ *                                                   middle (or its chord when straight / S-shaped)
+ *
+ * Example (left side; bilateral()/mirrorX() give the right one mirrored fibres):
+ *   const extOblique = S.fiber(S.tag(sheet, 'muscle', 'm_obliquus_ext'), [0.45, -0.75, 0.48]);
+ *   const deltoid = S.fiber(S.tag(S.smooth(0.004, front, mid, back), 'muscle', 'm_deltoid'), S.fan(tuberosity));
+ */
+export const fiber = (ch: SdfNode, spec: FiberSpec): SdfNode => ({ op: 'tag', ch, fb: spec });
+/**
+ * Fan-shaped fibres through `apex` (direction p − apex). `axis`: the fan's mean direction from the
+ * apex (default: towards the centre of the subtree's bounds); `radius`: typical distance of the
+ * muscle from the apex (default: to that centre) — the scale of the fibre spacing.
+ */
+export const fan = (apex: V3, o?: { axis?: V3; radius?: number }): FiberSpec => {
+  const r: { fan: V3; axis?: V3; radius?: number } = { fan: apex };
+  if (o?.axis) r.axis = o.axis;
+  if (o?.radius !== undefined) r.radius = o.radius;
+  return r;
+};
+/**
+ * Circular fibres around the line through `center` along `axis`. `tilt` (radians) inclines them
+ * towards the axis (a helix); `tiltIn` replaces it on surfaces facing the axis (inner walls);
+ * `radius`: typical ring radius (default from the subtree's bounds).
+ */
+export const ring = (center: V3, axis: V3, o?: { tilt?: number; tiltIn?: number; radius?: number }): FiberSpec => {
+  const r: { ring: V3; axis: V3; tilt?: number; tiltIn?: number; radius?: number } = { ring: center, axis };
+  if (o?.tilt !== undefined) r.tilt = o.tilt;
+  if (o?.tiltIn !== undefined) r.tiltIn = o.tiltIn;
+  if (o?.radius !== undefined) r.radius = o.radius;
+  return r;
+};
+/** Fibres along a polyline (fitted by the circular arc through its ends and middle, or its chord). */
+export const along = (pts: V3[]): FiberSpec => ({ path: pts });
+
 // ───────── structural helpers ─────────
 
 /** Deep-clone a node applying a point transform (and matrix transform for oriented prims). */
@@ -200,6 +259,7 @@ export function mapNode(
     case 'tag': {
       const r = { ...n, ch: m(n.ch) };
       if (fl && n.l) { const nl = fl(n.l); if (nl) r.l = nl; else delete r.l; }
+      if (n.fb !== undefined) r.fb = mapFiberSpec(n.fb, fp, mapDet(fp));
       return r;
     }
   }

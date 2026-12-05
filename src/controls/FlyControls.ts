@@ -2,13 +2,19 @@
  * Minecraft-creative-style first-person flight with SDF collision and auto-scale.
  * OWNER: controls agent (docs/ARCHITECTURE.md §5.2).
  *
- * Handles ONLY: KeyW/A/S/D, Space, Shift, Ctrl, KeyQ/E, mouse wheel, mouse movement.
+ * Handles ONLY: KeyW/A/S/D, Space, Shift, Ctrl, KeyQ/E, mouse wheel, mouse movement, and touch on
+ * the scene (stick, look, pinch) plus the on-screen up / down / sprint buttons.
  * Everything else (menus, teleport hotkeys, toggles) is App's.
  *
- *   FlyControls  — DOM events, pointer lock, camera + AppState I/O
- *   FlightModel  — pure movement / collision / auto-scale (tested in Node)
- *   InputState   — key, sprint, wheel and mouse-look filtering (tested in Node)
- *   Teleporter   — fade transitions + back history (tested in Node)
+ *   FlyControls   — DOM events, pointer lock, camera + AppState I/O
+ *   FlightModel   — pure movement / collision / auto-scale (tested in Node)
+ *   InputState    — key, sprint, wheel and mouse-look filtering (tested in Node)
+ *   TouchInput    — touch on the canvas, input mode (touchInput.ts); gestures in touchGestures.ts (tested)
+ *   Teleporter    — fade transitions + back history (tested in Node)
+ *
+ * Touch flight needs no pointer lock: the first finger on the scene (or lock() in touch mode, e.g.
+ * «Продолжить» in a dialog) starts it and announces it like a pointer-lock change, so App's
+ * `state.flying` and the tours behave as with the mouse; unlock() ends it and drops the fingers.
  */
 import * as THREE from 'three';
 import type { V3 } from '../sdf/types';
@@ -18,6 +24,7 @@ import { MIN_SCALE, MAX_SCALE, type AppState } from '../app/state';
 import { FlightModel, NO_INPUT, type FlightSettings, type MoveInput } from './FlightModel';
 import { InputState, isMetaKey, isTakeOverKey } from './InputState';
 import { Teleporter, type FadeFn } from './Teleporter';
+import { TouchInput } from './touchInput';
 
 export interface Pose {
   pos: V3;
@@ -34,6 +41,12 @@ export interface Pose {
 
 /** Observer size step for Q/E/wheel. */
 export const SCALE_STEP = 1.25;
+
+/**
+ * Pinch → observer size: size ∝ (finger distance)^−PINCH_GAIN — spreading the fingers to twice the
+ * distance makes the observer 4× smaller (finer detail), like ≈ 6 presses of Q.
+ */
+export const PINCH_GAIN = 2;
 
 /**
  * Autopilot hook (src/tours): while set, it drives the flight model instead of the keyboard. Each
@@ -74,9 +87,13 @@ export class FlyControls {
   rawInput = false;
   /** Field-of-view multiplier while sprinting (1 disables the Minecraft-style FOV kick). */
   sprintFov = 1.1;
+  /** Touch drag-to-look (radians per CSS pixel; fast drags get more, see touchGestures.lookGain). */
+  touchSensitivity = 0.006;
 
   readonly model: FlightModel;
   readonly input = new InputState();
+  /** Touch on the scene and the input mode (the overlay binds to it: UI.bindTouch). */
+  readonly touch: TouchInput;
   readonly teleporter: Teleporter<Pose>;
 
   /** Autopilot driving the observer (null: the user flies). */
@@ -88,6 +105,8 @@ export class FlyControls {
   onTakeOver: ((kind: TakeOverKind) => void) | null = null;
 
   private readonly move: MoveInput = { forward: 0, right: 0, up: 0, sprint: false };
+  private readonly touchAxes: MoveInput = { forward: 0, right: 0, up: 0, sprint: false };
+  private readonly mixed: MoveInput = { forward: 0, right: 0, up: 0, sprint: false };
   private readonly guided: MoveInput = { forward: 0, right: 0, up: 0, sprint: false, world: [0, 0, 0] };
   private readonly settings: FlightSettings = { collision: true, autoScale: true, userScale: 0.25 };
   private readonly written = new THREE.Vector3(NaN, NaN, NaN);
@@ -108,6 +127,8 @@ export class FlyControls {
   private dragging = false;
   private lockRequestT = -Infinity;
   private unlockT = -Infinity;
+  /** Touch flight (no pointer lock): started by a finger on the scene, ended by unlock(). */
+  private touchFlying = false;
 
   constructor(
     readonly camera: THREE.PerspectiveCamera,
@@ -126,14 +147,26 @@ export class FlyControls {
     this.model.setDirection(this.tmpV.x, this.tmpV.y, this.tmpV.z);
     this.model.scale = THREE.MathUtils.clamp(state.effectiveScale || state.userScale, MIN_SCALE, MAX_SCALE);
     this.applyCamera();
+    this.touch = new TouchInput(dom);
+    this.touch.onEngage = () => this.setTouchFlying(true);
     this.listen();
   }
 
   // ───────────────────────────── public API ─────────────────────────────
 
-  /** Request pointer lock (call from a user gesture). Falls back to drag-to-look if refused. */
+  /**
+   * Request pointer lock (call from a user gesture). Falls back to drag-to-look if refused. In touch
+   * mode there is nothing to capture: touch flight starts (the stick and look work right away).
+   */
   lock(): void {
     const el = this.dom;
+    if (this.touch.mode === 'touch') { if (!this.locked) this.setTouchFlying(true); return; }
+    // a hybrid device: the mouse clicked the scene during touch flight — capture it now (silently:
+    // flight goes on, an unlock event here would read as Esc to a running tour)
+    if (this.touchFlying && !this.pseudo && document.pointerLockElement !== el) {
+      this.touchFlying = false;
+      this.touch.cancelAll();
+    }
     if (this.locked) return;
     if (typeof el.requestPointerLock !== 'function') { this.setPseudo(true); return; }
     this.lockRequestT = now();
@@ -153,12 +186,21 @@ export class FlyControls {
   }
 
   unlock(): void {
+    if (this.touchFlying) this.setTouchFlying(false);
     if (this.pseudo) this.setPseudo(false);
     else if (document.pointerLockElement) document.exitPointerLock();
   }
 
-  /** Flying: the pointer is locked (or the drag-to-look fallback is active). */
-  get locked(): boolean { return this.pseudo || document.pointerLockElement === this.dom; }
+  /** Flying: the pointer is locked (or the drag-to-look fallback, or touch flight, is active). */
+  get locked(): boolean { return this.pseudo || this.touchFlying || document.pointerLockElement === this.dom; }
+
+  /** The user is steering right now: a flight key while flying, the stick or an up / down button. */
+  get steering(): boolean {
+    if (this.touch.gestures.steering) return true;
+    if (!this.locked) return false;
+    const m = this.input.move(this.move);
+    return m.forward !== 0 || m.right !== 0 || m.up !== 0;
+  }
 
   /** Flying without real pointer lock (it was refused): look around by dragging with the mouse. */
   get dragLook(): boolean { return this.pseudo; }
@@ -178,6 +220,7 @@ export class FlyControls {
     }
     const steps = this.input.tick(dt);
     if (steps !== 0 && locked) this.stepScale(steps);
+    this.applyTouch();
 
     const s = this.state;
     if (s.layers !== this.lastLayers || s.xray !== this.lastXray) {
@@ -205,6 +248,16 @@ export class FlyControls {
       inp = this.guided;
     } else {
       inp = locked ? this.input.move(this.move) : NO_INPUT;
+      // the stick and the up / down buttons add to the keys (a tablet with a keyboard uses both)
+      const t = this.touch.gestures.axes(this.touchAxes);
+      if (t.forward !== 0 || t.right !== 0 || t.up !== 0) {
+        const m = this.mixed;
+        m.forward = THREE.MathUtils.clamp(inp.forward + t.forward, -1, 1);
+        m.right = THREE.MathUtils.clamp(inp.right + t.right, -1, 1);
+        m.up = THREE.MathUtils.clamp(inp.up + t.up, -1, 1);
+        m.sprint = inp.sprint || t.sprint;
+        inp = m;
+      }
     }
     this.model.update(dt, inp, st);
     this.applyCamera();
@@ -247,7 +300,8 @@ export class FlyControls {
     this.syncExternalCamera();
     const m = this.model;
     const d = m.direction();
-    const [x, y, z] = m.pos;
+    // a rest-space anatomy point (physiology animation): setPose() → FlightModel.place() draws it where it is now
+    const [x, y, z] = m.restPos();
     const s = this.state;
     return { pos: [x, y, z], look: [x + d[0], y + d[1], z + d[2]], scale: s.userScale, layers: { ...s.layers }, xray: s.xray };
   }
@@ -270,12 +324,18 @@ export class FlyControls {
   /** Change the user's observer size by `n` steps of ×1.25 (negative = smaller). */
   stepScale(n: number): void {
     if (!n) return;
+    this.scaleBy(Math.pow(SCALE_STEP, n));
+  }
+
+  /** Multiply the user's observer size by `f` (< 1 = smaller); pinch is continuous, Q/E step. */
+  scaleBy(f: number): void {
+    if (!(f > 0) || f === 1 || !Number.isFinite(f)) return;
     const s = this.state;
     let u = s.userScale;
     // When auto-scale (or a tight spot) already made the observer smaller than the chosen size,
     // "smaller" must act on what the user sees, not on the hidden upper bound.
-    if (n < 0) u = Math.min(u, this.model.scale);
-    u *= Math.pow(SCALE_STEP, n);
+    if (f < 1) u = Math.min(u, this.model.scale);
+    u *= f;
     u = THREE.MathUtils.clamp(u, MIN_SCALE, MAX_SCALE);
     if (u !== s.userScale) s.set('userScale', u);
   }
@@ -283,7 +343,44 @@ export class FlyControls {
   dispose(): void {
     if (this.locked) this.unlock();
     for (const f of this.off.splice(0)) f();
+    this.touch.dispose();
     this.input.releaseAll();
+  }
+
+  // ───────────────────────────── touch ─────────────────────────────
+
+  /**
+   * Once per frame: the look drag and the pinch since the last frame; touch input while the
+   * autopilot drives takes control back (the stick or a held button like a flight key, a look drag
+   * like the mouse, a pinch like the wheel). Redraws the overlay.
+   */
+  private applyTouch(): void {
+    const g = this.touch.gestures;
+    const [dx, dy] = g.takeLook();
+    const pinch = g.takePinch();
+    // device-orientation look: never a take-over (a hand always trembles) — ignored under the autopilot
+    const [gy, gp] = this.touch.gyro.take();
+    if (this.pilot) {
+      if (g.steering) this.onTakeOver?.('key');
+      else if (dx !== 0 || dy !== 0) this.onTakeOver?.('look');
+      else if (pinch !== 0) this.onTakeOver?.('wheel');
+    }
+    if (dx !== 0 || dy !== 0) {
+      const k = this.touchSensitivity * this.touch.lookSpeed;
+      this.model.look(-dx * k, (this.invertY ? dy : -dy) * k);
+    }
+    if (!this.pilot && (gy !== 0 || gp !== 0)) this.model.look(gy, gp);
+    if (pinch !== 0) this.scaleBy(Math.exp(-pinch * PINCH_GAIN));
+    this.touch.flush();
+  }
+
+  /** Start / end touch flight; announced like a pointer-lock change (App sets `flying`). */
+  private setTouchFlying(on: boolean): void {
+    if (this.touchFlying === on) return;
+    this.touchFlying = on;
+    // a dialog opened, a tour started, a quiz view: the fingers that were flying stop acting
+    if (!on) this.touch.cancelAll();
+    document.dispatchEvent(new Event('pointerlockchange'));
   }
 
   // ───────────────────────────── camera / state ─────────────────────────────
@@ -406,8 +503,9 @@ export class FlyControls {
     });
 
     this.on(document, 'mousemove', (e) => {
-      if (!this.locked) return;
-      if (this.pseudo && !(this.dragging && (e.buttons & 1))) return;
+      // mouse look: real pointer lock, or a drag in the fallback (never just a mouse moving while
+      // touch flight is on — a hybrid laptop's mouse must not turn the view)
+      if (document.pointerLockElement !== this.dom && !(this.pseudo && this.dragging && (e.buttons & 1))) return;
       const mx = e.movementX, my = e.movementY;
       if (!this.input.acceptLook(mx, my, now())) return;
       if (this.pilot && (mx !== 0 || my !== 0)) this.onTakeOver?.('look');
@@ -433,7 +531,7 @@ export class FlyControls {
         if (isMetaKey(e.code)) this.input.releaseAll();
         return;
       }
-      if (this.pseudo && e.code === 'Escape') { this.setPseudo(false); return; }
+      if ((this.pseudo || this.touchFlying) && e.code === 'Escape' && document.pointerLockElement !== this.dom) { this.unlock(); return; }
       const r = this.input.keyDown(e, now());
       if (!r.handled) return;
       // Blocks Space scrolling/activating buttons and Ctrl+S/D/A/E dialogs while sprinting.

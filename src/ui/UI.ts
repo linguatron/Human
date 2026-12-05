@@ -16,6 +16,12 @@
  * Keyboard access to the bars: F6 (or Shift+F6) moves the focus into the quiz / tour bar, the info
  * card and the toolbar in turn and back to the scene; Tab and Shift+Tab then move within that part.
  * With nothing focused Tab still opens the teleport menu (App).
+ *
+ * Touch (bindTouch / setInputMode): in touch mode the root gets `.hv-touch` — the stick and the
+ * flight buttons appear (touchpad.ts), tap targets grow to ≥ 44 px, dialogs become bottom sheets on
+ * phones, the bars move above the stick band, «Ещё» collects what keys do (more.ts), and the start
+ * hint / help explain gestures instead of keys. `.hv-touch-only` (no fine pointer at all) also hides
+ * keyboard hints. Both inputs keep working on hybrid devices.
  */
 import type { Anatomy } from '../anatomy/registry';
 import type { LabelDef, LayerId, Poi } from '../anatomy/types';
@@ -28,20 +34,23 @@ import type { QuizResults, QuizTopicInfo, QuizView } from '../quiz/session';
 import type { SurveyView } from '../quiz/survey';
 import type { Bookmark } from '../tours/views';
 import type { V3 as Vec3 } from '../sdf/types';
+import type { InputMode, TouchSource } from '../controls/touchInput';
 import { BookmarksPanel } from './bookmarks';
-import { copyToClipboard, focusables, h, isTyping, kbds, storage, trapTab } from './dom';
-import { describeRegion, distanceToBody, formatCount, isFarFromBody, plural, systemColor } from './format';
+import { copyToClipboard, focusables, gestureCaps, h, inputEnv, isTyping, kbds, storage, trapTab } from './dom';
+import { describeRegion, distanceToBody, formatCount, formatScale, isFarFromBody, plural, systemColor } from './format';
 import { HelpOverlay } from './help';
 import { Hud } from './hud';
 import { icon, type IconName } from './icons';
 import { InfoCard } from './info';
-import { HINT_KEYS } from './keys';
+import { HINT_KEYS, TOUCH_HINT_KEYS } from './keys';
 import { LoadingScreen } from './loading';
 import { MiniMap } from './minimap';
+import { MorePanel } from './more';
 import { QuizBar, QuizPanel } from './quiz';
 import { SettingsPanel } from './settings';
 import { TeleportMenu } from './teleport';
 import { Toasts } from './toasts';
+import { TouchPad } from './touchpad';
 import { TourBar } from './tourbar';
 import { ToursPanel } from './tours';
 
@@ -121,11 +130,13 @@ export interface HudInfo {
   forward?: [number, number, number];
 }
 
-type ModalId = 'teleport' | 'settings' | 'help' | 'tours' | 'bookmarks' | 'quiz';
-type ToolId = 'teleport' | 'tours' | 'quiz' | 'bookmarks' | 'info' | 'settings' | 'help' | 'minimap';
+type ModalId = 'teleport' | 'settings' | 'help' | 'tours' | 'bookmarks' | 'quiz' | 'more';
+type ToolId = 'teleport' | 'tours' | 'quiz' | 'bookmarks' | 'info' | 'settings' | 'help' | 'minimap' | 'more';
 type V3 = [number, number, number];
 
 const HELP_SEEN_KEY = 'hv-help-seen';
+/** Drag-to-look speed on touch screens (per browser). */
+const LOOK_SPEED_KEY = 'hv-touch-look';
 const MINIMAP_KEY = 'hv-minimap';
 /** Windows where the mini-map is shown by default (it would cover the scene on phones). */
 const WIDE_QUERY = '(min-width: 720px) and (min-height: 520px)';
@@ -144,6 +155,12 @@ export class UI {
   private readonly tourBar: TourBar;
   private readonly quizPanel: QuizPanel;
   private readonly quizBar: QuizBar;
+  private readonly morePanel: MorePanel;
+  private readonly touchPad: TouchPad;
+  /** Touch mode: the start hint explains gestures once, until the first touch flight. */
+  private touchMode = false;
+  private touchHintDone = false;
+  private touchSrc: TouchSource | null = null;
   /** Current quiz question (null: no round). */
   private quiz: QuizView | null = null;
   /** A «Что это?» question is open: the HUD / card must not name the structure in the crosshair. */
@@ -162,6 +179,7 @@ export class UI {
   private readonly fadeEl = h('div', { class: 'hv-fade', 'aria-hidden': 'true' });
   private readonly crosshair = h('div', { class: 'hv-crosshair', 'aria-hidden': 'true' }, h('span'), h('span'));
   private readonly hint: HTMLElement;
+  private readonly hintTouch: HTMLElement;
   private readonly toolbar: HTMLElement;
   private readonly toolBtns = {} as Record<ToolId, HTMLButtonElement>;
   private readonly owned: HTMLElement[] = [];
@@ -267,15 +285,51 @@ export class UI {
     this.info.el.hidden = true;
     this.minimap = new MiniMap({ onClose: () => this.setMinimap(false, false) });
     this.loading = new LoadingScreen({ onHidden: () => this.onLoaded() });
+    this.morePanel = new MorePanel({
+      back: () => { this.closeModal(); this.actions.back(); this.actions.resume(); },
+      overview: () => {
+        const o = this.actions.getPois().find((p) => p.id === 'overview');
+        this.closeModal();
+        if (o) this.actions.teleport(o);
+        this.actions.resume();
+      },
+      link: () => { this.closeModal(); void this.copyLink(this.actions.viewLink()); },
+      help: () => this.openModal('help'),
+      bookmarks: () => this.openModal('bookmarks'),
+      toggle: (id) => {
+        const s = this.state;
+        switch (id) {
+          case 'xray': this.actions.setXray(!s.xray); break;
+          case 'ghost': this.actions.setCollision(!s.collision); break;
+          case 'headlamp': this.actions.setHeadlamp(!s.headlamp); break;
+          case 'physio': s.set('physio', !s.physio); break;
+          case 'minimap': this.setMinimap(!this.minimap.isVisible, false); break;
+        }
+      },
+      isOn: (id) => id === 'xray' ? this.state.xray : id === 'ghost' ? !this.state.collision
+        : id === 'headlamp' ? this.state.headlamp : id === 'physio' ? this.state.physio : this.minimap.isVisible,
+      lookSpeed: () => this.touchSrc?.lookSpeed ?? 1,
+      setLookSpeed: (k) => {
+        if (!this.touchSrc) return;
+        this.touchSrc.lookSpeed = k;
+        storage.set(LOOK_SPEED_KEY, String(k));
+      },
+      gyroAvailable: () => this.touchSrc?.gyroAvailable ?? false,
+      gyroOn: () => this.touchSrc?.gyroOn ?? false,
+      setGyro: (on) => this.touchSrc ? this.touchSrc.setGyro(on) : Promise.resolve('unsupported'),
+      toast: (m) => this.toast(m),
+      onClose: () => this.closeModal(true),
+    });
+    this.touchPad = new TouchPad({ root, scaleText: () => formatScale(this.state.userScale) });
 
     // modal layer (the layer itself acts as the backdrop)
     this.dialogs = {
       teleport: this.teleportMenu.el, settings: this.settings.el, help: this.help.el,
-      tours: this.toursPanel.el, bookmarks: this.bookmarksPanel.el, quiz: this.quizPanel.el,
+      tours: this.toursPanel.el, bookmarks: this.bookmarksPanel.el, quiz: this.quizPanel.el, more: this.morePanel.el,
     };
     this.layer = h('div', { class: 'hv-modal-layer' }, ...Object.values(this.dialogs));
-    this.layer.addEventListener('mousedown', (e) => {
-      // click on the dimmed backdrop → close and continue flying
+    this.layer.addEventListener('pointerdown', (e) => {
+      // click / tap on the dimmed backdrop → close and continue flying
       if (e.target === this.layer && e.button === 0) this.layer.dataset.downOnBackdrop = '1';
     });
     this.layer.addEventListener('click', (e) => {
@@ -297,12 +351,20 @@ export class UI {
       h('div', { class: 'hv-hint-help' },
         h('kbd', { class: 'hv-kbd' }, 'G'), ' — экскурсии с автопилотом · ', h('kbd', { class: 'hv-kbd' }, 'K'), ' — квиз · ',
         h('kbd', { class: 'hv-kbd' }, 'H'), ' — справка'),
-      isTouchOnly() ? h('div', { class: 'hv-hint-touch' }, 'Для полёта нужны клавиатура и мышь.') : null,
+    );
+    // touch screens: no click needed — the gestures, once, until the first touch flight
+    this.hintTouch = h('div', { class: 'hv-hint hv-hint-t hv-glass', role: 'note', hidden: true },
+      h('div', { class: 'hv-hint-title' }, 'Управление пальцами'),
+      h('dl', { class: 'hv-keys hv-hint-keys' },
+        ...TOUCH_HINT_KEYS.flatMap((k) => [h('dt', null, gestureCaps(k.keys)), h('dd', null, k.text)])),
+      h('div', { class: 'hv-hint-help' }, '«Экскурсии» — автопилот · «Квиз» · «…» — ещё и справка'),
     );
 
     const tool = (id: ToolId, ic: IconName, label: string, key: string, fn: () => void) => {
-      const b = h('button', { class: 'hv-tool', type: 'button', 'aria-label': `${label} (${key})`, title: `${label} — ${key}`, onclick: fn },
-        icon(ic, 18), h('span', { class: 'hv-tool-label' }, label));
+      const b = h('button', {
+        class: 'hv-tool', type: 'button', 'aria-label': `${label} (${key})`, title: `${label} — ${key}`, onclick: fn,
+        'data-label': label, 'data-key': key,
+      }, icon(ic, 18), h('span', { class: 'hv-tool-label' }, label));
       this.toolBtns[id] = b;
       return b;
     };
@@ -315,12 +377,20 @@ export class UI {
       tool('minimap', 'map', 'Карта', 'V', () => this.setMinimap(!this.minimap.isVisible, false)),
       tool('settings', 'settings', 'Настройки', 'O', () => this.toggleSettings()),
       tool('help', 'help', 'Справка', 'H', () => this.toggleHelp()),
+      tool('more', 'more', 'Ещё', '…', () => this.toggleMore()),
     );
     this.toolBtns.info.setAttribute('aria-pressed', 'false');
+    // touch layouts: the mini-map and the help move into «Ещё» (seven ≥ 44 px buttons fit a phone)
+    this.toolBtns.minimap.classList.add('hv-tool-desk');
+    this.toolBtns.help.classList.add('hv-tool-desk');
+    this.toolBtns.more.classList.add('hv-tool-touch');
+    this.toolBtns.bookmarks.classList.add('hv-tool-narrow');
+    this.toolBtns.more.setAttribute('aria-label', 'Ещё: назад, обзор, рентген, сквозь стены, фонарик, физиология, мини-карта, ссылка, справка');
+    this.toolBtns.more.title = 'Ещё';
 
     for (const el of [
-      this.hud.el, this.toolbar, this.crosshair, this.hint, this.info.el, this.minimap.el, this.tourBar.el, this.quizBar.el, this.toasts.el,
-      this.layer, this.loading.el, this.fadeEl,
+      this.touchPad.el, this.hud.el, this.toolbar, this.crosshair, this.hint, this.hintTouch, this.info.el, this.minimap.el, this.tourBar.el,
+      this.quizBar.el, this.toasts.el, this.layer, this.loading.el, this.fadeEl,
     ]) {
       root.appendChild(el);
       this.owned.push(el);
@@ -360,12 +430,15 @@ export class UI {
           if (this.infoOpen) this.renderInfo();
           break;
         case 'quality': case 'xray': case 'collision': case 'autoScale': case 'headlamp': case 'layers': case 'narration':
+        case 'physio': case 'physioSpeed':
           this.hud.renderModes();
           this.settings.sync();
+          if (this.modal === 'more') this.morePanel.sync();
           break;
         case 'flying':
           // flying again: a structure pinned to the card (quiz review) gives way to «где я»
           if (this.state.flying && this.pinned) { this.pinned = null; if (this.infoOpen) this.renderInfo(); }
+          if (this.state.flying && this.touchMode) this.touchHintDone = true;
           this.refresh();
           break;
         default:
@@ -374,7 +447,47 @@ export class UI {
       }
     });
     window.addEventListener('keydown', this.onKeyDown);
+    allowSafeArea();
     this.refresh();
+  }
+
+  // ───────────────────────────── touch ─────────────────────────────
+
+  /** Connect the touch controls (FlyControls.touch): the stick / buttons overlay and the input mode. */
+  bindTouch(src: TouchSource): void {
+    this.touchSrc = src;
+    const k = Number(storage.get(LOOK_SPEED_KEY));
+    if (k > 0.2 && k < 5) src.lookSpeed = k;
+    this.touchPad.bind(src);
+    src.onView = (v) => this.touchPad.render(v);
+    src.onMode = (m) => this.setInputMode(m, src.touchOnly);
+    this.setInputMode(src.mode, src.touchOnly);
+  }
+
+  /** Touch or mouse layout (see the file comment). */
+  setInputMode(mode: InputMode, touchOnly = false): void {
+    const touch = mode === 'touch';
+    inputEnv.touch = touch;
+    inputEnv.touchOnly = touchOnly;
+    this.root.classList.toggle('hv-touch-only', touchOnly);
+    // (no keyboard: the buttons are named without their keys)
+    for (const b of Object.values(this.toolBtns)) {
+      const { label, key } = b.dataset;
+      if (!label || b === this.toolBtns.more) continue;
+      b.setAttribute('aria-label', touchOnly ? label : `${label} (${key})`);
+      b.title = touchOnly ? label : `${label} — ${key}`;
+    }
+    if (touch === this.touchMode && this.root.classList.contains('hv-touch') === touch) return;
+    this.touchMode = touch;
+    this.root.classList.toggle('hv-touch', touch);
+    // (the tool rows that move into «Ещё» in touch mode)
+    if (!touch && this.modal === 'more') this.closeModal();
+    this.refresh();
+  }
+
+  /** «Ещё» (touch layouts): back, overview, quick toggles, link, help. */
+  toggleMore(): void {
+    if (this.modal === 'more') this.closeModal(); else this.openModal('more');
   }
 
   /** Called ~10×/s with live info; also read `state` for region, scale, speed, toggles. */
@@ -641,7 +754,8 @@ export class UI {
     this.minimap.dispose();
     this.loading.dispose();
     for (const el of this.owned) el.remove();
-    this.root.classList.remove('hv-flying', 'hv-info-open', 'hv-touring', 'hv-quizzing');
+    this.root.classList.remove('hv-flying', 'hv-info-open', 'hv-touring', 'hv-quizzing', 'hv-touch', 'hv-touch-only');
+    if (this.touchSrc) { this.touchSrc.onView = null; this.touchSrc.onMode = null; }
   }
 
   // ───────────────────────────── internals ─────────────────────────────
@@ -657,7 +771,12 @@ export class UI {
     this.layer.dataset.modal = id;
     switch (id) {
       case 'teleport':
-        this.teleportMenu.open(true);
+        // (touch: no focus in the search field — the on-screen keyboard would cover the list)
+        this.teleportMenu.open(!this.touchMode);
+        break;
+      case 'more':
+        this.morePanel.sync();
+        requestAnimationFrame(() => this.morePanel.focusFirst());
         break;
       case 'settings':
         this.settings.sync();
@@ -716,11 +835,14 @@ export class UI {
     const flying = this.state.flying;
     const busy = this.loading.visible;
     // during a tour / quiz round the bar says what to do; the start hint would cover the view
-    this.hint.hidden = flying || this.modal !== null || busy || this.tour !== null || this.quiz !== null;
+    const quiet = flying || this.modal !== null || busy || this.tour !== null || this.quiz !== null;
+    this.hint.hidden = quiet || this.touchMode;
+    // touch flight needs no click: the gestures are explained until the first touch flight
+    this.hintTouch.hidden = quiet || !this.touchMode || this.touchHintDone;
     this.crosshair.classList.toggle('is-idle', !flying);
     this.crosshair.hidden = this.modal !== null || busy;
     this.root.classList.toggle('hv-flying', flying);
-    for (const id of ['teleport', 'tours', 'quiz', 'bookmarks', 'settings', 'help'] as const) {
+    for (const id of ['teleport', 'tours', 'quiz', 'bookmarks', 'settings', 'help', 'more'] as const) {
       this.toolBtns[id].setAttribute('aria-expanded', String(this.modal === id));
     }
   }
@@ -765,10 +887,13 @@ export class UI {
   };
 }
 
-function isTouchOnly(): boolean {
+/**
+ * Let the page extend under notches / rounded corners (`viewport-fit=cover`); the overlay keeps its
+ * controls inside env(safe-area-inset-*) (styles.css).
+ */
+function allowSafeArea(): void {
   try {
-    return window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches;
-  } catch {
-    return false;
-  }
+    const m = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (m && !/viewport-fit/.test(m.content)) m.content = `${m.content}, viewport-fit=cover`;
+  } catch { /* no document head (tests) */ }
 }

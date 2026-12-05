@@ -14,6 +14,28 @@ import type { AppState, Region } from '../app/state';
 
 export interface FreeInfo { d: number; layer: LayerId | null; lid: number; tid: number }
 
+/**
+ * A deformation of the drawn anatomy (physiology animation, src/physio): the meshes are the rest
+ * anatomy moved by a displacement field. free() answers for the DRAWN space through it.
+ */
+export interface Deform {
+  /** The field is drawn (otherwise the queries are plain). */
+  readonly active: boolean;
+  /** Changes whenever the field changed (clearance caches key on it). */
+  readonly epoch: number;
+  /**
+   * Rest point of drawn point (x,y,z) into out; returns the factor (0…1] by which a rest-space
+   * distance near it is scaled to a lower bound of the drawn distance.
+   */
+  toRest(x: number, y: number, z: number, out: Float64Array | number[]): number;
+  /** Motion of the drawn point (x,y,z) since the previous frame into out; false = none (FlightModel carry). */
+  carry?(x: number, y: number, z: number, out: Float64Array | number[]): boolean;
+  /** Where rest point (x,y,z) is drawn now: X + d(X). */
+  toDrawn?(x: number, y: number, z: number, out: Float64Array | number[]): void;
+  /** Bound of how far any drawn wall within r of (x,y,z) moves between two moments (FlightModel cache). */
+  drift?(x: number, y: number, z: number, r: number): number;
+}
+
 /** Surface hit by the view ray (the structure under the crosshair). */
 export interface AimHit {
   /** Distance along the ray (m). */
@@ -234,6 +256,59 @@ export class AnatomyRuntime {
    * to evaluating every layer).
    */
   free(x: number, y: number, z: number): number {
+    const D = this.deform;
+    if (D && D.active) {
+      // physiology animation: the static SDF at the inverse-deformed point, scaled by the local
+      // distortion bound (what is drawn moves; the observer must neither enter nor stick to it)
+      const r = this.restP, k = D.toRest(x, y, z, r);
+      return this.freeRest(r[0], r[1], r[2]) * k;
+    }
+    return this.freeRest(x, y, z);
+  }
+
+  /**
+   * Deformation of the drawn anatomy (physiology animation; set by App). Only free() (collision,
+   * auto-scale, autopilot) answers in the drawn space; every other query takes REST-space points
+   * (App maps the observer with physio.rest()).
+   */
+  deform: Deform | null = null;
+  private readonly restP = new Float64Array(3);
+
+  /** Where rest point (x,y,z) is drawn now (FlightModel.place: poses are rest-space points). */
+  toDrawn(x: number, y: number, z: number, out: V3): void {
+    const D = this.deform;
+    if (D && D.active && D.toDrawn) D.toDrawn(x, y, z, out);
+    else { out[0] = x; out[1] = y; out[2] = z; }
+  }
+
+  /** Rest point of a drawn point (FlightModel.restPos). */
+  toRestPoint(x: number, y: number, z: number, out: V3): void {
+    const D = this.deform;
+    if (D && D.active) D.toRest(x, y, z, out);
+    else { out[0] = x; out[1] = y; out[2] = z; }
+  }
+
+  /** Motion of the drawn space at (x,y,z) since the previous frame (FlightModel: moving walls carry the observer). */
+  carry(x: number, y: number, z: number, out: V3): boolean {
+    const D = this.deform;
+    return !!(D && D.active && D.carry && D.carry(x, y, z, out));
+  }
+
+  /** FreeField.drift: how much free() within r of (x,y,z) can change between two moments (0: still). */
+  drift(x: number, y: number, z: number, r: number): number {
+    const D = this.deform;
+    if (!D || !D.active) return 0;
+    return D.drift ? D.drift(x, y, z, r) : Infinity;
+  }
+
+  /** Changes whenever free() may answer differently at the same point (FlightModel cache key). */
+  get epoch(): number {
+    const D = this.deform;
+    return D && D.active ? D.epoch : 0;
+  }
+
+  /** free() of the rest (static) anatomy. */
+  freeRest(x: number, y: number, z: number): number {
     const roots = this.solidRoots(), n = roots.length;
     if (!n) return Infinity;
     const f = this.freeFirst < n ? this.freeFirst : 0;
@@ -260,10 +335,11 @@ export class AnatomyRuntime {
    * Normalised gradient of free() (points away from the nearest surface). Central differences:
    * the tetrahedral stencil invents a sideways component along creases of min()/max().
    */
-  freeGradient(x: number, y: number, z: number, eps: number): V3 {
-    const gx = this.free(x + eps, y, z) - this.free(x - eps, y, z);
-    const gy = this.free(x, y + eps, z) - this.free(x, y - eps, z);
-    const gz = this.free(x, y, z + eps) - this.free(x, y, z - eps);
+  freeGradient(x: number, y: number, z: number, eps: number, rest = false): V3 {
+    const f = (a: number, b: number, c: number) => (rest ? this.freeRest(a, b, c) : this.free(a, b, c));
+    const gx = f(x + eps, y, z) - f(x - eps, y, z);
+    const gy = f(x, y + eps, z) - f(x, y - eps, z);
+    const gz = f(x, y, z + eps) - f(x, y, z - eps);
     const l = Math.hypot(gx, gy, gz) || 1;
     return [gx / l, gy / l, gz / l];
   }
@@ -389,17 +465,18 @@ export class AnatomyRuntime {
    * Returns null if no surface within maxDist.
    */
   projectToSurface(p: V3, maxDist: number): { p: V3; n: V3; tid: number; layer: LayerId } | null {
+    // (rest space, like every query but free())
     let x = p[0], y = p[1], z = p[2];
     for (let i = 0; i < 6; i++) {
-      const d = this.free(x, y, z);
+      const d = this.freeRest(x, y, z);
       if (Math.abs(d) > maxDist) return null;
-      const g = this.freeGradient(x, y, z, Math.max(Math.abs(d) * 0.05, 1e-7));
+      const g = this.freeGradient(x, y, z, Math.max(Math.abs(d) * 0.05, 1e-7), true);
       x -= g[0] * d; y -= g[1] * d; z -= g[2] * d;
       if (Math.abs(d) < maxDist * 1e-3) break;
     }
     const fi = this.freeInfo(x, y, z);
     if (!fi.layer || Math.abs(fi.d) > maxDist * 0.05) return null;
-    const n = this.freeGradient(x, y, z, maxDist * 0.01 + 1e-7);
+    const n = this.freeGradient(x, y, z, maxDist * 0.01 + 1e-7, true);
     return { p: [x, y, z], n, tid: fi.tid, layer: fi.layer };
   }
 }

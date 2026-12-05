@@ -22,6 +22,7 @@
 import type { Box, CNode, V3 } from '../sdf/types';
 import { INF_BOX } from '../sdf/types';
 import { evalD } from '../sdf/evalScalar';
+import { atLeast } from '../sdf/bounds';
 import { cull, EMPTY, FULL } from './cull';
 
 /** Subdivision budget per contact search, smallest box (m), points kept per contact. */
@@ -237,6 +238,22 @@ export class Cavities {
     return s.done ? s.result : null;
   }
 
+  /** Lumen systems whose lumen contains c (cheap static bounds settle the far ones). */
+  ownAt(c: V3): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < this.systems.length; i++) {
+      const s = this.systems[i];
+      if (atLeast(s, c[0], c[1], c[2], 0)) continue;
+      if (evalD(s, c[0], c[1], c[2]) < 0) out.push(i);
+    }
+    return out;
+  }
+
+  /** Sorted lumen components of the systems `own`. */
+  compsOf(own: readonly number[]): number[] {
+    return [...new Set(own.map((i) => this.comp[i]))].sort((a, b) => a - b);
+  }
+
   /** Systems of the components that have an opening (what the outside can see into). */
   openSystems(): number[] {
     const open = new Set<number>();
@@ -249,15 +266,19 @@ export class Cavities {
    * portals in its line of sight (recursively) and whether an opening is in sight. `step` is the
    * smallest marching step (m), about a quarter of the observer size; contacts closer than `near`
    * count as visible.
+   * `slack` (m): the answer holds for every camera position within `slack` of c (the free fields are
+   * 1-Lipschitz: a segment from c' within slack of c that stays free is within tolerance + slack of
+   * the free region along the segment from c) — the occlusion worker answers for where the camera
+   * will be when the answer arrives. The caller adds `slack` to `near`.
    */
-  fromLumen(c: V3, own: readonly number[], step: number, near: number): CavityView {
+  fromLumen(c: V3, own: readonly number[], step: number, near: number, slack = 0): CavityView {
     const seen = new Set(own);
     const queue = [...own];
     let outside = false;
     const near2 = near * near;
     // a contact within `near` counts as visible whatever the line of sight (sampling safety)
     const sight = (pts: V3[] | null, k: number): boolean =>
-      pts === null || pts.some((p) => dist2(c, p) < near2 || this.sight(c, p, step, this.compTrees[k]));
+      pts === null || pts.some((p) => dist2(c, p) < near2 || this.sight(c, p, step, this.compTrees[k], slack));
     while (queue.length) {
       const s = queue.shift()!;
       const k = this.comp[s];
@@ -275,12 +296,12 @@ export class Cavities {
     return { systems: [...seen].sort((a, b) => a - b), outside };
   }
 
-  /** The segment c → p stays inside the field (sphere tracing; tolerance ¾ step). */
-  sight(c: V3, p: V3, step: number, field: CNode): boolean {
+  /** The segment c → p stays inside the field (sphere tracing; tolerance ¾ step + slack). */
+  sight(c: V3, p: V3, step: number, field: CNode, slack = 0): boolean {
     const dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
     const L = Math.hypot(dx, dy, dz);
     if (!(L > 0)) return true;
-    const tol = 0.75 * step;
+    const tol = 0.75 * step + slack;
     let t = 0;
     for (let k = 0; k < SIGHT_STEPS; k++) {
       if (t >= L) return true;

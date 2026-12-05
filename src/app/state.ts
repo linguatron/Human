@@ -3,6 +3,7 @@
  * Owned by App; read by every subsystem.
  */
 import type { LayerId, LabelDef } from '../anatomy/types';
+import type { PhysioInfo } from '../physio';
 
 export type QualityId = 'low' | 'medium' | 'high' | 'ultra';
 
@@ -90,6 +91,12 @@ export interface StateFields {
   wallDist: number;
   /** Pointer locked & flying. */
   flying: boolean;
+  /** «Физиология»: heartbeat, breathing, peristalsis, pulsatile blood flow (src/physio). Off by default. */
+  physio: boolean;
+  /** Playback speed of the physiology animation (PHYSIO_SPEEDS: 0.25 / 0.5 / 1). */
+  physioSpeed: number;
+  /** Live phase of the animation for the HUD (App, 10 Hz); null while it is off. */
+  physioInfo: PhysioInfo | null;
 }
 
 type Listener = (key: keyof StateFields, state: AppState) => void;
@@ -110,6 +117,9 @@ export class AppState implements StateFields {
   insideness = 0;
   wallDist = 10;
   flying = false;
+  physio = false;
+  physioSpeed = 1;
+  physioInfo: PhysioInfo | null = null;
 
   private listeners: Listener[] = [];
 
@@ -136,6 +146,7 @@ export class AppState implements StateFields {
       localStorage.setItem('hv-settings', JSON.stringify({
         quality: this.quality.id, xray: this.xray, collision: this.collision, autoScale: this.autoScale,
         headlamp: this.headlamp, narration: this.narration, layers: this.layers,
+        physio: this.physio, physioSpeed: this.physioSpeed,
       }));
     } catch { /* ignore */ }
   }
@@ -152,6 +163,8 @@ export class AppState implements StateFields {
       this.collision = typeof s.collision === 'boolean' ? s.collision : true;
       this.autoScale = typeof s.autoScale === 'boolean' ? s.autoScale : true;
       this.headlamp = typeof s.headlamp === 'boolean' ? s.headlamp : true;
+      this.physio = s.physio === true;
+      this.physioSpeed = [0.25, 0.5, 1].includes(s.physioSpeed) ? s.physioSpeed : 1;
       if (s.layers && typeof s.layers === 'object') {
         const L = { ...this.layers };
         for (const id of Object.keys(L) as LayerId[]) if (typeof s.layers[id] === 'boolean') L[id] = s.layers[id];

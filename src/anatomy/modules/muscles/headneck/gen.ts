@@ -1,24 +1,35 @@
 /**
- * Blob-sheet generator of the head and neck muscles (dev tool, not part of the app bundle): bakes ./plates.ts from
+ * Ribbon generator of the head and neck muscles (dev tool, not part of the app bundle): bakes ./plates.ts from
  * ./strips.ts against the built anatomy (all modules but the muscles; the trunk muscles are obstacles).
  *
- *   npx tsx src/anatomy/modules/muscles/headneck/gen.ts            all strips and tubes
+ *   npx tsx src/anatomy/modules/muscles/headneck/gen.ts                 all strips and tubes
  *   ONLY=scm,omohyoid npx tsx src/anatomy/modules/muscles/headneck/gen.ts   only these (the rest is kept)
- *   DEBUG=scm (or '*')  prints why blobs were dropped
+ *   npx tsx …/gen.ts <strips.ts|-> <out plates.ts>                         other spec / output file
+ *   DEBUG=scm (or '*')  prints the violations of every repair round
  *
- * Every strip is resampled into stations along its centre line; each station is cast onto the body hull along its
- * direction and spread across the strip. At every cast point a flat ellipsoid ("blob") is placed with its outer
- * face `depth` mm under the skin surface (hull field level, Newton-projected; 'deep' mode: the inner face on the
- * first structure beneath along the cast), thin axis = skin normal, long axis = along the strip. Each blob is then
- * fitted by an ordered search (full size first, then thinner, then 15 % smaller, at the smallest offset along its
- * normal, preferring placements whose outer face is above the bone):
- *   skin      every surface point at hull field ≤ −(5.0 mm + bulge of the smooth union + 0.1 mm): ≥ 1 mm under
- *             the inner surface of the 4 mm skin shell;
- *   soft      every surface point ≥ clr from organs / vessels / nerves / glass / lumens / body-layer walls
- *             (≥ 1.1 mm) / trunk muscles (0.3 mm) / reserved corridors (CLEARANCE, also measured from their centre
- *             lines with the evaluated SDF, as the validator does); bones may be touched;
- * a blob that cannot fit is split into 2 × 2 smaller ones (one level), else dropped. The smooth union of each strip
- * is then verified on its real surface and repaired (blobs that stay in conflict are dropped). Deep tubes are
+ * Strips → ribbons (./ribbon.ts). The centre line of a strip (Catmull–Rom through its points) is cast onto the
+ * body hull along its direction every 0.5 mm and resampled on the skin into stations every `step` mm. At every
+ * station: the smoothed skin normal, the outer face `depth` under the skin surface ('skin' mode), or the inner
+ * face on the first structure beneath along the cast ('deep' mode: 0.3 mm into a bone, or `clr` from a soft
+ * structure); where the soft tissue is thin and the strip is `visible`, the sheet rises to the skin limit and
+ * thins so that it stays above the bone (down to `minT`); the radius of the sheet across the fibres follows the
+ * skin (fitted at the mid-surface level). Depth, thickness, width and curvature are smoothed along the line. The
+ * sweeps are kept regular: the sheet normal of a row is made perpendicular to the mid-surface line, the radius
+ * across stays ≤ RB_FOLD / (rate at which that normal turns away along the line) and changes along the line by
+ * ≤ RB_SLOPE per metre (otherwise the inner sweep of one station would hollow out its neighbours).
+ * The ribbon is then verified on its real surface (samples on both faces, the edges and the rounded ends,
+ * Newton-projected onto the compiled solid, on the left side and the mirrored right side) and repaired station by
+ * station (spread to the neighbours, so that the shape stays smooth):
+ *   skin      every surface point at hull field ≤ −5.0 mm (≥ 1 mm under the inner surface of the 4 mm skin
+ *             shell): the station sinks;
+ *   soft      ≥ clr from organs / vessels / nerves / glass / lumens / body-layer walls (≥ 1.1 mm) / trunk muscles
+ *             (0.3 mm) / the strips named in `under` (0.3 mm) / reserved corridors (CLEARANCE, also measured from
+ *             their centre lines with the evaluated SDF, as the validator does): an obstacle under the inner face
+ *             thins the sheet from beneath (then raises it up to the skin limit), one above it sinks it, one at
+ *             the side narrows it; bones may be touched.
+ *   hole      the sheet must be solid at every station (middle and half way to the edges): where it is not, the
+ *             radius across shrinks around the station.
+ * Stations that still conflict after the repairs are cut out (the ribbon splits into runs). Deep tubes are
  * nudged away from obstacles on both sides of the body and thinned where they still lack room.
  */
 import { writeFileSync } from 'node:fs';
@@ -33,14 +44,19 @@ import * as S from '../../../../sdf/build';
 import type { CNode, V3, Box } from '../../../../sdf/types';
 import type { Strip, TubeSpec } from './strips';
 import { catmullRom, catmullRomRadii } from '../../../../sdf/math';
+import { ribbonNode, bandNode, runBox, RIB } from './ribbon';
+import { buildHead } from '../../body/head';
+import { buildTrunk } from '../../body/torso';
+import { pruneTo } from './prune';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const specFile = process.argv[2] && process.argv[2] !== '-' ? process.argv[2] : join(HERE, 'strips.ts');
 const outFile = process.argv[3] ?? join(HERE, 'plates.ts');
 const only = process.env.ONLY?.split(',');
-const { STRIPS, stripK, TUBES } = (await import(specFile)) as { STRIPS: Strip[]; stripK: (s: Strip) => number; TUBES: TubeSpec[] };
-let OLD: Record<string, number[][]> = {};
-try { OLD = (await import(outFile)).BLOBS ?? {}; } catch { /* none */ }
+const DEBUG = process.env.DEBUG;
+const { STRIPS, TUBES } = (await import(specFile)) as { STRIPS: Strip[]; TUBES: TubeSpec[] };
+let OLD: Record<string, number[][][]> = {};
+try { OLD = (await import(outFile)).RIBBONS ?? {}; } catch { /* none */ }
 const t0 = Date.now();
 const EXTRA_CLR = Number(process.env.EXTRA_CLR ?? 0.3) / 1000; // trunk muscles: contact allowed (this clearance)
 const mods = (await loadModules()).filter((m) => m.id !== 'muscles');
@@ -50,26 +66,14 @@ const hull = (A.hullGeo ?? A.hull) as CNode;
 const G = (id: string) => (A.layers[id as 'body'].geo ?? A.layers[id as 'body'].root) as CNode | null;
 const SOFT: CNode[] = [G('organs'), G('vessels'), G('nervous'), G('glass'), A.lumens as CNode].filter(Boolean) as CNode[];
 const SOFT_EXTRA: CNode[] = [];
+const RES0 = { tissue: () => 0, label: () => 0 } as never;
 // reserved corridors of other modules (landmarks.ts CORRIDORS): ≥ CLEARANCE (+0.1 mm) from every strip and tube
-const { CORRIDORS, CLEARANCE } = await import('../../../landmarks');
-const CORR: CNode = compile(S.union(...(CORRIDORS as { pts: V3[]; r: number; allow?: string[] }[]).filter((c) => !c.allow?.includes('muscles'))
-  .flatMap((c) => c.pts.slice(1).map((p, i) => S.capsule(c.pts[i], p, c.r)))), { tissue: () => 0, label: () => 0 } as never);
+const { CORRIDORS, CLEARANCE, samplePolyline } = await import('../../../landmarks');
+const CORRS = (CORRIDORS as { pts: V3[]; r: number; allow?: string[] }[]).filter((c) => !c.allow?.includes('muscles'));
+const CORR: CNode = compile(S.union(...CORRS.flatMap((c) => c.pts.slice(1).map((p, i) => S.capsule(c.pts[i], p, c.r)))), RES0);
 const CORR_CLR = (CLEARANCE as number) + 0.0001;
-// the validator measures the corridors from their centre lines with the evaluated SDF, which for flat ellipsoids
-// is only a lower bound far away (prims.ts): every blob must also pass that test
-const { samplePolyline } = await import('../../../landmarks');
-const CORR_PTS: { q: V3; r: number }[] = (CORRIDORS as { pts: V3[]; r: number; allow?: string[] }[]).filter((c) => !c.allow?.includes('muscles'))
-  .flatMap((c) => (samplePolyline(c.pts, 0.002) as V3[]).map((q) => ({ q, r: c.r })));
-/** The evaluated (approximate) SDF of a blob, as prims.ts computes it. */
-function ellD(b: { c: V3; ex: V3; ey: V3; ez: V3; r: V3 }, q: V3): number {
-  const d: V3 = [q[0] - b.c[0], q[1] - b.c[1], q[2] - b.c[2]];
-  const lx = d[0] * b.ex[0] + d[1] * b.ex[1] + d[2] * b.ex[2], ly = d[0] * b.ey[0] + d[1] * b.ey[1] + d[2] * b.ey[2], lz = d[0] * b.ez[0] + d[1] * b.ez[1] + d[2] * b.ez[2];
-  const [rx, ry, rz] = b.r;
-  const k0 = Math.hypot(lx / rx, ly / ry, lz / rz), k1 = Math.hypot(lx / (rx * rx), ly / (ry * ry), lz / (rz * rz));
-  const f = k1 < 1e-12 ? -Math.min(rx, ry, rz) : (k0 * (k0 - 1)) / k1;
-  if (k0 > 1) { const sph = Math.hypot(lx, ly, lz) - Math.max(rx, ry, rz); if (sph > f) return sph; }
-  return f;
-}
+// the validator measures the corridors from their centre lines with the evaluated SDF of the module
+const CORR_PTS: { q: V3; r: number }[] = CORRS.flatMap((c) => (samplePolyline(c.pts, 0.002) as V3[]).map((q) => ({ q, r: c.r })));
 const BODY = G('body')!;
 const BONE = G('skeleton')!;
 // the trunk and limb muscles (muscles agent) are obstacles too: the strips must not merge into them
@@ -77,8 +81,7 @@ try {
   const mm = (await import('../../muscles')).musclesModule;
   const o = mm.build();
   const nodes = (o.solids ?? []).slice(0, 2).map((s: { node: unknown }) => s.node);
-  const resv = { tissue: () => 0, label: () => 0 };
-  SOFT_EXTRA.push(compile(S.union(...(nodes as never[])), resv as never));
+  SOFT_EXTRA.push(compile(S.union(...(nodes as never[])), RES0));
   console.error('trunk muscles loaded as obstacles');
 } catch (e) { console.error('no trunk muscles: ' + (e as Error).message.split('\n')[0]); }
 
@@ -88,6 +91,8 @@ const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const crs = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const perp = (v: V3, n: V3): V3 => nrm(add(v, n, -dot(v, n)));
+const lerp3 = (a: V3, b: V3, u: number): V3 => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+const mx = (p: V3): V3 => [-p[0], p[1], p[2]];
 const MM = 0.001;
 
 type P = CNode | null;
@@ -96,17 +101,23 @@ const pr = (n: CNode, c: V3, r: number): P => {
   const x = prune(n, b, 0.002);
   return typeof x === 'string' ? (x === 'FULL' ? n : null) : x;
 };
-/** Local evaluators around c (radius r). */
-/** Compiled unions of the strips generated so far (obstacles for strips that lie `under` them). */
+/** Compiled ribbons of the strips generated so far (obstacles for strips that lie `under` them). */
 const GEN = new Map<string, CNode>();
-const rowsNode = (rows: number[][]) => {
-  const ell = (r: number[]) => S.ellipsoid([r[0], r[1], r[2]], [r[9], r[10], r[11]], { m: [r[3], r[4], r[5], r[6], r[7], r[8], r[4] * r[8] - r[5] * r[7], r[5] * r[6] - r[3] * r[8], r[3] * r[7] - r[4] * r[6]] as never });
-  return compile(rows.length === 1 ? ell(rows[0]) : S.union(...rows.map(ell)), { tissue: () => 0, label: () => 0 } as never);
-};
-for (const [id, rows] of Object.entries(OLD)) if (rows.length) GEN.set(id, rowsNode(rows));
+/** The solid of one run as the module builds it (util.ts stripL): a ribbon, or a skin band cut by its outline. */
+const BODY_HULL = S.union(buildHead(), buildTrunk());
+function runNode(rows: number[][], band?: [number, number]) {
+  if (!band) return ribbonNode(rows);
+  const h = pruneTo(BODY_HULL, runBox(rows, band[1] / 1000 + 0.004), 0.002);
+  if (!h) throw new Error('no hull at a band');
+  return bandNode(rows, h, band[0] / 1000, band[1] / 1000);
+}
+const BANDS = new Map(STRIPS.map((s) => [s.id, s.band]));
+const runsNode = (runs: number[][][], band?: [number, number]) => compile(S.union(...runs.map((r) => runNode(r, band))), RES0);
+for (const [id, runs] of Object.entries(OLD)) if (runs.length) GEN.set(id, runsNode(runs, BANDS.get(id)));
 let UNDER: CNode[] = [];
 let USE_WALLS = true;
 let EXTRA_NOW = EXTRA_CLR;
+/** Local evaluators around c (radius r): bone, hull, soft obstacles (signed clearance-adjusted). */
 function local(c: V3, r: number, clrV = 0.0016) {
   const h = pr(hull, c, r);
   const soft = SOFT.map((n) => pr(n, c, r)).filter(Boolean) as CNode[];
@@ -123,17 +134,29 @@ function local(c: V3, r: number, clrV = 0.0016) {
       SOFT.forEach((n, i) => { const d = evalD(n, p[0], p[1], p[2]); if (d < v) { v = d; w = names[i]; } });
       if (USE_WALLS) { const d = evalD(BODY, p[0], p[1], p[2]) + Math.max(0, clrV - 0.0011); if (d < v) { v = d; w = 'body'; } }
       [...SOFT_EXTRA, ...UNDER].forEach((n) => { const e = evalD(n, p[0], p[1], p[2]) + clrV - EXTRA_NOW; if (e < v) { v = e; w = 'muscle'; } });
-      { const e = evalD(CORR, p[0], p[1], p[2]) + clrV - CORR_CLR; if (e < v) { v = e; w = 'muscle'; } }
-      const full = w === 'lumens' ? A.lumens : w === 'muscle' ? null : A.layers[w as 'body'].root;
+      { const e = evalD(CORR, p[0], p[1], p[2]) + clrV - CORR_CLR; if (e < v) { v = e; w = 'corridor'; } }
+      const full = w === 'lumens' ? A.lumens : w === 'muscle' || w === 'corridor' ? null : A.layers[w as 'body'].root;
       const lab = full ? A.labels[evalInfo(full as CNode, p[0], p[1], p[2]).lid]?.key : '';
       return `${w}:${lab}:${(v * 1000).toFixed(2)}`;
     },
-    soft: (p: V3) => { let v = 1; for (const n of soft) { const d = evalD(n, p[0], p[1], p[2]); if (d < v) v = d; } if (body && USE_WALLS) { const d = evalD(body, p[0], p[1], p[2]) + Math.max(0, clrV - 0.0011); if (d < v) v = d; } for (const n of extra) { const d = evalD(n, p[0], p[1], p[2]) + clrV - EXTRA_NOW; if (d < v) v = d; } if (corr) { const d = evalD(corr, p[0], p[1], p[2]) + clrV - CORR_CLR; if (d < v) v = d; } return v; },
+    soft: (p: V3) => {
+      let v = 1;
+      for (const n of soft) { const d = evalD(n, p[0], p[1], p[2]); if (d < v) v = d; }
+      if (body && USE_WALLS) { const d = evalD(body, p[0], p[1], p[2]) + Math.max(0, clrV - 0.0011); if (d < v) v = d; }
+      for (const n of extra) { const d = evalD(n, p[0], p[1], p[2]) + clrV - EXTRA_NOW; if (d < v) v = d; }
+      if (corr) { const d = evalD(corr, p[0], p[1], p[2]) + clrV - CORR_CLR; if (d < v) v = d; }
+      return v;
+    },
   };
 }
+type Loc = ReturnType<typeof local>;
 function cast(p: V3, dir: V3): V3 | null {
   const d0 = nrm(dir);
-  const o = add(p, d0, -0.08);
+  // start on the nearest outside point behind p (a far start may lie inside another part of the body)
+  let back = 0.004;
+  while (back < 0.08) { const o = add(p, d0, -back); if (evalD(hull, o[0], o[1], o[2]) > 0.0005) break; back += 0.002; }
+  if (back >= 0.08) return null;
+  const o = add(p, d0, -back);
   let s = 0;
   for (let k = 0; k < 800 && s < 0.2; k++) {
     const q = add(o, d0, s);
@@ -154,37 +177,42 @@ function toLevel(p: V3, lvl: number): V3 {
   }
   return q;
 }
-
-// unit-sphere sample directions in blob coordinates (u around, v latitude)
-/** Unit-sphere sample directions in blob coordinates (u around, v latitude), dense enough that the surface
- *  samples of a blob of size r are ≤ ~1.5 mm apart (a thin nerve must not slip between them). */
-function sphere(nu0: number, nv: number): V3[] {
-  const out: V3[] = [];
-  for (let iv = -nv; iv <= nv; iv++) {
-    const v = (iv / (nv + 0.5)) * (Math.PI / 2);
-    const nu = Math.max(8, Math.round(nu0 * Math.cos(v) + 4));
-    for (let iu = 0; iu < nu; iu++) { const u = (iu / nu) * 2 * Math.PI; out.push([Math.cos(v) * Math.cos(u), Math.cos(v) * Math.sin(u), Math.sin(v)]); }
+/** Smooth a per-station array along the line (closed: wrap around). */
+function smoothArr(v: number[], closed: boolean, passes = 2, keepMin = false): number[] {
+  let a = v.slice();
+  const n = a.length;
+  for (let p = 0; p < passes; p++) {
+    const b = a.slice();
+    for (let i = 0; i < n; i++) {
+      const g = (j: number) => a[closed ? (j + n) % n : Math.max(0, Math.min(n - 1, j))];
+      const s = (g(i - 2) + 2 * g(i - 1) + 3 * g(i) + 2 * g(i + 1) + g(i + 2)) / 9;
+      b[i] = keepMin ? Math.min(a[i], s) : s;
+    }
+    a = b;
   }
-  out.push([0, 0, 1], [0, 0, -1]);
-  return out;
+  return a;
 }
-const SPH_CACHE = new Map<string, V3[]>();
-function sph(r: V3): V3[] {
-  const R = Math.max(r[0], r[1]);
-  const nu = Math.min(96, Math.max(24, Math.ceil((2 * Math.PI * R) / 0.0012)));
-  const nv = Math.min(14, Math.max(3, Math.ceil((Math.PI * R) / 2 / 0.0012)));
-  const key = `${nu}/${nv}`;
-  let s = SPH_CACHE.get(key);
-  if (!s) SPH_CACHE.set(key, (s = sphere(nu, nv)));
-  return s;
-}
-const SPH = sphere(24, 3);
-
-interface Blob { c: V3; ex: V3; ey: V3; ez: V3; r: V3 }
-const surf = (b: Blob, s: V3): V3 => add(add(add(b.c, b.ex, s[0] * b.r[0]), b.ey, s[1] * b.r[1]), b.ez, s[2] * b.r[2]);
 
 const report: string[] = [];
-const out: Record<string, number[][]> = { ...OLD };
+const out: Record<string, number[][][]> = { ...OLD };
+const SKIN = 5.0 * MM;          // the surface stays at hull ≤ −SKIN
+const OD_MIN = 5.12 * MM;       // shallowest outer face the placement uses
+const RMAX = 0.060;             // flattest sheet across
+
+interface St {
+  q: V3; n: V3; tg: V3; e: V3; dir: V3; deep: boolean;
+  od: number; t: number; a: number; rb: number; rbMax: number;
+  innerTight: boolean; drop: boolean;
+  /** Effective radius across (regularised, see rbAll) and the rotation rate of the normal along the line (1/m). */
+  rbE: number; kap: number; rbCap: number;
+  /** Normal of the sheet: the station normal made perpendicular to the mid-surface line (rows, sweeps). */
+  nP: V3;
+}
+
+/** Slope limit of the radius across along the line (|Δrb| per metre of the line). */
+const RB_SLOPE = 0.5;
+/** The radius across stays ≤ RB_FOLD / (rotation rate of the normal along the line): the inner sweep never folds. */
+const RB_FOLD = 0.8;
 
 for (const st of STRIPS) {
   if (only && !only.includes(st.id)) continue;
@@ -192,244 +220,429 @@ for (const st of STRIPS) {
   UNDER = (st.under ?? []).map((id) => GEN.get(id)).filter(Boolean) as CNode[];
   USE_WALLS = st.walls !== false;
   EXTRA_NOW = st.trunkClr !== undefined ? st.trunkClr / 1000 : EXTRA_CLR;
+  const closed = !!st.closed;
   const n0 = st.pts.length;
   const arr = (v: number | number[] | undefined, d: number) => (v === undefined ? st.pts.map(() => d) : typeof v === 'number' ? st.pts.map(() => v) : v);
   const W = arr(st.w, 8), T = arr(st.t, 1.5), DP = arr(st.depth, 5.6);
   const D0 = st.dirs ?? st.pts.map(() => st.dir ?? [0, 0, -1] as V3);
-  const k = stripK(st);
-  const DSK = (5.0 + k * 1000 / 4 + 0.1) * MM;
+  const MD = typeof st.mode === 'object' ? st.mode : st.pts.map(() => st.mode ?? 'skin');
   const clr = (st.clr ?? 1.6) * MM;
   const minT = (st.minT ?? 1.0) * MM;
-  const step = (st.step ?? 6) * MM, across = (st.across ?? 40) * MM;
-  // dense centre line with attributes (Catmull-Rom on the points, linear attributes)
-  const segs = st.closed ? n0 : n0 - 1;
-  const dense: { p: V3; w: number; t: number; d: number; dir: V3; deep: boolean }[] = [];
-  const MD = typeof st.mode === 'object' ? st.mode : st.pts.map(() => st.mode ?? 'skin');
-  const NS = 24;
-  const at = (i: number) => st.closed ? st.pts[((i % n0) + n0) % n0] : st.pts[Math.max(0, Math.min(n0 - 1, i))];
+  const aMin = (st.minW ?? 2.0) * MM / 2;
+  const step = (st.step ?? 2.5) * MM;
+  const BAND = st.band;
+  const VIS = st.visible !== false && !BAND;
+  // dense centre line with attributes (Catmull–Rom on the points, linear attributes), cast onto the skin
+  const segs = closed ? n0 : n0 - 1;
+  const NS = 48;
+  const at = (i: number) => closed ? st.pts[((i % n0) + n0) % n0] : st.pts[Math.max(0, Math.min(n0 - 1, i))];
+  const dense: { q: V3; w: number; t: number; d: number; dir: V3; deep: boolean }[] = [];
   for (let i = 0; i < segs; i++) {
     const p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
     const j = (i + 1) % n0;
-    for (let s = 0; s < NS || (!st.closed && i === segs - 1 && s === NS); s++) {
+    for (let s = 0; s < NS || (!closed && i === segs - 1 && s === NS); s++) {
       const u = s / NS, u2 = u * u, u3 = u2 * u;
       const p = [0, 1, 2].map((c) => 0.5 * (2 * p1[c] + (-p0[c] + p2[c]) * u + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * u2 + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * u3)) as V3;
       const L = (a: number[]) => a[i] * (1 - u) + a[j] * u;
       const da = nrm(D0[i] as V3), db = nrm(D0[j] as V3);
-      dense.push({ p, w: L(W), t: L(T), d: L(DP), deep: (MD[u < 0.5 ? i : j]) === 'deep', dir: nrm([da[0] * (1 - u) + db[0] * u, da[1] * (1 - u) + db[1] * u, da[2] * (1 - u) + db[2] * u]) });
-      if (n0 === 1) break;
+      const dir = nrm(lerp3(da, db, u));
+      const q = cast(p, dir);
+      if (q) dense.push({ q, w: L(W), t: L(T), d: L(DP), deep: MD[u < 0.5 ? i : j] === 'deep', dir });
     }
   }
-  // stations every `step` along the (pre-cast) centre line
+  // stations every `step` along the skin
   const cum = [0];
-  for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(...sub(dense[i].p, dense[i - 1].p)));
-  const Ltot = cum[cum.length - 1] + (st.closed ? Math.hypot(...sub(dense[0].p, dense[dense.length - 1].p)) : 0);
-  const nSt = st.closed ? Math.max(3, Math.round(Ltot / step)) : Math.max(1, Math.round(Ltot / step)) + 1;
-  const stations = [] as typeof dense;
+  for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(...sub(dense[i].q, dense[i - 1].q)));
+  const Ltot = cum[cum.length - 1] + (closed ? Math.hypot(...sub(dense[0].q, dense[dense.length - 1].q)) : 0);
+  const nSt = closed ? Math.max(6, Math.round(Ltot / step)) : Math.max(1, Math.round(Ltot / step)) + 1;
+  const sts: St[] = [];
   for (let s = 0; s < nSt; s++) {
-    const L = st.closed ? (s / nSt) * Ltot : nSt === 1 ? 0 : (s / (nSt - 1)) * Ltot;
-    let i = 0; while (i < cum.length - 1 && cum[i + 1] < L) i++;
-    stations.push(dense[Math.min(i, dense.length - 1)]);
+    const L = closed ? (s / nSt) * Ltot : nSt === 1 ? 0 : (s / (nSt - 1)) * Ltot;
+    let i = 0; while (i < cum.length - 2 && cum[i + 1] < L) i++;
+    const j = Math.min(dense.length - 1, i + 1);
+    const u = cum[j] > cum[i] ? Math.max(0, Math.min(1, (L - cum[i]) / (cum[j] - cum[i]))) : 0;
+    const A0 = dense[i], A1 = dense[j];
+    const q = lerp3(A0.q, A1.q, u);
+    const qq = cast(q, A0.dir) ?? q;
+    sts.push({
+      q: qq, n: [0, 0, 1], tg: [0, 1, 0], e: [1, 0, 0], dir: A0.dir, deep: A0.deep,
+      od: (A0.d + (A1.d - A0.d) * u) * MM, t: (A0.t + (A1.t - A0.t) * u) * MM, a: (A0.w + (A1.w - A0.w) * u) * MM / 2,
+      rb: RMAX, rbMax: RMAX, innerTight: false, drop: false, rbE: RMAX, kap: 0, rbCap: RMAX, nP: [0, 0, 1],
+    });
   }
-  // cast the station centres
-  const C = stations.map((s) => cast(s.p, s.dir));
-  const notes: string[] = [];
-  const blobs: Blob[] = [];
-  const realStep: number[] = stations.map((_, i) => {
-    const a = C[i], b = C[st.closed ? (i + 1) % nSt : Math.min(nSt - 1, i + 1)], c = C[st.closed ? (i - 1 + nSt) % nSt : Math.max(0, i - 1)];
-    if (!a) return step;
-    const d1 = b ? Math.hypot(...sub(b, a)) : 0, d2 = c ? Math.hypot(...sub(c, a)) : 0;
-    return Math.max(d1, d2, step * 0.5);
+  const N = sts.length;
+  const idx = (i: number) => closed ? (i + N) % N : Math.max(0, Math.min(N - 1, i));
+  // smoothed normals and the frame
+  // the sheet normal: the skin normal, or the cast direction reversed (`normal: 'cast'`: the sheet lies across the
+  // cast — in the lips the skin normal turns with the curl of the lip)
+  const n1 = sts.map((s) => st.normal === 'cast' ? nrm([-s.dir[0], -s.dir[1], -s.dir[2]]) : nrm(gradient(hull, s.q[0], s.q[1], s.q[2])));
+  sts.forEach((s, i) => {
+    let v: V3 = [0, 0, 0];
+    for (let k = -2; k <= 2; k++) v = add(v, n1[idx(i + k)], 3 - Math.abs(k));
+    s.n = nrm(v);
   });
-  for (let i = 0; i < nSt; i++) {
-    const s = stations[i], q0 = C[i];
-    if (!q0) { notes.push(`s${i}:miss`); continue; }
-    const iN = st.closed ? (i + 1) % nSt : Math.min(nSt - 1, i + 1), iP = st.closed ? (i - 1 + nSt) % nSt : Math.max(0, i - 1);
-    const n0v = nrm(gradient(hull, q0[0], q0[1], q0[2]));
-    const qa = C[iN] ?? stations[iN].p, qb = C[iP] ?? stations[iP].p;
-    const al = perp(sub(qa, qb), n0v);
-    const ex0 = nrm(crs(al, n0v));
-    const m = Math.max(1, Math.ceil(s.w * MM / across - 0.15));
-    const wj = (s.w * MM) / m;
-    const end = !st.closed && (i === 0 || i === nSt - 1);
-    for (let j = 0; j < m; j++) {
-      const o = (j + 0.5) * wj - (s.w * MM) / 2;
-      const q = m === 1 ? q0 : cast(add(s.p, ex0, o), s.dir);
-      if (!q) { notes.push(`s${i}j${j}:miss`); continue; }
-      let lvl = s.d * MM + s.t * MM / 2;
-      const nq = nrm(gradient(hull, q[0], q[1], q[2]));
-      let tt = s.t * MM;
-      let c: V3, ez: V3;
-      if (s.deep) {
-        // along the cast direction: the outer face at the skin limit or deeper, the inner face on the first
-        // structure beneath (bone: 0.3 mm into it; soft: at the clearance); thickness axis = the cast direction
-        const Lq = local(q, 0.04, clr);
-        const dc = nrm(s.dir);
-        let uo = 0.002;
-        for (; uo < 0.03; uo += 0.0001) { const p = add(q, dc, uo); if (Lq.H(p) <= -(DSK + 0.0002)) break; }
-        let u = uo;
-        for (; u < uo + 0.03; u += 0.0002) { const p = add(q, dc, u); if (Lq.soft(p) < clr + 0.0002 || Lq.B(p) < -0.0003) break; }
-        const outer = Math.max(uo, u - tt);
-        tt = Math.max(minT, u - outer);
-        c = add(q, dc, outer + tt / 2);
-        ez = [-dc[0], -dc[1], -dc[2]];
-      } else {
-        c = toLevel(add(q, nq, -lvl), lvl);
-        ez = nrm(gradient(hull, c[0], c[1], c[2]));
+  sts.forEach((s, i) => {
+    const a = sts[idx(i + 1)].q, b = sts[idx(i - 1)].q;
+    s.tg = N > 1 ? perp(sub(a, b), s.n) : perp([0, 1, 0], s.n);
+    s.e = nrm(crs(s.tg, s.n));
+  });
+
+  // initial placement: depth of the outer face and thickness
+  for (const s of sts) {
+    if (BAND) { s.od = BAND[0] * MM; s.t = (BAND[1] - BAND[0]) * MM; continue; }
+    const Lq = local(s.q, s.a + s.od + s.t + 0.012, clr);
+    if (s.deep) {
+      // along the cast direction: the outer face at the skin limit or deeper, the inner face on the first structure
+      // beneath (bone: 0.3 mm into it; soft: at the clearance)
+      const dc = nrm(s.dir);
+      const cosn = Math.max(0.3, -dot(dc, s.n));
+      let uo = 0.002;
+      for (; uo < 0.03; uo += 0.0001) { const p = add(s.q, dc, uo); if (Lq.H(p) <= -(OD_MIN + 0.0001)) break; }
+      let u = uo;
+      for (; u < uo + 0.03; u += 0.0001) { const p = add(s.q, dc, u); if (Lq.soft(p) < clr + 0.0002 || Lq.B(p) < -0.0003) break; }
+      const outer = Math.max(uo, u - s.t / cosn);
+      s.t = Math.max(minT, (u - outer) * cosn);
+      s.od = Math.max(OD_MIN, outer * cosn);
+    } else if (VIS) {
+      // keep the sheet above the bone where the soft tissue allows it: bone depth under the station (median of
+      // samples across the strip)
+      const bd: number[] = [];
+      for (const u of [-0.8, -0.4, 0, 0.4, 0.8]) {
+        const q = cast(add(s.q, s.e, u * s.a), s.dir) ?? s.q;
+        let d = 0.0005;
+        for (; d < 0.03; d += 0.0001) { const p = add(q, s.n, -d); if (Lq.B(p) < 0) break; }
+        bd.push(d);
       }
-      const ey = perp(al, ez), exv = crs(ey, ez);
-      const rx = m === 1 ? (s.w * MM) / 2 : wj / 2 * 1.5;
-      const ry = realStep[i] * (end ? 1.0 : 1.4);
-      blobs.push({ c, ex: exv, ey, ez, r: [rx, Math.max(ry, tt), tt / 2] });
+      bd.sort((x, y) => x - y);
+      const b = bd[1];
+      const room = b - OD_MIN - 0.0001;
+      if (room >= s.t) s.od = Math.max(OD_MIN, Math.min(s.od, b - s.t - 0.0001));
+      else { s.t = Math.max(minT, room); s.od = OD_MIN; }
     }
+    s.od = Math.max(OD_MIN, s.od);
   }
-  // per-blob fit: the largest blob (in-plane scale first, then thickness) that fits at the smallest offset
-  // along its normal
-  const fitted: Blob[] = [];
-  let thin = 0, shrunk = 0, dropped = 0, pushed = 0, searched = 0;
-  const offs: number[] = [0];
-  for (let o = 0.0002; o <= 0.0040001; o += 0.0002) offs.push(-o, o);
-  type Loc = ReturnType<typeof local>;
-  // visibility: the outer face (upper samples) above the bone, so that the muscle is not hidden in the skull
-  const VIS = st.visible !== false && !(typeof st.mode === 'object' ? st.mode.includes('deep') : st.mode === 'deep');
-  const fits = (t: Blob, Lc: Loc, vis = false) => {
-    const R = Math.max(...t.r);
-    for (const cp of CORR_PTS) {
-      const dx = cp.q[0] - t.c[0], dy = cp.q[1] - t.c[1], dz = cp.q[2] - t.c[2];
-      if (dx * dx + dy * dy + dz * dz > (R + cp.r + 0.004) ** 2) continue;
-      if (ellD(t, cp.q) < cp.r + CORR_CLR + k * 0.75 + 0.0001) return false;
+  // across radius: fitted at the mid-surface level; ≤ 0.7 × the convex radius along the line
+  const mid = (s: St) => add(s.q, s.n, -(s.od + s.t / 2));
+  for (const s of sts) {
+    const L = s.od + s.t / 2;
+    const span = Math.max(s.a, 0.005); // a wider chord: the sagitta of a narrow strip is lost in the noise
+    const pts = [-1, 1].map((u) => { const q = cast(add(s.q, s.e, u * span), s.dir); return q ? toLevel(add(q, nrm(gradient(hull, q[0], q[1], q[2])), -L), L) : null; });
+    const c0 = toLevel(mid(s), L);
+    let rb = RMAX;
+    if (pts[0] && pts[1]) {
+      const m = lerp3(pts[0], pts[1], 0.5), h = Math.hypot(...sub(pts[1], pts[0])) / 2, sg = dot(sub(c0, m), s.n);
+      if (sg > 1e-5) rb = Math.min(RMAX, (h * h + sg * sg) / (2 * sg));
     }
-    const SP = sph(t.r);
-    for (const sv of SP) { const p = surf(t, sv); if (Lc.H(p) + DSK > 0 || Lc.soft(p) < clr) return false; }
-    if (vis) for (const sv of SP) { if (sv[2] <= 0.6) continue; const p = surf(t, sv); if (Lc.B(p) < 0.0002) return false; }
-    return true;
+    s.rb = rb;
+  }
+  sts.forEach((s, i) => {
+    if (N < 3) return;
+    const a = mid(sts[idx(i - 2)]), b = mid(s), c = mid(sts[idx(i + 2)]);
+    if (!closed && (i < 2 || i > N - 3)) return;
+    const m = lerp3(a, c, 0.5), h = Math.hypot(...sub(c, a)) / 2, sg = dot(sub(b, m), s.n);
+    if (sg > 1e-5) s.rbMax = Math.min(RMAX, 0.7 * (h * h + sg * sg) / (2 * sg));
+  });
+  {
+    const rbMax = smoothArr(sts.map((s) => s.rbMax), closed, 2, true);
+    const rb = smoothArr(sts.map((s) => s.rb), closed, 6);
+    const od = smoothArr(sts.map((s) => s.od), closed, 2);
+    const t = smoothArr(sts.map((s) => s.t), closed, 2);
+    sts.forEach((s, i) => { s.rbMax = rbMax[i]; s.rb = Math.min(rb[i], rbMax[i]); if (!BAND) { s.od = Math.max(OD_MIN, od[i]); s.t = Math.max(minT, t[i]); } });
+  }
+  /**
+   * Effective radii across (s.rbE): the fitted radius, flat enough for the width (≥ 1.15 a), capped where the
+   * normal turns away along the line (≤ RB_FOLD / rate: the inner sweep D = C − rb·n never folds back onto the
+   * sheet), then slope-limited along the line (|Δrb| ≤ RB_SLOPE × distance, both directions: a jump of the radius
+   * would let the inner sweep of one station hollow out its neighbours), never below t/2 + 1.5 mm.
+   */
+  const rbAll = () => {
+    const r = sts.map((s) => {
+      let v = Math.max(s.rb, s.a * 1.15, s.t / 2 + 0.003);
+      if (s.kap > 1e-6) v = Math.min(v, RB_FOLD / s.kap);
+      return Math.max(Math.min(v, s.rbCap), s.t / 2 + 0.0015, 0.004);
+    });
+    const dist = (i: number, j: number) => Math.hypot(...sub(sts[i].q, sts[j].q));
+    for (let pass = 0; pass < (closed ? 3 : 1); pass++) {
+      for (let i = 1; i < N + (closed ? 1 : 0); i++) { const a = idx(i - 1), b = idx(i); r[b] = Math.min(r[b], r[a] + RB_SLOPE * dist(a, b)); }
+      for (let i = N - 2; i >= (closed ? -1 : 0); i--) { const a = idx(i + 1), b = idx(i); r[b] = Math.min(r[b], r[a] + RB_SLOPE * dist(a, b)); }
+    }
+    sts.forEach((s, i) => { s.rbE = Math.max(r[i], s.t / 2 + 0.0015, 0.004); });
   };
-  /** Fit one blob; when it cannot fit (even 15 % smaller), split it into 2 × 2 overlapping halves (2 levels). */
-  const fitBlob = (b0: Blob, Lc: Loc, level: number): Blob[] => {
-    const tf = [1, 0.85, 0.7, 0.55, 0.4].map((f) => Math.max(minT / 2, b0.r[2] * f)).filter((v, i, a) => a.indexOf(v) === i);
-    for (const vis of VIS ? [true, false] : [false]) for (const sc of [1, 0.85]) {
-      if (b0.r[0] * sc < 0.0011 || b0.r[1] * sc < 0.0013) break;
-      for (const rz of tf) for (const o of offs) {
-        const t: Blob = { ...b0, c: add(b0.c, b0.ez, o), r: [b0.r[0] * sc, b0.r[1] * sc, rz] };
-        if (fits(t, Lc, vis)) { if (sc < 1) shrunk++; if (rz < b0.r[2]) thin++; if (o !== 0) pushed++; if (vis) visible++; return [t]; }
+  /**
+   * Frame of the sweeps: the sheet normal nP ⟂ the mid-surface line (where the depth changes along the line the
+   * station normal leans along it: the inner sweep of a neighbour would come nearer than rb and hollow the sheet
+   * out), and how fast nP turns away along the line (diverging normals: the offset line D = C − rb·nP folds where
+   * rb exceeds 1 / rate; the largest over ±2 stations).
+   */
+  const frameAll = () => {
+    const C = sts.map((s) => mid(s));
+    sts.forEach((s, i) => {
+      const j0 = idx(i - 1), j1 = idx(i + 1);
+      s.nP = N > 1 && j0 !== j1 ? perp(s.n, nrm(sub(C[j1], C[j0]))) : s.n;
+    });
+    const k0 = sts.map((s, i) => {
+      const j0 = idx(i - 1), j1 = idx(i + 1);
+      if (N < 3 || j0 === j1) return 0;
+      const T = sub(C[j1], C[j0]), ds = Math.hypot(...T);
+      return ds > 1e-6 ? Math.max(0, dot(sub(sts[j1].nP, sts[j0].nP), T) / (ds * ds)) : 0;
+    });
+    sts.forEach((s, i) => { s.kap = Math.max(...[-2, -1, 0, 1, 2].map((k) => k0[idx(i + k)])); });
+  };
+  frameAll();
+  rbAll();
+  const rbOf = (s: St) => s.rbE;
+  const rowOf = (s: St): number[] => {
+    const c = add(s.q, s.n, -(s.od + s.t / 2));
+    return [...c, ...s.nP, s.a, s.t, rbOf(s)];
+  };
+  /** Runs of the live stations (closed and whole: one run with the first row repeated). */
+  const runsOf = (): { rows: number[][]; ids: number[] }[] => {
+    const live = sts.map((s) => !s.drop && s.a >= 0.0006);
+    if (closed && live.every(Boolean)) { const ids = [...sts.keys(), 0]; return [{ rows: ids.map((i) => rowOf(sts[i])), ids }]; }
+    const runs: number[][] = [];
+    let cur: number[] = [];
+    const start = closed ? Math.max(0, live.indexOf(false)) : 0;
+    for (let k = 0; k < N; k++) {
+      const i = closed ? (start + k) % N : k;
+      if (live[i]) cur.push(i); else { if (cur.length) runs.push(cur); cur = []; }
+    }
+    if (cur.length) runs.push(cur);
+    return runs.filter((r) => r.length >= 2).map((ids) => ({ rows: ids.map((i) => rowOf(sts[i])), ids }));
+  };
+  // local evaluators per station (both sides), reused by the rounds
+  const LOC = sts.map((s) => local(s.q, s.a + s.od + s.t + 0.009, clr));
+  const LOCM = sts.map((s) => local(mx(s.q), s.a + s.od + s.t + 0.009, clr));
+  interface Smp { p: V3; w: { i: number; f: number }[]; kind: 'out' | 'in' | 'edge'; u: number; cap?: boolean }
+  /** Surface samples of a run: both faces across, the edges, the rounded ends. */
+  const samples = (ids: number[], isClosed: boolean): Smp[] => {
+    const out: Smp[] = [];
+    const R = ids.map((i) => sts[i]);
+    const push = (c: V3, n: V3, e: V3, a: number, t: number, rb: number, w: { i: number; f: number }[]) => {
+      const D = add(c, n, -rb);
+      const nu = Math.max(3, 2 * Math.ceil(a / 0.0008) + 1);
+      for (let k = 0; k < nu; k++) {
+        const x = (-1 + (2 * k) / (nu - 1)) * a * 0.97;
+        const th = Math.asin(Math.max(-1, Math.min(1, x / rb)));
+        const dirv = nrm(add(add([0, 0, 0], n, Math.cos(th)), e, Math.sin(th)));
+        const u = x / a;
+        out.push({ p: add(D, dirv, rb + t / 2), w, kind: 'out', u }, { p: add(D, dirv, rb - t / 2), w, kind: 'in', u });
+      }
+      for (const sg of [-1, 1]) {
+        const th = Math.asin(Math.max(-1, Math.min(1, (sg * a) / rb)));
+        const dirv = nrm(add(add([0, 0, 0], n, Math.cos(th)), e, Math.sin(th)));
+        out.push({ p: add(D, dirv, rb), w, kind: 'edge', u: sg });
+      }
+    };
+    const segN = isClosed ? R.length : R.length - 1;
+    for (let k = 0; k < R.length; k++) {
+      const s = R[k];
+      push(add(s.q, s.n, -(s.od + s.t / 2)), s.nP, nrm(crs(s.tg, s.nP)), s.a, s.t, rbOf(s), [{ i: ids[k], f: 1 }]);
+      if (k < segN) {
+        const s2 = R[(k + 1) % R.length];
+        for (const u of [1 / 3, 2 / 3]) {
+          const n = nrm(lerp3(s.n, s2.n, u)), nP = nrm(lerp3(s.nP, s2.nP, u)), e = nrm(crs(nrm(lerp3(s.tg, s2.tg, u)), nP));
+          const od = s.od + (s2.od - s.od) * u, t = s.t + (s2.t - s.t) * u, a = s.a + (s2.a - s.a) * u, rb = rbOf(s) + (rbOf(s2) - rbOf(s)) * u;
+          const q = lerp3(s.q, s2.q, u);
+          push(add(q, n, -(od + t / 2)), nP, e, a, t, rb, [{ i: ids[k], f: 1 - u }, { i: ids[(k + 1) % R.length], f: u }]);
+        }
       }
     }
-    if (level >= MAXLEVEL || b0.r[0] * 0.6 < 0.0011 || b0.r[1] * 0.6 < 0.0013) {
-      dropped++;
-      if (process.env.DEBUG === st.id || process.env.DEBUG === '*') {
-        let worst = 0, at: V3 = b0.c, zs = 0;
-        for (const sv of SPH) { const p = surf(b0, sv); const d = clr - Lc.soft(p); if (d > worst) { worst = d; at = p; zs = sv[2]; } }
-        console.error(`  ${st.id} drop L${level} c0 ${b0.c.map((v) => (v * 1000).toFixed(1))} r ${b0.r.map((v) => (v * 1000).toFixed(1))} H(c0) ${(Lc.H(b0.c) * 1000).toFixed(1)} soft ${(worst * 1000).toFixed(2)} z ${zs.toFixed(2)} ${Lc.who(at)}`);
+    if (!isClosed) for (const end of [0, R.length - 1]) {
+      const s = R[end];
+      const tout = end === 0 ? s.tg.map((v) => -v) as V3 : s.tg;
+      const c = add(s.q, s.n, -(s.od + s.t / 2));
+      for (let k = 1; k < 8; k++) {
+        const ph = (k / 8) * Math.PI;
+        const dv = nrm(add(add([0, 0, 0], s.e, Math.cos(ph)), tout, Math.sin(ph)));
+        for (const r of [s.a * 0.5, s.a * 0.85]) {
+          const m = add(c, dv, r);
+          out.push({ p: add(m, s.n, s.t / 2), w: [{ i: ids[end], f: 1 }], kind: 'out', u: r / s.a, cap: true }, { p: add(m, s.n, -s.t / 2), w: [{ i: ids[end], f: 1 }], kind: 'in', u: r / s.a, cap: true });
+        }
+        out.push({ p: add(c, dv, s.a), w: [{ i: ids[end], f: 1 }], kind: 'edge', u: 1, cap: true });
       }
-      return [];
-    }
-    split++;
-    const out: Blob[] = [];
-    const lvlH = Lc.H(b0.c);
-    for (const ia of [-1, 1]) for (const ja of [-1, 1]) {
-      let c = add(add(b0.c, b0.ex, ia * b0.r[0] * 0.5), b0.ey, ja * b0.r[1] * 0.5);
-      let ez = b0.ez;
-      if (!deepStrip) { c = toLevel(c, -lvlH); ez = nrm(gradient(hull, c[0], c[1], c[2])); }
-      const ey = perp(b0.ey, ez), ex = crs(ey, ez);
-      out.push(...fitBlob({ c, ex, ey, ez, r: [b0.r[0] * 0.6, b0.r[1] * 0.6, b0.r[2]] }, Lc, level + 1));
     }
     return out;
   };
-  let split = 0, visible = 0;
-  const MAXLEVEL = Number(process.env.MAXLEVEL ?? 1);
-  const deepStrip = (typeof st.mode === 'object' ? st.mode.includes('deep') : st.mode === 'deep');
-  for (const b0 of blobs) {
-    const Lc = local(b0.c, Math.max(...b0.r) + 0.008, clr);
-    const got = fitBlob(b0, Lc, 0);
-    searched += got.length;
-    fitted.push(...got);
-  }
-  // drop blobs that lie wholly inside the others (no change of the shape, fewer leaves)
-  {
-    const res0 = { tissue: () => 0, label: () => 0 };
-    const nodes = fitted.map((b) => compile(S.ellipsoid(b.c, b.r, { m: [...b.ex, ...b.ey, ...b.ez] as never }), res0 as never));
-    const alive = fitted.map(() => true);
-    const order = fitted.map((_, i) => i).sort((a, b2) => fitted[a].r[0] * fitted[a].r[1] * fitted[a].r[2] - fitted[b2].r[0] * fitted[b2].r[1] * fitted[b2].r[2]);
-    let removed = 0;
-    for (const i of order) {
-      const b = fitted[i], R = Math.max(...b.r);
-      const near = fitted.map((o, j) => j).filter((j) => j !== i && alive[j] && Math.hypot(...sub(fitted[j].c, b.c)) < R + Math.max(...fitted[j].r));
-      if (!near.length) continue;
-      let hidden = true;
-      for (const sv of sph(b.r)) {
-        const p = surf(b, sv);
-        let m = 1; for (const j of near) { const d = evalD(nodes[j], p[0], p[1], p[2]); if (d < m) m = d; }
-        if (m > -0.00015) { hidden = false; break; }
-      }
-      if (hidden) { alive[i] = false; removed++; }
-    }
-    if (removed) { const keep = fitted.filter((_, i) => alive[i]); fitted.splice(0, fitted.length, ...keep); notes.push(`hidden-${removed}`); }
-  }
-  // union verification (real surface of the smooth union) and repair
-  const res = { tissue: () => 0, label: () => 0 };
-  const ell = (b: Blob) => S.ellipsoid(b.c, b.r, { m: [...b.ex, ...b.ey, ...b.ez] as never });
-  let rep = 0, vSkin = 0, vSoft = 0;
-  for (; rep < 11 && fitted.length; rep++) {
-    const U = compile(fitted.length === 1 ? ell(fitted[0]) : S.smooth(k, ...fitted.map(ell)), res as never);
-    const bad = new Map<number, { skin: number; soft: number; z: number }>();
-    vSkin = 0; vSoft = 0;
-    fitted.forEach((b, bi) => {
-      const Lc = local(b.c, Math.max(...b.r) + 0.008, clr);
-      for (const s of sph(b.r)) {
-        let p = surf(b, s);
-        for (let it = 0; it < 3; it++) {
+  const verify = (fix: boolean) => {
+    frameAll();
+    rbAll();
+    const runs = runsOf();
+    const isClosedRun = (r: { ids: number[] }) => closed && r.ids.length === N + 1;
+    const viol = sts.map(() => ({ skin: 0, sin: 0, sout: 0, sedge: 0, corr: 0, narrow: 0, cap: 0, hole: 0 }));
+    let vSkin = 0, vSoft = 0, vCorr = 0, nS = 0;
+    const why: string[] = [];
+    const mids = sts.map((s) => add(s.q, s.n, -(s.od + s.t / 2)));
+    for (const run of runs) {
+      const U = compile(runNode(run.rows, BAND), RES0);
+      const ids = isClosedRun(run) ? run.ids.slice(0, -1) : run.ids;
+      // integrity: the sheet is solid at its stations (the middle and half way to the edges, on the arc across): a
+      // sweep of another station must not hollow it out (a skin band: only its outline counts)
+      if (!BAND) for (const i of ids) {
+        const s = sts[i], c = mids[i], D = add(c, s.nP, -s.rbE), e = nrm(crs(nrm(sub(mids[idx(i + 1)], mids[idx(i - 1)])), s.nP));
+        for (const x of [-0.5, 0, 0.5]) {
+          const th = Math.asin(Math.max(-1, Math.min(1, (x * s.a) / s.rbE)));
+          const p = add(D, nrm(add(add([0, 0, 0], s.nP, Math.cos(th)), e, Math.sin(th))), s.rbE);
           const d = evalD(U, p[0], p[1], p[2]);
-          if (Math.abs(d) < 0.000005) break;
+          if (d > -0.3 * s.t / 2) {
+            viol[i].hole = Math.max(viol[i].hole, d + s.t / 2);
+            if ((DEBUG === st.id || DEBUG === '*') && why.length < 40) {
+              let bj = -1, bd = Infinity;
+              for (const j of ids) { const Dj = add(mids[j], sts[j].nP, -sts[j].rbE); const dd = Math.hypot(...sub(p, Dj)) - sts[j].rbE; if (dd < bd) { bd = dd; bj = j; } }
+              why.push(`hole@s${i} x ${x} d ${(d * 1000).toFixed(2)} rb ${(s.rbE * 1000).toFixed(1)} a ${(s.a * 1000).toFixed(1)} kap ${(s.kap / 1000).toFixed(3)}/mm nearest-D s${bj} ${(bd * 1000).toFixed(2)} n ${s.n.map((v) => v.toFixed(2))} n${bj} ${sts[bj].n.map((v) => v.toFixed(2))}`);
+            }
+          }
+        }
+      }
+      for (const sm of samples(ids, isClosedRun(run))) {
+        let p = sm.p;
+        for (let it = 0; it < 4; it++) {
+          const d = evalD(U, p[0], p[1], p[2]);
+          if (Math.abs(d) < 0.000003) break;
           p = add(p, nrm(gradient(U, p[0], p[1], p[2])), -d);
         }
-        const dS = Lc.H(p) + 5.0 * MM + 0.00003;
-        const dF = clr - 0.00005 - Lc.soft(p);
-        if (dS > 0 || dF > 0) {
-          const e = bad.get(bi) ?? { skin: 0, soft: 0, z: 0 };
-          e.skin = Math.max(e.skin, dS); e.soft = Math.max(e.soft, dF); e.z += s[2];
-          bad.set(bi, e);
-          vSkin = Math.max(vSkin, dS); vSoft = Math.max(vSoft, dF);
+        if (Math.abs(evalD(U, p[0], p[1], p[2])) > 0.00005) continue;
+        nS++;
+        // a sample that the projection moved away from its station belongs to the nearest one
+        let i0 = sm.w.reduce((b, x) => (x.f > b.f ? x : b)).i;
+        if (Math.hypot(...sub(p, sm.p)) > 0.0003) {
+          let bd = Infinity;
+          for (const i of ids) { const c = mids[i]; const dd = (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2 + (c[2] - p[2]) ** 2; if (dd < bd) { bd = dd; i0 = i; } }
+          sm.w = [{ i: i0, f: 1 }];
+          const s0 = sts[i0], c0 = mids[i0];
+          const u = dot(sub(p, c0), s0.e) / s0.a, h = dot(sub(p, c0), s0.n);
+          sm.u = u; sm.cap = false;
+          sm.kind = Math.abs(u) > 0.95 ? 'edge' : h >= 0 ? 'out' : 'in';
+        }
+        for (const side of [1, -1]) {
+          const L = side > 0 ? LOC[i0] : LOCM[i0];
+          const q = side > 0 ? p : mx(p);
+          const dS = L.H(q) + SKIN;
+          const dF = clr - L.soft(q);
+          if (dS > 0 || dF > 0) {
+            if (DEBUG === st.id || DEBUG === '*') if (Math.max(dS, dF) > 0.0001 && why.length < 12) why.push(`${sm.kind}@s${i0}${side < 0 ? 'R' : ''} skin ${(dS * 1000).toFixed(2)} soft ${(dF * 1000).toFixed(2)} ${dF > 0 ? L.who(q) : ''}`);
+            for (const { i, f } of sm.w) {
+              const v = viol[i];
+              if (dS > 0) { if (sm.cap) v.cap = Math.max(v.cap, dS); else v.skin = Math.max(v.skin, dS * f); }
+              if (dF > 0) {
+                // near the edges an obstacle is avoided by narrowing the strip, in the middle by thinning / sinking it
+                const au = Math.abs(sm.u);
+                if (sm.kind === 'edge' || au > 0.7) { v.sedge = Math.max(v.sedge, dF * f); v.narrow = Math.max(v.narrow, (1 - Math.min(1, au)) * sts[i].a * 0.3 * f); }
+                else if (sm.kind === 'in') v.sin = Math.max(v.sin, dF * f); else v.sout = Math.max(v.sout, dF * f);
+              }
+            }
+            vSkin = Math.max(vSkin, dS); vSoft = Math.max(vSoft, dF);
+          }
         }
       }
-    });
-    if (!bad.size) break;
-    const keep: Blob[] = [];
-    if (rep === 9) { fitted.forEach((b, bi) => { if (!bad.has(bi)) keep.push(b); else dropped++; }); fitted.splice(0, fitted.length, ...keep); notes.push(`verify-dropped-${bad.size}`); continue; }
-    fitted.forEach((b, bi) => {
-      const e = bad.get(bi);
-      if (!e) { keep.push(b); return; }
-      if (e.skin > 0) { b.c = add(b.c, b.ez, -(e.skin * 1.2 + 0.00005)); keep.push(b); return; }
-      const dl = Math.min(e.soft / 2 + 0.00003, b.r[2] - minT / 2);
-      if (e.z < 0 && dl > 0.000005) { b.r[2] -= dl; b.c = add(b.c, b.ez, dl); keep.push(b); return; }
-      b.r[0] *= 0.85; b.r[1] *= 0.85;
-      if (b.r[0] > 0.0012 && b.r[1] > 0.0015) keep.push(b); else dropped++;
-    });
-    fitted.splice(0, fitted.length, ...keep);
-  }
-  // final corridor test after the repairs (validator-style, evaluated SDF from the centre lines)
-  {
-    const keep: Blob[] = [];
-    for (const b of fitted) {
-      let t = b, ok = false;
-      for (let i = 0; i < 4 && !ok; i++) {
-        const R = Math.max(...t.r);
-        ok = CORR_PTS.every((cp) => { const dd = Math.hypot(cp.q[0] - t.c[0], cp.q[1] - t.c[1], cp.q[2] - t.c[2]); return dd > R + cp.r + 0.004 || ellD(t, cp.q) >= cp.r + CORR_CLR + k * 0.75 + 0.0001; });
-        if (!ok) t = { ...t, r: [t.r[0] * 0.85, t.r[1] * 0.85, t.r[2]] };
+      // corridors as the validator measures them (evaluated SDF from their centre lines, both sides): the nearest
+      // surface point of the ribbon says which station and which face to repair
+      for (const side of [1, -1]) for (const cp of CORR_PTS) {
+        const need = cp.r + CORR_CLR + 0.0001;
+        const q = side > 0 ? cp.q : mx(cp.q);
+        const d = evalD(U, q[0], q[1], q[2]);
+        if (d >= need) continue;
+        let p = q;
+        for (let it = 0; it < 6; it++) { const dd = evalD(U, p[0], p[1], p[2]); if (Math.abs(dd) < 0.000005) break; p = add(p, nrm(gradient(U, p[0], p[1], p[2])), -dd); }
+        let bi = ids[0], bd = Infinity;
+        for (const i of ids) { const c = add(sts[i].q, sts[i].n, -(sts[i].od + sts[i].t / 2)); const dd = Math.hypot(...sub(c, p)); if (dd < bd) { bd = dd; bi = i; } }
+        const s = sts[bi], c = add(s.q, s.n, -(s.od + s.t / 2));
+        const u = dot(sub(p, c), s.e) / s.a, h = dot(sub(p, c), s.n);
+        const v = viol[bi], e = need - d;
+        if (Math.abs(u) > 0.7) { v.sedge = Math.max(v.sedge, e); v.narrow = Math.max(v.narrow, (1 - Math.min(1, Math.abs(u))) * s.a * 0.5); }
+        else if (h < 0) v.sin = Math.max(v.sin, e); else v.sout = Math.max(v.sout, e);
+        v.corr = Math.max(v.corr, e);
+        vCorr = Math.max(vCorr, e);
       }
-      if (ok) keep.push(t); else { dropped++; notes.push('corridor-drop'); }
     }
-    fitted.splice(0, fitted.length, ...keep);
+    if (why.length) console.error('   ' + why.join('\n   '));
+    let bad = 0;
+    if (fix) {
+      const dOd = sts.map(() => 0), dT = sts.map(() => 0), dA = sts.map(() => 0);
+      viol.forEach((v, i) => {
+        const s = sts[i];
+        if (v.hole > 0) for (let k = -2; k <= 2; k++) { const j = idx(i + k); sts[j].rbCap = Math.min(sts[j].rbCap, sts[j].rbE * (k === 0 ? 0.7 : 0.85)); }
+        if (v.skin + v.sin + v.sout + v.sedge + v.corr + v.cap + v.hole <= 0) return;
+        bad++;
+        if (v.skin + v.sin + v.sout + v.sedge + v.corr + v.cap <= 0) return;
+        // no room between the skin limit and the obstacle beneath (both faces in conflict at the thinnest): cut the
+        // station out instead of narrowing its neighbours
+        if (v.skin > 0.00005 && v.sin > 0.00005 && s.t <= minT + 0.00002) { s.drop = true; return; }
+        // a skin band keeps its depth and thickness: only its outline narrows
+        if (BAND) { dA[i] = -(Math.max(v.skin, v.sin, v.sout, v.sedge, v.corr, v.cap) * 1.25 + 0.00005 + v.narrow); return; }
+        let od = 0, t = 0, a = 0;
+        // an obstacle at both faces: it lies on the side of the larger conflict
+        if (v.sin > 0 && v.sout > 0) { if (v.sin >= v.sout) v.sout = 0; else v.sin = 0; }
+        if (v.skin > 0) { od += v.skin * 1.25 + 0.00005; if (s.innerTight || s.deep) t -= v.skin * 1.25 + 0.00005; }
+        if (v.sout > 0) { od += v.sout * 1.25 + 0.00004; if (s.innerTight) t -= v.sout * 1.25 + 0.00004; }
+        if (v.sin > 0) {
+          s.innerTight = true;
+          const need = v.sin * 1.25 + 0.00004;
+          const can = Math.max(0, s.t + t - minT);
+          if (can >= need) t -= need;
+          else { t -= can; od -= need - can; }
+        }
+        if (v.sedge > 0) {
+          a -= v.sedge * 1.25 + 0.00005 + v.narrow;
+          // not narrower than the floor: the rest is taken by thinning from beneath
+          if (s.a + a < aMin) {
+            const room = Math.max(0, s.t + t - minT);
+            if (room > 0.00001) { a = Math.min(0, aMin - s.a); t -= Math.min(room, v.sedge * 1.25 + 0.00004); s.innerTight = true; }
+            else a = Math.max(a, aMin * 0.5 - s.a); // nothing left to thin: below the floor, down to half of it
+          }
+        }
+        // the rounded end reaches into the skin where the surface turns: shorten the end (narrower cap)
+        if (v.cap > 0) a -= Math.max(s.a * 0.2, v.cap * 1.5);
+        dOd[i] = od; dT[i] = t; dA[i] = a;
+      });
+      // spread to the neighbours (keeps the ribbon smooth)
+      const spread = (d: number[], f1 = 0.6, f2 = 0.3) => d.map((_, i) => {
+        let best = d[i];
+        for (const [k, f] of [[1, f1], [2, f2], [-1, f1], [-2, f2]] as [number, number][]) {
+          const j = closed ? (i + k + N) % N : i + k;
+          if (j < 0 || j >= N) continue;
+          const v = d[j] * f;
+          if (Math.abs(v) > Math.abs(best) && Math.sign(v) === Math.sign(d[j])) best = v;
+        }
+        return best;
+      });
+      const so = spread(dOd), stt = spread(dT), sa = spread(dA, 0.4, 0.15);
+      sts.forEach((s, i) => {
+        s.od += so[i]; s.t = Math.max(minT, s.t + stt[i]); s.a += sa[i];
+        if (s.od < OD_MIN) { s.a *= 0.8; s.od = OD_MIN; }
+        if (s.a < 0.0006) s.drop = true;
+      });
+    } else viol.forEach((v) => { if (v.skin + v.sin + v.sout + v.sedge + v.corr + v.cap + v.hole > 0) bad++; });
+    const holes = viol.filter((v) => v.hole > 0).length;
+    return { bad, vSkin, vSoft, vCorr, nS, viol, holes };
+  };
+  let rep = 0, last = { bad: 0, vSkin: 0, vSoft: 0, vCorr: 0, nS: 0, holes: 0, viol: [] as { skin: number; sin: number; sout: number; sedge: number; corr: number; narrow: number; cap: number; hole: number }[] };
+  for (; rep < 24; rep++) {
+    last = verify(true);
+    if (DEBUG === st.id || DEBUG === '*') console.error(`  ${st.id} round ${rep}: bad ${last.bad} holes ${last.holes} skin ${(last.vSkin * 1000).toFixed(2)} soft ${(last.vSoft * 1000).toFixed(2)} corr ${(last.vCorr * 1000).toFixed(2)}`);
+    if (!last.bad) break;
+    if (rep === 17) {
+      // still in conflict: cut those stations out
+      last.viol.forEach((v, i) => { if (v.skin + v.sin + v.sout + v.sedge + v.corr + v.cap + v.hole > 0.00001) sts[i].drop = true; });
+    }
   }
+  const fin = verify(false);
+  frameAll();
+  rbAll();
+  if (DEBUG === st.id || DEBUG === '*') sts.forEach((s, i) => console.error(`   s${i} ${s.drop ? 'CUT' : '   '} od ${(s.od * 1000).toFixed(2)} t ${(s.t * 1000).toFixed(2)} a ${(s.a * 1000).toFixed(2)} rb ${(rbOf(s) * 1000).toFixed(1)} (fit ${(s.rb * 1000).toFixed(1)} kap ${(s.kap / 1000).toFixed(3)}/mm) q ${s.q.map((v) => (v * 1000).toFixed(1)).join(',')}`));
+  const runs = runsOf();
   const r5 = (v: number) => +v.toFixed(5), r4 = (v: number) => +v.toFixed(4);
-  out[st.id] = fitted.map((b) => [...b.c.map(r5), ...b.ex.map(r4), ...b.ey.map(r4), ...b.r.map(r5)]);
-  if (out[st.id].length) GEN.set(st.id, rowsNode(out[st.id]));
-  report.push(`${st.id.padEnd(14)} ${String(fitted.length).padStart(3)}/${blobs.length} (${searched} placed)  pushed ${pushed} thinned ${thin} shrunk ${shrunk} split ${split} visible ${visible} dropped ${dropped}  verify rep ${rep}${rep === 11 ? ` RESIDUAL skin ${(vSkin * 1000).toFixed(2)} soft ${(vSoft * 1000).toFixed(2)}` : ''}  ${notes.join(' ')}  ${((Date.now() - ts) / 1000).toFixed(1)}s`);
-  console.error(report[report.length - 1]);
+  out[st.id] = runs.map((r) => r.rows.map((row) => row.map((v, k) => (k >= 3 && k < 6 ? r4(v) : r5(v)))));
+  if (out[st.id].length) GEN.set(st.id, runsNode(out[st.id], BAND));
+  const nRows = runs.reduce((s, r) => s + r.rows.length, 0);
+  const tmin = Math.min(...sts.filter((s) => !s.drop).map((s) => s.t)) * 1000, tmax = Math.max(...sts.filter((s) => !s.drop).map((s) => s.t)) * 1000;
+  const line = `${st.id.padEnd(14)} ${runs.length} run(s) ${nRows} st (${sts.filter((s) => s.drop).length} cut)  t ${tmin.toFixed(1)}–${tmax.toFixed(1)} mm  rb ${(Math.min(...sts.map(rbOf)) * 1000).toFixed(0)}–${(Math.max(...sts.map(rbOf)) * 1000).toFixed(0)} mm  rounds ${rep}  samples ${fin.nS}${fin.bad ? `  RESIDUAL ${fin.bad} st (holes ${fin.holes}) skin ${(fin.vSkin * 1000).toFixed(2)} soft ${(fin.vSoft * 1000).toFixed(2)} corr ${(fin.vCorr * 1000).toFixed(2)}` : ''}  ${((Date.now() - ts) / 1000).toFixed(1)}s`;
+  report.push(line); console.error(line);
 }
 // ── deep tubes ──
 let OLDT: Record<string, number[][]> = {};
 try { OLDT = (await import(outFile)).TUBES ?? {}; } catch { /* none */ }
+if (!Object.keys(OLDT).length) try { OLDT = (await import(join(HERE, 'plates.ts'))).TUBES ?? {}; } catch { /* none */ }
 const outT: Record<string, number[][]> = { ...OLDT };
-const mx = (p: V3): V3 => [-p[0], p[1], p[2]];
 for (const tb of TUBES ?? []) {
   if (only && !only.includes(tb.id)) continue;
   const ts = Date.now();
@@ -501,18 +714,19 @@ for (const tb of TUBES ?? []) {
 const tids = (TUBES ?? []).map((t) => t.id);
 const bodyT = Object.entries(outT).filter(([id]) => tids.includes(id)).map(([id, rows]) => `  ${JSON.stringify(id)}: [\n${rows.map((r) => `    [${r.join(', ')}],`).join('\n')}\n  ],`);
 const ids = STRIPS.map((s) => s.id);
-const body = Object.entries(out).filter(([id]) => ids.includes(id)).map(([id, rows]) => `  ${JSON.stringify(id)}: [\n${rows.map((r) => `    [${r.join(', ')}],`).join('\n')}\n  ],`);
+const body = Object.entries(out).filter(([id]) => ids.includes(id)).map(([id, runs]) =>
+  `  ${JSON.stringify(id)}: [\n${runs.map((rows) => `    [\n${rows.map((r) => `      [${r.join(', ')}],`).join('\n')}\n    ],`).join('\n')}\n  ],`);
 writeFileSync(outFile, `/**
- * Baked bellies of the head and neck muscles — GENERATED from ./strips.ts by the blob-sheet generator (see the
- * header of strips.ts); do not edit by hand.
+ * Baked bellies of the head and neck muscles — GENERATED from ./strips.ts by the ribbon generator ./gen.ts (see its
+ * header); do not edit by hand.
  *
- * Per strip a list of flat ellipsoids ("blobs"), each row: centre (3), local X axis = across the muscle (3),
- * local Y axis = along the fibres (3), radii (across, along, half thickness). Local Z = X × Y is the outward
- * skin normal. The module smooth-unions the blobs of a strip (radius stripK()). Fitted and verified against
- * the anatomy: the surface lies ≥ 1 mm under the inner surface of the 4 mm skin shell (hull field ≤ −5 mm) and
- * keeps the strip's clearance from organs, vessels, nerves, glass, lumens and the body-layer walls.
+ * RIBBONS: per strip a list of runs (./ribbon.ts), each a list of stations [cx, cy, cz, nx, ny, nz, a, t, rb]:
+ * the centre of the mid-surface, its outward normal, the half width, the thickness and the radius of the sheet
+ * across the fibres (metres). Fitted and verified against the anatomy on both sides of the body: the surface lies
+ * ≥ 1 mm under the inner surface of the 4 mm skin shell (hull field ≤ −5 mm) and keeps the strip's clearance from
+ * organs, vessels, nerves, glass, lumens, the body-layer walls, the trunk muscles and the reserved corridors.
  */
-export const BLOBS: Record<string, number[][]> = {
+export const RIBBONS: Record<string, number[][][]> = {
 ${body.join('\n')}
 };
 
@@ -524,5 +738,6 @@ export const TUBES: Record<string, number[][]> = {
 ${bodyT.join('\n')}
 };
 `);
+void RIB;
 console.log(report.join('\n'));
 console.log(`wrote ${outFile} in ${((Date.now() - t0) / 1000).toFixed(0)} s`);

@@ -93,7 +93,8 @@ export interface LabelDef {
 }
 
 export type PoiGroup =
-  | 'outside' | 'head' | 'respiratory' | 'digestive' | 'cardio' | 'nervous' | 'skeleton' | 'muscles' | 'urinary' | 'micro';
+  | 'outside' | 'head' | 'respiratory' | 'digestive' | 'cardio' | 'nervous' | 'skeleton' | 'muscles' | 'urinary'
+  | 'lymphatic' | 'endocrine' | 'micro';
 
 export const POI_GROUP_NAMES: Record<PoiGroup, string> = {
   outside: 'Снаружи',
@@ -105,6 +106,8 @@ export const POI_GROUP_NAMES: Record<PoiGroup, string> = {
   skeleton: 'Скелет',
   muscles: 'Мышцы',
   urinary: 'Почки и мочевые пути',
+  lymphatic: 'Лимфатическая и иммунная система',
+  endocrine: 'Эндокринные железы',
   micro: 'Микромир',
 };
 

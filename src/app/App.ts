@@ -24,7 +24,7 @@ import { isTyping } from '../ui/dom';
 import { TourSession } from '../tours/session';
 import { Narration } from '../tours/narration';
 import { QuizSession, MODE_NAMES } from '../quiz/session';
-import type { MoveInput } from '../controls/FlightModel';
+import { physio, physioBound } from '../physio';
 
 /** «Где я» / «в прицеле» probe period (s) and main-thread slice while the probe worker starts (ms). */
 const PROBE_PERIOD = 0.15;
@@ -49,8 +49,9 @@ export class App {
   quiz!: QuizSession;
   /** «Озвучка» of the structure card and the teleport points (src/tours/narration.ts). */
   narration!: Narration;
+  /** Physiology animation: heartbeat, breathing, peristalsis, blood flow (src/physio). */
+  readonly physio = physio;
   pois: Poi[] = [];
-  private readonly moveTmp: MoveInput = { forward: 0, right: 0, up: 0, sprint: false };
 
   private readonly timer = new THREE.Timer();
   private fpsAcc = 0;
@@ -88,8 +89,15 @@ export class App {
     this.lighting = new Lighting(this.scene);
     this.scene.add(this.camera);
     this.lod = new LodManager({ scene: this.scene, anatomy: this.anatomy, materials: this.materials, quality: this.state.quality });
+    // teleport destinations: their cavity views and panoramas are precomputed while the occlusion worker idles
+    this.lod.warm(this.pois);
     this.controls = new FlyControls(this.camera, canvas, this.runtime, this.state);
     this.micro = new MicroSystem(this.scene, this.runtime, this.state);
+    // physiology animation: collision / auto-scale follow the moving walls, micro structures move along
+    this.runtime.deform = physio;
+    this.micro.physio = physio;
+    physio.setEnabled(this.state.physio);
+    physio.setSpeed(this.state.physioSpeed);
     this.tours = new TourSession(this);
     this.narration = new Narration(this.tours.player.narrator, {
       enabled: () => this.state.narration,
@@ -110,6 +118,8 @@ export class App {
       onResults: (r) => { this.ui.setQuizMask(false); this.ui.showQuizResults(r); },
     });
     this.ui = new UI(uiRoot, this.state, this.anatomy, this.actions());
+    // touch: the stick / buttons overlay and the touch ↔ mouse layout follow the controls
+    this.ui.bindTouch(this.controls.touch);
     // teleport arrival: the LOD meshes the destination from the start of the fade-out, and the view
     // fades in once it is complete there (at most Teleporter.holdMax later)
     this.controls.teleporter.arrival = {
@@ -277,7 +287,9 @@ export class App {
         break;
     }
     if (key === 'narration' && !s.narration) this.narration.stop();
-    if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp', 'narration'].includes(key)) s.save();
+    if (key === 'physio') { physio.setEnabled(s.physio); if (!s.physio) s.physioInfo = null; }
+    if (key === 'physioSpeed') physio.setSpeed(s.physioSpeed);
+    if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp', 'narration', 'physio', 'physioSpeed'].includes(key)) s.save();
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -300,6 +312,17 @@ export class App {
       case 'KeyN': s.set('collision', !s.collision); this.ui.toast(s.collision ? 'Столкновения: вкл' : 'Сквозь стены'); return;
       case 'KeyF': s.set('headlamp', !s.headlamp); this.ui.toast(s.headlamp ? 'Фонарик: вкл' : 'Фонарик: выкл'); return;
       case 'KeyM': s.set('autoScale', !s.autoScale); this.ui.toast(s.autoScale ? 'Автомасштаб: вкл' : 'Автомасштаб: выкл'); return;
+      // physiology animation (src/physio); Shift+J: playback speed ×1 → ×0,5 → ×0,25
+      case 'KeyJ':
+        if (e.shiftKey) {
+          const sp = s.physioSpeed >= 1 ? 0.5 : s.physioSpeed >= 0.5 ? 0.25 : 1;
+          s.set('physioSpeed', sp);
+          this.ui.toast(`Физиология: скорость ×${String(sp).replace('.', ',')}`);
+        } else {
+          s.set('physio', !s.physio);
+          this.ui.toast(s.physio ? 'Физиология: сердце бьётся, лёгкие дышат' : 'Физиология: выкл');
+        }
+        return;
       case 'KeyR': { const o = this.pois.find((p) => p.id === 'overview'); if (o) { this.tours.interrupt(); this.teleport(o); } return; }
       case 'Backspace': e.preventDefault(); this.tours.interrupt(); void this.controls.back((a, p) => this.ui.setFade(a, p)); return;
       // guided tours, bookmarks, view links (src/tours/session.ts)
@@ -344,15 +367,18 @@ export class App {
 
     // a dialog is open but the drag-look fallback still "flies": stop it
     if (this.ui.modalOpen && this.controls.locked) this.controls.unlock();
+    // physiology animation: advance the cycles first (collision then sees this frame's walls)
+    physio.update(dt);
     this.controls.update(dt);
     this.tours.update(dt);
     this.quiz.update(dt);
-    // «Озвучка» stops when the user flies on (a movement key while flying)
-    if (this.narration.reading && this.controls.locked && !this.controls.pilot) {
-      const mv = this.controls.input.move(this.moveTmp);
-      if (mv.forward || mv.right || mv.up) this.narration.stop();
-    }
+    // «Озвучка» stops when the user flies on (a movement key while flying, the touch stick / buttons)
+    if (this.narration.reading && !this.controls.pilot && this.controls.steering) this.narration.stop();
     const p = this.camera.position;
+    // the observer's rest point: the queries of the rest anatomy (probe, insideness) and the shader's
+    // reference frame follow what is drawn while the physiology animation moves it
+    physio.setCamera(p.x, p.y, p.z);
+    const rp = physio.restCam;
 
     // «где я» + «в прицеле» (throttled; answered by the probe worker, or in main-thread time slices
     // of ≤ PROBE_SLICE_MS until it is ready)
@@ -361,7 +387,7 @@ export class App {
       this.regionTimer = PROBE_PERIOD;
       const f = this.camera.getWorldDirection(this.fwd);
       this.probe.request({
-        p: [p.x, p.y, p.z], dir: [f.x, f.y, f.z], scale: s.effectiveScale, layers: s.layers, xray: s.xray,
+        p: [rp[0], rp[1], rp[2]], dir: [f.x, f.y, f.z], scale: s.effectiveScale, layers: s.layers, xray: s.xray,
       });
     }
     this.probe.pump(PROBE_SLICE_MS);
@@ -372,7 +398,7 @@ export class App {
     }
     // insideness every frame (one hull evaluation) so the outside/endoscope crossfade is crisp
     {
-      const hd = this.runtime.hullD(p.x, p.y, p.z);
+      const hd = this.runtime.hullD(rp[0], rp[1], rp[2]);
       const inside = THREE.MathUtils.clamp(-hd / Math.max(s.effectiveScale * 2, 0.002) + 0.5, 0, 1);
       s.insideness = THREE.MathUtils.lerp(s.insideness, inside, 1 - Math.exp(-dt * 12));
     }
@@ -385,6 +411,13 @@ export class App {
       this.camera.updateProjectionMatrix();
     }
 
+    // animated anatomy: the chunks' culling volumes grow by the displacement bound (null: no cost)
+    // (frustum spheres follow the motion: shifted by d at their centre, grown only by the strain bound)
+    this.lod.setDisplacement(physio.active ? physioBound : null, physio);
+    // the tissue programs carry the displacement hook only while the animation is drawn
+    this.materials.setPhysio(physio.active);
+    // (and its SDF queries at the camera — lumen, panorama, solids — look from the rest-space camera)
+    this.lod.setRestCamera(physio.active ? physio.restCam : null);
     this.lod.update(this.camera, s);
     this.micro.update(this.camera, dt);
     this.materials.update(this.camera, s, this.time);
@@ -396,6 +429,7 @@ export class App {
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
       this.hudTimer = 0.1;
+      s.physioInfo = physio.active ? physio.info() : null;
       const f = this.camera.getWorldDirection(this.fwd);
       this.ui.update({ fps: this.fps, position: [p.x, p.y, p.z], lod: this.lod.stats(), forward: [f.x, f.y, f.z] });
     }

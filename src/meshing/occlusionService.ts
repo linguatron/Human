@@ -1,12 +1,17 @@
 /**
- * Main-thread client of the occlusion worker: runs the startup contact searches of Cavities and the
- * line-of-sight panoramas off the main thread (one request in flight; a newer request replaces the
- * queued one). Without module workers (Node tests, old browsers) panoramas are cast in-thread in a
- * later task and the contact searches stay with the caller (Cavities.prepare time slices).
+ * Main-thread client of the occlusion worker: runs the startup contact searches of Cavities, the
+ * cavity views from inside a lumen and the line-of-sight panoramas off the main thread (one panorama
+ * and one view in flight; a newer request replaces the queued one), and warms teleport destinations
+ * while idle. Without module workers (Node tests, old browsers) panoramas are cast in-thread in later
+ * tasks, the contact searches stay with the caller (Cavities.prepare time slices) and so do the views
+ * (the in-thread core has no contacts: `views` is false).
  */
 import type { Box, CNode } from '../sdf/types';
 import type { Cavities } from './occlusion';
-import { createOcclusionCore, type FromOcc, type OccPanoMsg, type OccPanoResult, type ToOcc } from './occlusionCore';
+import {
+  createOcclusionCore, type FromOcc, type OccPanoMsg, type OccPanoResult, type OccViewMsg, type OccViewResult, type OccWarmResult, type ToOcc,
+  type WarmItem,
+} from './occlusionCore';
 
 export interface OcclusionInit {
   hull: CNode;
@@ -24,9 +29,16 @@ export class OcclusionService {
   contactsMs = 0;
   private worker: Worker | null = null;
   private local: ((m: ToOcc) => void) | null = null;
-  private inflight = false;
+  /** Panoramas in flight (a view request may carry one) and the queued request. */
+  private inflight = 0;
   private queued: OccPanoMsg | null = null;
+  private viewInflight = false;
+  private viewQueued: OccViewMsg | null = null;
   private disposed = false;
+  /** Cavity view answers (worker only). */
+  onView: ((r: OccViewResult) => void) | null = null;
+  /** Warmed teleport destinations (worker only). */
+  onWarm: ((r: OccWarmResult) => void) | null = null;
 
   constructor(
     private readonly cav: Cavities,
@@ -62,8 +74,48 @@ export class OcclusionService {
     this.send(msg);
   }
 
+  /** Cavity views are answered by the worker (not in-thread: its searches are the caller's). */
+  get views(): boolean {
+    return !!this.worker && !this.disposed;
+  }
+
+  /**
+   * Ask for a cavity view (replaces a queued, not yet started request). A view carrying a panorama
+   * (`pano`) with `preempt` (a teleport) goes out at once, ahead of everything queued: the queued
+   * panorama is dropped, one being cast is canceled by the worker.
+   */
+  requestView(m: Omit<OccViewMsg, 'type'>): void {
+    if (!this.views) return;
+    const msg: OccViewMsg = { type: 'view', ...m };
+    if (msg.pano && msg.preempt) {
+      this.queued = null;
+      this.inflight++;
+      this.viewInflight = true;
+      this.worker!.postMessage(msg);
+      return;
+    }
+    if (this.viewInflight) {
+      this.viewQueued = msg;
+      return;
+    }
+    this.viewInflight = true;
+    if (msg.pano) this.inflight++;
+    this.worker!.postMessage(msg);
+  }
+
+  /** Precompute these teleport destinations while the worker is idle. */
+  warm(items: WarmItem[]): void {
+    if (!this.views || !items.length) return;
+    this.worker!.postMessage({ type: 'warm', items } satisfies ToOcc);
+  }
+
   get busy(): boolean {
-    return this.inflight;
+    return this.inflight > 0;
+  }
+
+  /** A cavity view is being computed. */
+  get viewBusy(): boolean {
+    return this.viewInflight;
   }
 
   dispose(): void {
@@ -74,7 +126,7 @@ export class OcclusionService {
   }
 
   private send(msg: OccPanoMsg): void {
-    this.inflight = true;
+    this.inflight++;
     if (this.worker) this.worker.postMessage(msg);
     else {
       const local = this.local;
@@ -89,11 +141,25 @@ export class OcclusionService {
       if (!this.cav.ready) this.cav.importContacts(m);
       return;
     }
-    this.inflight = false;
-    const q = this.queued;
-    this.queued = null;
-    if (q) this.send(q);
-    this.onPano(m);
+    if (m.type === 'view') {
+      this.viewInflight = false;
+      const q = this.viewQueued;
+      this.viewQueued = null;
+      if (q) this.requestView(q);
+      this.onView?.(m);
+      return;
+    }
+    if (m.type === 'warm') {
+      this.onWarm?.(m);
+      return;
+    }
+    this.inflight = Math.max(0, this.inflight - 1);
+    if (!this.inflight) {
+      const q = this.queued;
+      this.queued = null;
+      if (q) this.send(q);
+    }
+    if (!m.canceled) this.onPano(m);
   }
 
   private startInline(): void {
@@ -109,7 +175,9 @@ export class OcclusionService {
     this.worker?.terminate();
     this.worker = null;
     // a request in flight died with the worker: the caller asks again when the camera moves
-    this.inflight = false;
+    this.inflight = 0;
+    this.viewInflight = false;
+    this.viewQueued = null;
     this.startInline();
     const q = this.queued;
     this.queued = null;

@@ -32,6 +32,15 @@ export class Hud {
   private tour = h('div', { class: 'hv-hud-tour', hidden: true });
   private fpsEl = h('span', { class: 'hv-fps' });
   private techRest = h('span');
+  // physiology animation (src/physio): phase of the heart and of breathing, only while it runs
+  private physHeartDot = h('span', { class: 'hv-sys-dot', 'aria-hidden': 'true' });
+  private physHeart = h('span', { class: 'hv-hud-v' });
+  private physBreathDot = h('span', { class: 'hv-sys-dot', 'aria-hidden': 'true' });
+  private physBreath = h('span', { class: 'hv-hud-v' });
+  private phys = h('div', { class: 'hv-hud-metrics', hidden: true, 'aria-label': 'Физиология' },
+    h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Сердце'), this.physHeartDot, this.physHeart),
+    h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Дыхание'), this.physBreathDot, this.physBreath),
+  );
 
   constructor(private readonly state: AppState) {
     const ruler = h('div', { class: 'hv-ruler', 'aria-hidden': 'true' },
@@ -60,6 +69,7 @@ export class Hud {
         ruler,
         h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Скорость'), this.speedV),
       ),
+      this.phys,
       badgeRow,
       this.tech,
     );
@@ -128,6 +138,24 @@ export class Hud {
     set('headlamp', 'Фонарик', s.headlamp);
   }
 
+  /** «Физиология»: phase of the cardiac cycle and of breathing, rates (10 Hz, while the animation runs). */
+  private renderPhysio(): void {
+    const P = this.state.physioInfo;
+    setFlag(this.phys, 'hidden', !P);
+    if (!P) return;
+    const sp = P.speed < 1 ? ` · ×${String(P.speed).replace('.', ',')}` : '';
+    setText(this.physHeart, `${P.heart} · ${P.hr}/мин${sp}`);
+    this.physHeart.title = P.heartSub;
+    setText(this.physBreath, `${P.breathName} · ${P.rr}/мин`);
+    // the dots beat / breathe: red flashes in systole, blue swells in inspiration
+    const sys = P.cardiac === 'atrialSystole' || P.cardiac === 'isoContraction' || P.cardiac === 'ejection';
+    this.physHeartDot.style.background = sys ? '#ff5a5a' : '#7a3b3b';
+    this.physHeartDot.style.transform = `scale(${sys ? 1.35 : 1})`;
+    const ins = P.breath === 'inspiration';
+    this.physBreathDot.style.background = ins ? '#6fb6ff' : '#3a5a7a';
+    this.physBreathDot.style.transform = `scale(${ins ? 1.35 : 1})`;
+  }
+
   /** 10 Hz refresh of the numbers. */
   update(info: { fps: number; lod?: LodStats } | null): void {
     const s = this.state;
@@ -140,6 +168,7 @@ export class Hud {
     this.rulerGhost.style.left = `${(logPosition(s.userScale, MIN_SCALE, MAX_SCALE) * 100).toFixed(2)}%`;
     setFlag(this.rulerGhost, 'hidden', !shrunk);
     setText(this.speedV, formatSpeed(s.speed));
+    this.renderPhysio();
     if (!info) return;
     const fps = Math.round(info.fps);
     setText(this.fpsEl, `${fps} FPS`);

@@ -17,6 +17,31 @@ import { MIN_SCALE, MAX_SCALE } from '../app/state';
 export interface FreeField {
   /** Signed distance to the nearest solid (positive = free space). */
   free(x: number, y: number, z: number): number;
+  /**
+   * Changes whenever free() may answer differently at the same point (the physiology animation moves
+   * the walls every frame): cached clearances and normals are dropped. Absent = a static field.
+   */
+  readonly epoch?: number;
+  /**
+   * Moving walls: a bound (m) of how much the clearance anywhere within r of (x,y,z) can change between
+   * any two moments (0: the walls there are still). A cached clearance then survives the field's epochs
+   * (lowered by it) instead of costing a query every frame — far from the beating heart, at the overview.
+   * Absent: every epoch drops it.
+   */
+  drift?(x: number, y: number, z: number, r: number): number;
+  /**
+   * Motion of the drawn space at (x,y,z) since the previous update (moving walls): written to `out`;
+   * false = none. An observer within a few collision radii of a wall is carried along with it, so a
+   * wall faster than the push-out (a heartbeat at cell scale) can neither swallow nor squeeze it.
+   */
+  carry?(x: number, y: number, z: number, out: V3): boolean;
+  /**
+   * Where a point of the rest anatomy is drawn now (moving walls): poses (teleport points, paths) are
+   * given in rest space and placed at their drawn position. Absent = identity.
+   */
+  toDrawn?(x: number, y: number, z: number, out: V3): void;
+  /** The inverse: rest point of a drawn point (FlightModel.restPos). Absent = identity. */
+  toRestPoint?(x: number, y: number, z: number, out: V3): void;
 }
 
 /** Per-frame movement intent, each axis in [-1, 1]. */
@@ -141,7 +166,7 @@ export class FlightModel {
   private readonly planes = new Float64Array(9);
   private nPlanes = 0;
   /** Clearance known at a position (end of the last sweep) — saves the next frame's first query. */
-  private readonly cache = { x: NaN, y: NaN, z: NaN, f: NaN };
+  private readonly cache = { x: NaN, y: NaN, z: NaN, f: NaN, f0: NaN };
   /**
    * The last surface normal measured (where, direction, |∇|). While the observer slides along a
    * wall it is reused nearby instead of spending 6 queries on a fresh gradient every substep.
@@ -156,10 +181,12 @@ export class FlightModel {
 
   /** The distance field changed (e.g. a layer was hidden/shown): forget cached clearances / normals. */
   invalidate(): void { this.cache.x = NaN; this.nc.x = NaN; }
+  /** field.epoch at the last update (see FreeField.epoch). */
+  private epoch: number | undefined = undefined;
 
   private remember(f: number): void {
     const c = this.cache;
-    c.x = this.pos[0]; c.y = this.pos[1]; c.z = this.pos[2]; c.f = f;
+    c.x = this.pos[0]; c.y = this.pos[1]; c.z = this.pos[2]; c.f = f; c.f0 = f;
   }
 
   private freeHere(): number {
@@ -215,6 +242,13 @@ export class FlightModel {
    */
   place(pos: V3, look: V3 | null, userScale: number, s: FlightSettings): void {
     const P = this.params;
+    // poses are rest-space anatomy points: placed where they are drawn now (physiology animation)
+    if (this.field.toDrawn) {
+      const a: V3 = [0, 0, 0], b: V3 = [0, 0, 0];
+      this.field.toDrawn(pos[0], pos[1], pos[2], a);
+      if (look) { this.field.toDrawn(look[0], look[1], look[2], b); look = b; }
+      pos = a;
+    }
     // a malformed pose must never poison the state with NaN/Infinity
     if (Number.isFinite(pos[0]) && Number.isFinite(pos[1]) && Number.isFinite(pos[2])) {
       this.pos[0] = pos[0]; this.pos[1] = pos[1]; this.pos[2] = pos[2];
@@ -243,10 +277,23 @@ export class FlightModel {
     this.queries = 0;
     this.contact = false;
     this.nPlanes = 0;
+    // a moving field (physiology animation): last frame's clearance / normal are stale
+    const ep = this.field.epoch;
+    if (ep !== this.epoch) {
+      this.epoch = ep;
+      // (the clearance measured then, less how far the walls around can have moved since: still a
+      // lower bound of the distance to them — kept while that is a small correction)
+      const c = this.cache, F = this.field;
+      const dr = c.x === c.x && c.f0 > 0 && Number.isFinite(c.f0) && F.drift ? F.drift(c.x, c.y, c.z, c.f0) : Infinity;
+      if (dr === 0) { /* the walls within reach are still */ }
+      else if (dr < 0.1 * c.f0) { c.f = c.f0 - dr; this.nc.x = NaN; }
+      else this.invalidate();
+    }
     if (!(dt > 0)) return;
     const P = this.params;
     const user = clamp(Number.isFinite(s.userScale) && s.userScale > 0 ? s.userScale : this.scale, P.minScale, P.maxScale);
     const t0 = this.clock();
+    this.carryAlong(s, dt);
     const [px, py, pz] = this.pos;
     let f = s.collision || s.autoScale ? this.freeHere() : Infinity;
     this.lastFree = f;
@@ -341,6 +388,56 @@ export class FlightModel {
     }
     this.remember(this.sweep(dx, dy, dz, f, t0));
   }
+
+  /**
+   * Moving walls (FreeField.carry): the observer is carried with the drawn space by a weight that is
+   * 1 up to 5 collision radii from the nearest wall (auto-scale keeps the observer at ≈ 4.2) and fades
+   * to 0 at 10 — far from walls it watches them move. (Carried, it keeps its place in the tissue: no
+   * endless shrinking before a wall that comes closer with every breath.)
+   */
+  private carryAlong(s: FlightSettings, dt: number): void {
+    const F = this.field, p = this.pos, c = this.u;
+    if (!s.collision || this.ghost || !F.carry || !F.carry(p[0], p[1], p[2], c)) return;
+    const f = this.freeHere();
+    const r = this.radius;
+    // also when the tissue sweeps past faster than ≈ 20–60 observer sizes per second (a red cell in a
+    // breathing abdominal aorta would see the whole vessel rush by): then the observer rides along
+    const v = Math.hypot(c[0], c[1], c[2]) / (Math.max(dt, 1e-6) * this.scale);
+    const tv = clamp((v - 20) / 40, 0, 1);
+    const wv = tv * tv * (3 - 2 * tv);
+    const t = clamp((f - 5 * r) / (5 * r), 0, 1);
+    const w = Math.max(1 - t * t * (3 - 2 * t), wv);
+    if (!(w > 0)) return;
+    p[0] += c[0] * w; p[1] += c[1] * w; p[2] += c[2] * w;
+    this.invalidate();
+  }
+
+  /** The observer's rest-space position (= pos without a moving field): what a saved pose records. */
+  restPos(out: V3 = [0, 0, 0]): V3 {
+    if (this.field.toRestPoint) this.field.toRestPoint(this.pos[0], this.pos[1], this.pos[2], out);
+    else { out[0] = this.pos[0]; out[1] = this.pos[1]; out[2] = this.pos[2]; }
+    return out;
+  }
+
+  /**
+   * The observer seen in REST space (pos = restPos(); size, view and speed are the model's own), for
+   * code that steers along rest-space anatomy while the physiology animation moves the walls: the
+   * tour autopilot follows rest-space paths (tours/player.ts passes this body to Autopilot.drive).
+   * Without a moving field it is the model itself.
+   */
+  readonly restBody = ((m: FlightModel) => {
+    const rp: V3 = [0, 0, 0];
+    return {
+      get pos(): V3 { return m.restPos(rp); },
+      get scale(): number { return m.scale; },
+      get yaw(): number { return m.yaw; },
+      set yaw(v: number) { m.yaw = v; },
+      get pitch(): number { return m.pitch; },
+      set pitch(v: number) { m.pitch = v; },
+      direction: (out?: V3): V3 => m.direction(out),
+      get relSpeed(): number { return m.relSpeed; },
+    };
+  })(this);
 
   /** Largest observer whose collision sphere fits at clearance f. */
   fitScale(f: number): number {

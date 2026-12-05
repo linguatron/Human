@@ -17,7 +17,7 @@ import type { SdfNode } from '../../sdf/types';
 import * as S from '../../sdf/build';
 import { skinRegions } from './muscles/skin';
 import { corridors } from './muscles/channels';
-import { nodeBox } from './muscles/util';
+import { nodeBox, sharedClips } from './muscles/util';
 import { upperLimbL } from './muscles/upperLimb';
 import { lowerLimbL } from './muscles/lowerLimb';
 import { trunkL, midlineTrunk } from './muscles/trunk';
@@ -57,10 +57,11 @@ export const musclesModule: AnatomyModule = {
       const b = nodeBox(n);
       (!b || boxesMeet(b, ABDOMEN_PELVIS) ? near : free).push(n);
     }
+    // (the groups that share a skin clip are clipped once: util.ts sharedClips())
     const solids: SolidPart[] = [
-      { layer: 'muscles', node: S.bilateral(S.union(...free)), outsideLumens: true },
-      { layer: 'muscles', node: S.bilateral(S.union(...near)) },
-      { layer: 'muscles', node: S.union(...midlineTrunk(sk)) },
+      { layer: 'muscles', node: sharedClips(free, true), outsideLumens: true },
+      { layer: 'muscles', node: sharedClips(near, true) },
+      { layer: 'muscles', node: sharedClips(midlineTrunk(sk), false) },
       ...hn.solids.map((node) => ({ layer: 'muscles' as const, node })),
     ];
     return {

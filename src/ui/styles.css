@@ -20,11 +20,17 @@
 }
 
 html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; color: #e8e8ea;
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  /* no pull-to-refresh / rubber-band scrolling of the page on touch screens */
+  overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 #app { position: fixed; inset: 0; }
 #scene { display: block; width: 100%; height: 100%; }
 #ui { position: absolute; inset: 0; pointer-events: none; overflow: hidden;
-  font-size: 14px; line-height: 1.42; color: var(--hv-text); -webkit-font-smoothing: antialiased; }
+  font-size: 14px; line-height: 1.42; color: var(--hv-text); -webkit-font-smoothing: antialiased;
+  /* notches / rounded corners (viewport-fit=cover, set by UI): edge-anchored parts keep inside */
+  --hv-st: env(safe-area-inset-top, 0px); --hv-sr: env(safe-area-inset-right, 0px);
+  --hv-sb: env(safe-area-inset-bottom, 0px); --hv-sl: env(safe-area-inset-left, 0px);
+  -webkit-tap-highlight-color: transparent; }
 .fatal { padding: 24px; color: #ff8080; }
 
 /* resets use :where() (zero specificity) so component classes below always win */
@@ -34,6 +40,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 :where(#ui) :focus-visible { outline: 2px solid var(--hv-accent-2); outline-offset: 2px; }
 :where(#ui) :where(h1, h2, h3, p, dl, dd, ul) { margin: 0; }
 :where(#ui) :where(button, input) { font: inherit; color: inherit; }
+/* taps act at once (no double-tap zoom delay) */
+:where(#ui) :where(button, label, input, a, [role='option']) { touch-action: manipulation; }
 
 /* ───────────── shared ───────────── */
 .hv-glass {
@@ -90,8 +98,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 
 /* ───────────── HUD ───────────── */
 .hv-hud {
-  position: absolute; top: 12px; left: 12px; z-index: 10;
-  width: 304px; max-width: calc(100% - 24px); padding: 10px 12px 9px;
+  position: absolute; top: calc(12px + var(--hv-st)); left: calc(12px + var(--hv-sl)); z-index: 10;
+  width: 304px; max-width: calc(100% - 24px - var(--hv-sl) - var(--hv-sr)); padding: 10px 12px 9px;
 }
 .hv-hud-kicker { font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--hv-accent-2); }
 .hv-hud[data-where='solid'] .hv-hud-kicker { color: var(--hv-warn); }
@@ -144,7 +152,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 .hv-fps[data-level='bad'] { color: var(--hv-accent); }
 
 /* ───────────── toolbar ───────────── */
-.hv-toolbar { position: absolute; top: 12px; right: 12px; z-index: 12; display: flex; gap: 6px; transition: opacity 0.2s; }
+.hv-toolbar { position: absolute; top: calc(12px + var(--hv-st)); right: calc(12px + var(--hv-sr)); z-index: 12; display: flex; gap: 6px; transition: opacity 0.2s; }
 .hv-tool {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 11px;
   cursor: pointer; font-size: 13.5px; color: var(--hv-dim);
@@ -188,8 +196,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 
 /* ───────────── info card ───────────── */
 .hv-info {
-  position: absolute; top: 60px; right: 12px; z-index: 14; width: 340px; max-width: calc(100% - 24px);
-  max-height: calc(100% - 84px); display: flex; flex-direction: column; pointer-events: auto;
+  position: absolute; top: calc(60px + var(--hv-st)); right: calc(12px + var(--hv-sr)); z-index: 14; width: 340px; max-width: calc(100% - 24px);
+  max-height: calc(100% - 84px - var(--hv-st) - var(--hv-sb)); display: flex; flex-direction: column; pointer-events: auto;
   animation: hv-slide-in 0.2s ease-out;
 }
 .hv-info-head { display: flex; align-items: flex-start; gap: 8px; padding: 12px 8px 8px 14px; }
@@ -207,7 +215,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 .hv-info-foot { padding: 7px 14px 9px; font-size: 12px; color: var(--hv-faint); border-top: 1px solid var(--hv-line); }
 
 /* ───────────── mini-map ───────────── */
-.hv-minimap { position: absolute; left: 12px; bottom: 12px; z-index: 10; padding: 5px 8px 4px; }
+.hv-minimap { position: absolute; left: calc(12px + var(--hv-sl)); bottom: calc(12px + var(--hv-sb)); z-index: 10; padding: 5px 8px 4px; }
 .hv-mm-head { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; }
 .hv-mm-title { display: inline-flex; align-items: center; gap: 5px; flex: 1; font-size: 11.5px; font-weight: 600; color: var(--hv-dim); }
 .hv-mm-btn {
@@ -231,7 +239,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 
 /* ───────────── toasts ───────────── */
 .hv-toasts {
-  position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 40;
+  position: absolute; left: 50%; bottom: calc(26px + var(--hv-sb)); transform: translateX(-50%); z-index: 40;
   display: flex; flex-direction: column; align-items: center; gap: 6px; width: max-content; max-width: calc(100% - 32px);
 }
 .hv-toast {
@@ -246,7 +254,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 /* ───────────── dialogs ───────────── */
 .hv-modal-layer {
   position: absolute; inset: 0; z-index: 30; display: none; align-items: center; justify-content: center;
-  padding: 20px; background: rgba(6, 7, 11, 0.5); pointer-events: auto;
+  padding: calc(20px + var(--hv-st)) calc(20px + var(--hv-sr)) calc(20px + var(--hv-sb)) calc(20px + var(--hv-sl));
+  background: rgba(6, 7, 11, 0.5); pointer-events: auto;
 }
 .hv-modal-layer.is-open { display: flex; animation: hv-fade-in 0.15s ease-out; }
 .hv-dialog {
@@ -387,7 +396,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 
 /* ───────────── loading ───────────── */
 .hv-loading {
-  position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px;
+  position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  padding: calc(24px + var(--hv-st)) calc(24px + var(--hv-sr)) calc(24px + var(--hv-sb)) calc(24px + var(--hv-sl));
   pointer-events: auto; transition: opacity 0.6s ease;
   background: radial-gradient(ellipse at 50% 38%, #2c1b23 0%, #16141b 48%, #0d0e12 100%);
 }
@@ -457,17 +467,18 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 
 @media (max-width: 640px) {
   #ui { font-size: 13.5px; }
-  .hv-toolbar { flex-direction: column; top: 10px; right: 10px; }
-  .hv-hud { top: 10px; left: 10px; width: auto; max-width: calc(100% - 20px - 38px - 8px); padding: 8px 10px; }
+  .hv-toolbar { flex-direction: column; top: calc(10px + var(--hv-st)); right: calc(10px + var(--hv-sr)); }
+  .hv-hud { top: calc(10px + var(--hv-st)); left: calc(10px + var(--hv-sl)); width: auto;
+    max-width: calc(100% - 20px - 38px - 8px - var(--hv-sl) - var(--hv-sr)); padding: 8px 10px; }
   .hv-hud-title { font-size: 16px; }
-  .hv-modal-layer { align-items: flex-end; padding: 0; }
-  .hv-dialog { width: 100% !important; max-height: 92%; border-radius: 14px 14px 0 0; border-bottom: 0; }
+  .hv-modal-layer { align-items: flex-end; padding: calc(8px + var(--hv-st)) var(--hv-sr) 0 var(--hv-sl); }
+  .hv-dialog { width: 100% !important; max-height: 92%; border-radius: 14px 14px 0 0; border-bottom: 0; padding-bottom: var(--hv-sb); }
   .hv-tp { height: 88%; }
   .hv-dialog.is-open { animation: hv-sheet 0.2s ease-out; }
-  .hv-dialog-foot { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-  .hv-info { top: auto; bottom: 8px; left: 8px; right: 8px; width: auto; max-width: none; max-height: 46%; }
-  .hv-minimap { left: 8px; bottom: 8px; }
-  .hv-toasts { bottom: 16px; }
+  .hv-info { top: auto; bottom: calc(8px + var(--hv-sb)); left: calc(8px + var(--hv-sl)); right: calc(8px + var(--hv-sr));
+    width: auto; max-width: none; max-height: 46%; }
+  .hv-minimap { left: calc(8px + var(--hv-sl)); bottom: calc(8px + var(--hv-sb)); }
+  .hv-toasts { bottom: calc(16px + var(--hv-sb)); }
   .hv-hint { top: auto; bottom: 18%; }
   /* the info card is a bottom sheet here: keep only a compact hint above it */
   .hv-info-open .hv-hint { bottom: calc(50% + 16px); padding: 10px 14px; }
@@ -510,7 +521,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 
 /* ───────────── guided tours: tour bar ───────────── */
 .hv-tourbar {
-  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 16;
+  position: absolute; left: 50%; bottom: calc(12px + var(--hv-sb)); transform: translateX(-50%); z-index: 16;
   width: min(640px, calc(100% - 24px)); padding: 9px 12px 8px; pointer-events: auto;
   background: var(--hv-glass-strong); animation: hv-tb-in 0.22s ease-out;
 }
@@ -610,7 +621,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
   .hv-touring .hv-minimap { display: none; }
 }
 @media (max-width: 640px) {
-  .hv-tourbar { left: 8px; right: 8px; bottom: 8px; width: auto; transform: none; padding: 8px 10px 7px; animation: none; }
+  .hv-tourbar { left: calc(8px + var(--hv-sl)); right: calc(8px + var(--hv-sr)); bottom: calc(8px + var(--hv-sb)); width: auto;
+    transform: none; padding: 8px 10px 7px; animation: none; }
   .hv-tb-text { font-size: 13.5px; max-height: 6.2em; }
   .hv-tb-stop { font-size: 16px; }
   .hv-tb-hint { display: none; }
@@ -718,7 +730,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
   .hv-quiz .hv-tours-detail > .hv-kicker, .hv-quiz .hv-tours-detail > .hv-tp-detail-title { display: none; }
 }
 @media (max-width: 640px) {
-  .hv-quizbar { left: 8px; right: 8px; bottom: 8px; width: auto; transform: none; animation: none; }
+  .hv-quizbar { left: calc(8px + var(--hv-sl)); right: calc(8px + var(--hv-sr)); bottom: calc(8px + var(--hv-sb)); width: auto;
+    transform: none; animation: none; }
   /* the quiz buttons keep their words (an icon alone would not say «подсказка» / «пропустить») */
   .hv-quizbar .hv-tb-label { display: inline; }
   .hv-quizbar .hv-tb-btn { padding: 5px 8px; font-size: 13px; }
@@ -732,3 +745,256 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; col
 @media (max-height: 620px) {
   .hv-qz-why { max-height: 3.2em; }
 }
+
+/* ═════════════ touch (`.hv-touch` on #ui: src/ui/touchpad.ts, src/controls/touchInput.ts) ═════════════
+   Layout variables (set by TouchPad): --hv-joy-r — stick radius; --hv-touch-band — the bottom band the
+   stick and the flight buttons need. Phones: dialogs are bottom sheets, the bars sit above the band
+   (or between the stick and the buttons on wide screens), every target is ≥ 44 px. */
+#ui { --hv-joy-r: 56px; --hv-touch-band: 156px; --hv-tbtn: 54px; }
+#ui:not(.hv-touch) .hv-t-only { display: none !important; }
+.hv-touch .hv-k-only { display: none !important; }
+
+.hv-gesture {
+  display: inline-block; padding: 1px 8px; font-size: 12px; font-weight: 620; line-height: 1.45; white-space: nowrap;
+  color: var(--hv-text); background: rgba(255, 180, 162, 0.12); border: 1px solid rgba(255, 180, 162, 0.38); border-radius: 999px;
+}
+
+/* the overlay: floating stick, its resting place, the pinch size label, the flight buttons */
+.hv-touchpad { display: none; position: absolute; inset: 0; z-index: 9; pointer-events: none; }
+.hv-touch .hv-touchpad { display: block; }
+.hv-joy-home, .hv-joy {
+  position: absolute; width: calc(2 * var(--hv-joy-r)); height: calc(2 * var(--hv-joy-r)); border-radius: 50%;
+}
+.hv-joy-home {
+  left: calc(22px + var(--hv-sl)); bottom: calc((var(--hv-touch-band) - 2 * var(--hv-joy-r)) / 2 + var(--hv-sb));
+  border: 1.5px dashed rgba(255, 255, 255, 0.3);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.015) 70%);
+  transition: opacity 0.2s;
+}
+.hv-flying .hv-joy-home { opacity: 0.55; }
+.hv-joy-home:not(.is-idle) { opacity: 0; }
+.hv-joy-knob {
+  position: absolute; left: calc(50% - 0.42 * var(--hv-joy-r)); top: calc(50% - 0.42 * var(--hv-joy-r));
+  width: calc(0.84 * var(--hv-joy-r)); height: calc(0.84 * var(--hv-joy-r)); border-radius: 50%;
+}
+.hv-joy-home .hv-joy-knob { background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.28); }
+.hv-joy-arrow { position: absolute; width: 0; height: 0; border: 5px solid transparent; opacity: 0.55; }
+.hv-joy-arrow-n { left: calc(50% - 5px); top: 6px; border-bottom-color: #fff; border-top-width: 0; }
+.hv-joy-arrow-s { left: calc(50% - 5px); bottom: 6px; border-top-color: #fff; border-bottom-width: 0; }
+.hv-joy-arrow-w { top: calc(50% - 5px); left: 6px; border-right-color: #fff; border-left-width: 0; }
+.hv-joy-arrow-e { top: calc(50% - 5px); right: 6px; border-left-color: #fff; border-right-width: 0; }
+.hv-joy {
+  left: 0; top: 0; will-change: transform;
+  border: 2px solid rgba(255, 255, 255, 0.5); background: rgba(17, 19, 26, 0.28);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 6px 24px rgba(0, 0, 0, 0.25);
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.hv-joy .hv-joy-knob {
+  will-change: transform; background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), inset 0 -2px 0 rgba(0, 0, 0, 0.12);
+}
+.hv-joy.is-on { border-color: rgba(255, 180, 162, 0.85); }
+.hv-joy.is-sprint { border-color: var(--hv-accent); box-shadow: 0 0 0 5px rgba(255, 107, 107, 0.28), 0 6px 24px rgba(0, 0, 0, 0.25); }
+.hv-joy.is-sprint .hv-joy-knob { background: #ffb4a2; }
+.hv-pinch {
+  position: absolute; left: 0; top: 0; display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px 5px 9px;
+  border-radius: 999px; font-size: 14px; font-weight: 680; font-variant-numeric: tabular-nums; white-space: nowrap;
+  background: rgba(17, 19, 26, 0.82); border: 1px solid var(--hv-line-strong); box-shadow: var(--hv-shadow);
+}
+.hv-pinch .hv-icon { color: var(--hv-accent-2); }
+
+.hv-tbtns {
+  position: absolute; right: calc(16px + var(--hv-sr)); bottom: calc((var(--hv-touch-band) - 2 * var(--hv-tbtn) - 8px) / 2 + var(--hv-sb));
+  width: calc(2 * var(--hv-tbtn) + 12px); height: calc(2 * var(--hv-tbtn) + 8px);
+  transition: right 0.2s ease-out;
+}
+.hv-tbtn {
+  pointer-events: auto; position: absolute; display: grid; place-items: center; padding: 0; cursor: pointer;
+  width: var(--hv-tbtn); height: var(--hv-tbtn); border-radius: 50%; color: #fff;
+  background: rgba(17, 19, 26, 0.5); border: 1px solid rgba(255, 255, 255, 0.24);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  transition: background 0.1s, border-color 0.1s, transform 0.1s;
+}
+.hv-tbtn-up { right: 0; top: 0; }
+.hv-tbtn-down { right: 0; bottom: 0; }
+.hv-tbtn-sprint { left: 0; top: calc(50% - var(--hv-tbtn) / 2); }
+.hv-tbtn.is-down { background: rgba(255, 107, 107, 0.42); border-color: var(--hv-accent); transform: scale(0.95); }
+.hv-tbtn-sprint.is-on { color: #24100f; background: linear-gradient(135deg, #ff6b6b, #ff9a85); border-color: transparent; }
+.hv-flying .hv-tbtn:not(.is-down):not(.is-on) { background: rgba(17, 19, 26, 0.38); }
+
+/* targets ≥ 44 px, no hover-only affordances, no long-press callouts on controls */
+.hv-touch :where(button) { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.hv-touch .hv-tool { height: 44px; min-width: 44px; }
+@media (max-width: 1300px) { .hv-touch .hv-tool { width: 44px; } }
+.hv-touch .hv-toolbar .hv-tool-touch { display: inline-flex; }
+.hv-toolbar .hv-tool-touch { display: none; }
+@media (max-width: 799px) { .hv-touch .hv-toolbar .hv-tool-desk { display: none; } }
+.hv-touch.hv-flying .hv-toolbar { opacity: 0.82; }
+.hv-touch .hv-icon-btn { width: 44px; height: 44px; }
+.hv-touch .hv-btn { min-height: 44px; }
+.hv-touch .hv-tb-btn { min-height: 44px; }
+.hv-touch .hv-tb-close { width: 44px; height: 44px; margin: -10px -10px -10px 0; }
+.hv-touch .hv-tb-speed-btn { height: 42px; min-width: 44px; }
+.hv-touch .hv-tb-voice { width: 44px; height: 44px; }
+.hv-touch .hv-poi { min-height: 48px; }
+.hv-touch .hv-poi-key { display: none; }
+.hv-touch .hv-poi { grid-template-columns: minmax(0, 1fr) auto; }
+.hv-touch .hv-check { min-height: 48px; }
+.hv-touch .hv-check-key, .hv-touch .hv-sec-keys { display: none; }
+.hv-touch .hv-qz-opt { min-height: 46px; }
+.hv-touch .hv-qz-mode { min-height: 44px; align-items: center; }
+.hv-touch .hv-bm-go { min-height: 48px; justify-content: center; }
+/* small controls keep their look and get a 44 px hit area */
+.hv-touch .hv-mm-btn, .hv-touch .hv-search-clear { position: relative; }
+.hv-touch .hv-mm-btn::after, .hv-touch .hv-search-clear::after { content: ''; position: absolute; inset: -11px; }
+/* iOS zooms into inputs with text under 16 px */
+.hv-touch .hv-search-input, .hv-touch .hv-bm-input { font-size: 16px; }
+.hv-touch .hv-search-input { height: 44px; }
+.hv-touch .hv-bm-input { height: 44px; }
+.hv-touch .hv-tb-hint .hv-kbd { display: none; }
+
+/* «Ещё» */
+.hv-more { width: min(560px, 100%); }
+.hv-more-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.hv-more-tile {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 80px;
+  padding: 10px 4px 8px; border-radius: 12px; text-align: center; cursor: pointer;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid var(--hv-line-strong); transition: background 0.12s, border-color 0.12s;
+}
+.hv-more-tile .hv-icon { color: var(--hv-accent-2); margin-bottom: 2px; }
+.hv-more-tile:active { background: rgba(255, 255, 255, 0.12); }
+.hv-more-name { font-size: 13.5px; font-weight: 620; line-height: 1.2; }
+.hv-more-hint { font-size: 11.5px; line-height: 1.25; color: var(--hv-faint); }
+.hv-more-tile.is-on { background: var(--hv-accent-bg); border-color: rgba(255, 107, 107, 0.65); }
+.hv-more-tile.is-on .hv-more-hint { color: var(--hv-accent-2); font-weight: 620; }
+.hv-more-tile:disabled { opacity: 0.45; cursor: default; }
+@media (hover: hover) { .hv-more-tile:hover:not(:disabled) { background: rgba(255, 255, 255, 0.09); } }
+
+/* start hint: gestures */
+.hv-hint-t .hv-hint-title::before { display: none; }
+.hv-hint-t .hv-hint-keys { gap: 8px 12px; align-items: center; }
+
+/* bars, toasts, card, mini-map keep clear of the stick band */
+.hv-touch .hv-toasts { bottom: calc(var(--hv-touch-band) + 8px + var(--hv-sb)); }
+.hv-touch .hv-minimap { bottom: calc(var(--hv-touch-band) + var(--hv-sb)); }
+.hv-touch .hv-info { max-height: calc(100% - 60px - var(--hv-st) - var(--hv-touch-band) - var(--hv-sb)); }
+@media (max-width: 759px) {
+  .hv-touch .hv-tourbar { left: calc(8px + var(--hv-sl)); right: calc(8px + var(--hv-sr)); width: auto; transform: none;
+    bottom: calc(var(--hv-touch-band) + var(--hv-sb)); animation: none; }
+  .hv-touch.hv-touring .hv-toasts, .hv-touch.hv-quizzing .hv-toasts {
+    bottom: calc(var(--hv-tb-h, 150px) + var(--hv-touch-band) + 10px + var(--hv-sb)); }
+}
+/* during a tour / quiz the card ends above the bar */
+.hv-touch.hv-touring .hv-info, .hv-touch.hv-quizzing .hv-info {
+  max-height: calc(100% - 84px - var(--hv-tb-h, 150px) - var(--hv-st) - var(--hv-sb)); }
+@media (min-width: 900px), (min-width: 760px) and (max-height: 600px) {
+  /* landscape phones, wide tablets: the bars sit between the stick (left) and the buttons (right) */
+  .hv-touch .hv-tourbar { width: min(640px, calc(100% - 4 * var(--hv-joy-r) - 96px - var(--hv-sl) - var(--hv-sr))); }
+}
+@media (min-width: 760px) and (max-width: 899px) and (min-height: 601px) {
+  /* tablets in portrait: centred above the stick band */
+  .hv-touch .hv-tourbar { bottom: calc(var(--hv-touch-band) + var(--hv-sb)); }
+  .hv-touch.hv-touring .hv-toasts, .hv-touch.hv-quizzing .hv-toasts {
+    bottom: calc(var(--hv-tb-h, 150px) + var(--hv-touch-band) + 10px + var(--hv-sb)); }
+  .hv-touch.hv-touring .hv-info, .hv-touch.hv-quizzing .hv-info {
+    max-height: calc(100% - 72px - var(--hv-st) - var(--hv-tb-h, 150px) - var(--hv-touch-band) - var(--hv-sb)); }
+}
+
+/* phones, portrait: the toolbar is a row at the top, the HUD below it; the card is a sheet above the band */
+@media (max-width: 640px) {
+  .hv-touch .hv-toolbar { flex-direction: row; justify-content: flex-end; gap: 4px;
+    top: calc(8px + var(--hv-st)); left: calc(8px + var(--hv-sl)); right: calc(8px + var(--hv-sr)); }
+  .hv-touch .hv-hud { top: calc(60px + var(--hv-st)); left: calc(8px + var(--hv-sl));
+    max-width: calc(100% - 16px - var(--hv-sl) - var(--hv-sr)); }
+  .hv-touch .hv-info { bottom: calc(var(--hv-touch-band) + var(--hv-sb));
+    max-height: min(52%, calc(100% - 60px - var(--hv-st) - var(--hv-touch-band) - var(--hv-sb))); }
+  .hv-touch.hv-touring .hv-info, .hv-touch.hv-quizzing .hv-info {
+    bottom: calc(var(--hv-tb-h, 150px) + var(--hv-touch-band) + 6px + var(--hv-sb));
+    max-height: calc(100% - var(--hv-tb-h, 150px) - var(--hv-touch-band) - 72px - var(--hv-st) - var(--hv-sb)); }
+  .hv-touch .hv-hint { top: auto; bottom: calc(var(--hv-touch-band) + 12px + var(--hv-sb)); }
+  .hv-touch.hv-info-open .hv-hint { display: none; }
+  .hv-touch .hv-minimap { left: calc(8px + var(--hv-sl)); }
+  .hv-touch .hv-tb-label { display: none; }
+  .hv-touch .hv-tb-next .hv-tb-label, .hv-touch .hv-quizbar .hv-tb-label { display: inline; }
+}
+@media (max-width: 359px) {
+  .hv-touch .hv-toolbar .hv-tool-narrow { display: none; }
+}
+
+/* phones, landscape (and other short screens): dialogs are full-height sheets, the card a side sheet */
+@media (max-height: 500px) {
+  .hv-touch .hv-modal-layer { align-items: flex-end; padding: calc(6px + var(--hv-st)) var(--hv-sr) 0 var(--hv-sl); }
+  .hv-touch .hv-dialog { max-height: 100%; border-radius: 14px 14px 0 0; border-bottom: 0; padding-bottom: var(--hv-sb); }
+  .hv-touch .hv-dialog.is-open { animation: hv-sheet 0.2s ease-out; }
+  .hv-touch .hv-tp, .hv-touch .hv-tours { height: 100%; }
+  .hv-touch .hv-dialog-head { padding-top: 4px; padding-bottom: 4px; }
+  .hv-touch .hv-info { top: calc(60px + var(--hv-st)); bottom: calc(8px + var(--hv-sb)); max-height: none; width: 320px; }
+  .hv-touch.hv-touring .hv-info, .hv-touch.hv-quizzing .hv-info { bottom: calc(var(--hv-tb-h, 150px) + 20px + var(--hv-sb)); }
+  /* the flight buttons move left of the card */
+  .hv-touch.hv-info-open:not(.hv-touring):not(.hv-quizzing) .hv-tbtns { right: calc(340px + var(--hv-sr)); }
+  .hv-touch .hv-minimap { top: calc(60px + var(--hv-st)); bottom: auto; left: auto; right: calc(12px + var(--hv-sr)); }
+  .hv-touch.hv-info-open .hv-minimap { display: none; }
+  /* (right of the HUD, under the toolbar) */
+  .hv-touch .hv-hint { top: calc(60px + var(--hv-st)); bottom: auto; left: auto; right: calc(12px + var(--hv-sr)); transform: none;
+    max-width: calc(100% - 340px - var(--hv-sl) - var(--hv-sr)); padding: 10px 16px 9px; animation: hv-fade-in 0.2s ease-out; }
+  .hv-touch .hv-hint .hv-hint-keys { display: grid; grid-template-columns: auto auto auto auto; }
+  .hv-touch .hv-hint-help { margin-top: 6px; }
+}
+.hv-more-narrow { display: none !important; }
+@media (max-width: 359px) { .hv-more-narrow { display: flex !important; } }
+
+/* help on touch screens: gestures and the toolbar icons first */
+.hv-touch-only .hv-help-keys { display: none; }
+.hv-help-touch + .hv-help-keys { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--hv-line); }
+.hv-help-touch .hv-keys { font-size: 13.5px; }
+.hv-help-tools { align-items: center; }
+.hv-help-tools b { color: var(--hv-text); font-weight: 620; }
+.hv-help-tool { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--hv-text);
+  background: var(--hv-glass); border: 1px solid var(--hv-line-strong); }
+.hv-help-lead .hv-icon, .hv-help-notes .hv-icon { display: inline-block; vertical-align: -2px; color: var(--hv-accent-2); }
+.hv-help-tours .hv-keys .hv-gesture { font-size: 11.5px; }
+
+/* tour bar on narrow touch screens: one speed button that cycles ×0,5 → ×1 → ×2 → ×4 */
+.hv-tb-speed-cycle { display: none; min-width: 52px; font-variant-numeric: tabular-nums; }
+@media (max-width: 520px), (max-height: 500px) {
+  .hv-touch .hv-tb-speed { display: none; }
+  .hv-touch .hv-tb-speed-cycle { display: inline-flex; }
+}
+@media (max-height: 500px) {
+  /* phones in landscape: one row of icon buttons («Далее» keeps its word), a compact HUD during a tour */
+  .hv-touch .hv-tourbar:not(.hv-quizbar) .hv-tb-label { display: none; }
+  .hv-touch .hv-tourbar:not(.hv-quizbar) .hv-tb-next .hv-tb-label { display: inline; }
+  .hv-touch .hv-tourbar { padding: 7px 10px 6px; }
+  .hv-touch .hv-tb-progress { margin: 5px 0 6px; }
+  .hv-touch .hv-tb-controls { margin-top: 6px; }
+  .hv-touch.hv-touring .hv-hud-metrics, .hv-touch.hv-touring .hv-hud-badges,
+  .hv-touch.hv-quizzing .hv-hud-badges { display: none; }
+}
+@media (max-width: 480px) {
+  /* gesture names are long: the explanation goes under them */
+  .hv-gestures { grid-template-columns: minmax(0, 1fr); gap: 3px 0; }
+  .hv-gestures dd { margin-bottom: 7px; }
+}
+.hv-more-sec { margin-top: 18px; }
+.hv-seg.hv-more-speed { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hv-more-speed .hv-seg-btn { min-height: 44px; justify-content: center; align-items: center; }
+.hv-more-row { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.hv-more-gyro { flex: none; width: 118px; }
+.hv-more-gyro-note { margin: 0; }
+@media (max-width: 640px) {
+  /* phones during a tour / quiz round: the bar says what matters; keep the view between HUD and bar */
+  .hv-touch.hv-touring .hv-hud-badges, .hv-touch.hv-quizzing .hv-hud-badges { display: none; }
+  .hv-touch .hv-qz-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hv-touch .hv-qz-opt { padding: 5px 8px; }
+}
+@media (max-height: 500px) and (max-width: 740px) {
+  .hv-touch .hv-hint .hv-hint-keys { grid-template-columns: auto 1fr; }
+}
+@media (min-width: 641px) and (min-height: 501px) {
+  /* tablets: the browser's toolbars come and go — size dialogs by the layer, not by vh */
+  .hv-touch .hv-dialog { max-height: min(100%, 780px); }
+  .hv-touch .hv-tp, .hv-touch .hv-tours { height: min(100%, 700px); }
+}
+/* no page pinch-zoom from gestures that start on the toolbar or the flight buttons (the scene has none) */
+.hv-touch .hv-toolbar, .hv-touch .hv-tool { touch-action: none; }

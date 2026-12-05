@@ -14,12 +14,12 @@ import { ribPath } from '../skeleton/thorax';
 import { ILIAC_CREST } from '../skeleton/pelvis';
 import { torsoSection } from '../skeleton/util';
 import {
-  add, sub, mul, norm, lerp, cross, dot, halfSpace, GAP, spindle, roundSpindle, flatTendon, tendon, skinClip, muscle, assemble, envOf, band, sheet, sheetPoly,
+  add, sub, mul, norm, lerp, cross, dot, halfSpace, fanApex, GAP, spindle, roundSpindle, flatTendon, tendon, skinClip, muscle, assemble, envOf, band, sheet, sheetPoly,
   APONEUROSIS, MUSCLE, INSET, type MPart, type Seg,
 } from './util';
 import { skinProjector, type SkinRegions } from './skin';
 import { backDiaphragmKeepout, diaphragmKeepout, spinalCanalSegs } from './keepouts';
-import { SCAP, bladeAt, BLADE_N } from './upperLimb';
+import { SCAP, HUM, bladeAt, BLADE_N } from './upperLimb';
 
 type Proj = (p: V3, depth: number) => V3;
 /** Outward skin normal near a point (set by trunkL from the projector). */
@@ -48,18 +48,15 @@ function fascicle(P: Proj, pts: (V3 | [V3, number])[], depth: number, w: number 
     // the spindle's thin axis follows the skin normal at its middle
     segs.push(spindle(q[i - 1], q[i], W, T, skinN(lerp(q[i - 1], q[i], 0.5)), 0.010));
   }
-  const node = segs.length === 1 ? segs[0] : S.smooth(0.006, ...segs);
-  // coarse stand-in for the label copy: one spindle from the first to the last point
-  const W = typeof w === 'number' ? w : Math.max(...w), T = typeof t === 'number' ? t : Math.max(...t);
-  COARSE.set(node, spindle(q[0], q[q.length - 1], W, T, skinN(lerp(q[0], q[q.length - 1], 0.5)), 0.006));
-  return node;
+  return segs.length === 1 ? segs[0] : S.smooth(0.006, ...segs);
 }
 
-/** Coarse label cores of fascicles (fascicle() → one spindle). */
-const COARSE = new WeakMap<SdfNode, SdfNode>();
-/** A fan muscle: its fascicles merged; the label copy uses their coarse stand-ins. */
+/**
+ * A fan muscle: its fascicles merged. (Its label copy is the whole fan: label-only copies cost nothing
+ * in meshing; one spindle per fascicle as a stand-in left its arcs and ends unnamed.)
+ */
 function fan(label: string, fs: SdfNode[], o: { k?: number; tendons?: SdfNode[] } = {}): ReturnType<typeof muscle> {
-  return muscle(label, [fs.length === 1 ? fs[0] : S.smooth(0.006, ...fs)], { ...o, core: S.union(...fs.map((f) => COARSE.get(f) ?? f)) });
+  return muscle(label, [fs.length === 1 ? fs[0] : S.smooth(0.006, ...fs)], o);
 }
 
 /** Thickness of the sheet muscles (bands under the skin, util.ts band()). */
@@ -86,7 +83,8 @@ function chest(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] }): { n
   // sternum shows between the two muscles)
   const pecPoly: V3[] = [[0.007, 1.426, 0.078], [0.075, 1.437, 0.066], [0.103, 1.434, 0.058], [0.150, 1.378, 0.040], [0.162, 1.338, 0.030],
     [0.118, 1.262, 0.090], [0.058, 1.232, 0.106], [0.006, 1.250, 0.107]];
-  const pec = sheetPoly('musc_pectoralis_major', pecPoly.map((p) => P(p, pm)), skinN);
+  // (its fibres converge on the crest of the greater tubercle)
+  const pec = sheetPoly('musc_pectoralis_major', pecPoly.map((p) => P(p, pm)), skinN, { fb: S.fan(fanApex(HUM.crestGreater, pecPoly, 0.030)) });
   // pectoralis minor: ribs III–V near their cartilages → coracoid process (under the pectoralis major)
   const cor0 = add(SCAP.coracoidTip, [-0.004, -0.004, -0.002]);
   const pmin = muscle('musc_pectoralis_minor', [S.smooth(0.006, ...[3, 4, 5].map((n) => {
@@ -116,27 +114,26 @@ function chest(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] }): { n
     const pts = [...arc, blade];
     const sp: SdfNode[] = [];
     for (let i = 1; i < pts.length; i++) sp.push(spindle(pts[i - 1], pts[i], i === pts.length - 1 ? 0.024 : 0.020, t, i === pts.length - 1 ? BLADE_N : ribOut(pts[i]), 0.005));
-    const dig = S.smooth(0.005, ...sp);
-    COARSE.set(dig, spindle(pts[0], pts[pts.length - 1], 0.024, t, ribOut(pts[Math.floor(pts.length / 2)]), 0.006));
-    serr.push(dig);
+    serr.push(S.smooth(0.005, ...sp));
   }
-  const serratus = muscle('musc_serratus_anterior', [S.union(...serr)], { core: S.union(...serr.map((d) => COARSE.get(d) ?? d)) });
+  const serratus = muscle('musc_serratus_anterior', [S.union(...serr)]);
   // external intercostals: bands between the ribs, just outside the rib cage (fibres down and forward)
   const ic: SdfNode[] = [];
-  const icCore: SdfNode[] = [];
   for (let n = 1; n <= 9; n++) {
     const A = ribPath(n, 1), Bp = ribPath(n + 1, 1);
-    const mid = (f: number) => { const a = A[Math.round(f * (A.length - 1))], b = Bp[Math.round(f * (Bp.length - 1))]; const c = lerp(a, b, 0.5); return add(c, mul(ribOut(c), 0.005)); };
-    icCore.push(spindle(mid(0.35), mid(0.8), 0.030, 0.0060, ribOut(mid(0.6)), 0.012));
     // (plates reaching past both ribs and overlapping along the space: no lens-shaped gaps at the ribs)
     for (const f of [0.36, 0.52, 0.68, 0.84]) {
-      const a = A[Math.round(f * (A.length - 1))], b = Bp[Math.round(f * (Bp.length - 1))];
+      const ia = Math.round(f * (A.length - 1)), a = A[ia], b = Bp[Math.round(f * (Bp.length - 1))];
       const c = lerp(a, b, 0.5);
       const o = ribOut(c);
-      ic.push(spindle(add(a, mul(o, 0.0058)), add(b, mul(o, 0.0058)), 0.056, 0.0040, o, 0.006));
+      // fibres from the lower border of the rib above obliquely down and forward to the rib below
+      // (45° between the rib-to-rib direction and the rib's course towards the sternum)
+      const fwd = norm(sub(A[Math.min(ia + 1, A.length - 1)], A[Math.max(ia - 1, 0)]));
+      const fd = norm(add(norm(sub(b, a)), fwd));
+      ic.push(S.fiber(spindle(add(a, mul(o, 0.0058)), add(b, mul(o, 0.0058)), 0.056, 0.0040, o, 0.006), fd));
     }
   }
-  const intercostals = muscle('musc_external_intercostal', [S.union(...ic)], { core: S.union(...icCore) });
+  const intercostals = muscle('musc_external_intercostal', [S.union(...ic)]);
   // (the intercostal nerves run in the costal grooves under it: in this lean body they come within
   // ≈ 1 cm of the skin over the anterior ribs, so a channel around them would hole the sheet — they stay
   // covered by it instead, 4–5 mm deep to its outer surface; muscles and nerves are separate layers)
@@ -209,15 +206,20 @@ function abdomen(P: Proj): { parts: MPart[]; deep: MPart[]; eo: MPart } {
   return {
     parts: [
       rectus,
-      muscle('musc_rectus_sheath', [], { tendons: sheath }),
+      // (the anterior wall of the sheath and the aponeurosis continue the fibres of the external
+      // oblique: down and medially)
+      muscle('musc_rectus_sheath', [], { tendons: sheath, tendonFb: EO_APO_FIBRES }),
       muscle('musc_inguinal_ligament', [], { tendons: [inguinal] }),
-      muscle('musc_external_oblique', [], { tendons: eoApo }),
+      muscle('musc_external_oblique', [], { tendons: eoApo, tendonFb: EO_APO_FIBRES }),
     ],
     // (the deep layers of the lateral wall, ≥ 13 mm under the skin)
     deep: [fan('musc_internal_oblique', io), fan('musc_transversus', ta)],
     eo,
   };
 }
+
+/** Fibres of the aponeurosis of the external oblique (left side): down, medially and a little forward. */
+const EO_APO_FIBRES: V3 = [-0.55, -0.80, 0.20];
 
 /** Midline aponeuroses (not mirrored): the linea alba. */
 export function midlineTrunk(sk: SkinRegions): SdfNode[] {
@@ -257,8 +259,10 @@ function back(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] }): SdfN
   const trapR = [0.0130, 0.0160, 0.0190, 0.0215, 0.0225, 0.0215, 0.0195, 0.0165, 0.0135];
   // (+ a ray along the origin line, external occipital protuberance → T12, so the sheet is closed there)
   const origin = [[0.004, 1.598, -0.086], [0.004, 1.500, -0.085], bk(0.004, 1.405), bk(0.004, 1.290), bk(0.004, 1.180)] as V3[];
+  // (the closing ray along the origin line takes the fibres of a fan converging on the acromion:
+  // descending above, transverse in the middle, ascending below)
   const trap = sheet('musc_trapezius', [...trapF.map(([pts], i) => shorten(pts, trapR[i] * 0.8).map((p) => P(p, bm))), origin.map((p) => P(p, bm))],
-    [...trapR, 0.0120], { k: 0.020 });
+    [...trapR, 0.0120], { k: 0.020, rayFb: [...trapF.map(() => undefined), S.fan(SCAP.acromion)] });
   // the lower lateral border of the trapezius (its last ray, T12 → root of the spine of the scapula,
   // grown by the ray radius) as one plane: the sheets under its edge stop there
   const tA = P(bk(0.017, 1.157), bm), tB = P([0.081, 1.374, -0.098], bm);
@@ -271,11 +275,12 @@ function back(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] }): SdfN
   // free lateral border down the side of the trunk, the iliac crest, the lateral edge of the fascia)
   const latPoly: V3[] = [bk(0.042, 1.305), bk(0.112, 1.302), [0.150, 1.300, -0.062], [0.162, 1.255, -0.024], [0.158, 1.120, -0.014],
     [0.146, 1.034, -0.036], bk(0.104, 1.012)];
-  const lat = sheetPoly('musc_latissimus', latPoly.map((p) => P(p, bm)), skinN, { extra: [trapEdge] });
+  // (its fibres converge on the floor of the intertubercular sulcus)
+  const lat = sheetPoly('musc_latissimus', latPoly.map((p) => P(p, bm)), skinN, { extra: [trapEdge], fb: S.fan(fanApex(HUM.sulcus, latPoly, 0.030)) });
   // infraspinatus: infraspinous fossa → greater tubercle (between the spine of the scapula, the teres
   // muscles and the latissimus; its lateral end under the deltoid)
   const isPoly: V3[] = [bk(0.090, 1.378), [0.150, 1.418, -0.060], [0.170, 1.392, -0.040], [0.140, 1.318, -0.068], bk(0.102, 1.276), bk(0.088, 1.322)];
-  const infra = sheetPoly('musc_infraspinatus', isPoly.map((p) => P(p, bm)), skinN, { extra: [trapEdge] });
+  const infra = sheetPoly('musc_infraspinatus', isPoly.map((p) => P(p, bm)), skinN, { extra: [trapEdge], fb: S.fan(fanApex(HUM.greaterTubercle, isPoly, 0.020)) });
   // thoracolumbar fascia: the aponeurotic origin of the latissimus over the lumbar back
   // (plates centred in the band of the sheets and thicker than it, so the band clip gives the fascia its
   // flat, skin-parallel faces and the plates' tapering ellipsoid rims show only at its outline: thin
@@ -328,16 +333,20 @@ function back(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] }): SdfN
     return S.tube(pts, ys.map(r), { t: MUSCLE });
   };
   const spinalis = column(() => 0.011, [1.420, 1.330, 1.240, 1.150, 1.080], () => 0.0140, () => 0.0060);
+  // (lumbar parts ≥ 7.5 mm under the trunk skin: the thoracolumbar fascia over them lies 6.6 mm deep)
   const longissimus = column((y) => 0.026 + 0.004 * Math.max(0, 1.10 - y) / 0.15, [1.450, 1.360, 1.260, 1.160, 1.060, 0.980, 0.940],
-    (y) => (y < 1.15 ? 0.0200 : 0.0160), (y) => (y < 1.15 ? 0.0115 : y < 1.30 ? 0.0085 : 0.0065));
+    (y) => (y < 1.15 ? 0.0210 : 0.0160), (y) => (y < 1.15 ? 0.0115 : y < 1.30 ? 0.0085 : 0.0065));
   const iliocostalis = column((y) => (y < 1.10 ? 0.050 : 0.058), [1.420, 1.330, 1.240, 1.150, 1.060, 0.990],
-    (y) => (y < 1.15 ? 0.0190 : 0.0150), (y) => (y < 1.15 ? 0.0110 : 0.0075));
+    (y) => (y < 1.15 ? 0.0200 : 0.0150), (y) => (y < 1.15 ? 0.0110 : 0.0075));
   const canal = spinalCanalSegs();
   const segs = [...cor.arm, ...cor.chest, ...canal];
   return [
     // superficial: the band of the sheets (it also keeps the thoracolumbar fascia under the skin)
-    ...assemble([trap, lat, infra, muscle('musc_thoracolumbar_fascia', [], { tendons: tlf })],
-      { clip: band(sk.trunk, INSET, INSET + BACK_T), segs: [...cor.arm, ...canal], carve: [backDiaphragmKeepout()], k: SHEET_K }),
+    // (the outer face of the fascia lies 0.8 mm under that of the band: where the latissimus and the
+    // trapezius overlap it their surface is on top — coincident faces of two tissues broke into red and
+    // white specks — and the fascia yields their names to them)
+    ...assemble([trap, lat, infra, muscle('musc_thoracolumbar_fascia', [], { tendons: tlf, labelParts: [S.neg(envOf(lat)), S.neg(envOf(trap))], tendonFb: S.fan(fanApex(HUM.sulcus, latPoly, 0.030)) })],
+      { clip: band(sk.trunk, INSET, INSET + BACK_T), segs: [...cor.arm, ...canal], carve: [backDiaphragmKeepout()], k: SHEET_K, tendonClip: band(sk.trunk, INSET + 0.0008, INSET + BACK_T) }),
     // erector spinae: under the sheets, ≥ 7 mm under the skin by construction (no skin clip)
     ...assemble([
       muscle('musc_spinalis', [spinalis]),

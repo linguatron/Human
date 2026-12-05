@@ -51,13 +51,17 @@ export class TourSession {
         evalInfo(A.lumens, p[0], p[1], p[2], info, true);
         return info.d < 0 ? A.labels[info.lid]?.key ?? null : null;
       },
-      free: (x, y, z) => host.runtime.free(x, y, z),
+      // routes are rest-space paths: the rest anatomy's free space (physiology animation moves only
+      // what is drawn; FlightModel keeps colliding with the drawn walls)
+      free: (x, y, z) => host.runtime.freeRest(x, y, z),
     });
     this.player = new TourPlayer({
       controls: host.controls,
       state: host.state,
       resolver: this.resolver,
-      free: (x, y, z) => host.runtime.free(x, y, z),
+      // the autopilot's size cap and the leg-start teleports sample the rest-space path: rest free space
+      // (the drawn free space at a rest point is meaningless while the walls breathe and beat)
+      free: (x, y, z) => host.runtime.freeRest(x, y, z),
       teleport: (t) => host.teleport({
         id: 'tour', name: t.name, group: 'outside', pos: t.pos, look: t.look, scale: t.scale, layers: t.layers, xray: t.xray,
       }),

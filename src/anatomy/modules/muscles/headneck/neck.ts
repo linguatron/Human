@@ -37,7 +37,8 @@ function platysmaL(): SdfNode {
   );
   // under the chin the floor of the mouth (tongue) comes within 7 mm of the skin: the sheet leaves it out there
   const floorOfMouth = S.ellipsoid([0, 1.5245, 0.0455], [0.0195, 0.0068, 0.0100]);
-  return S.tag(S.subtract(S.smoothInter(0.0006, band, outline), floorOfMouth, 0.0008), MUSCLE, 'mus_platysma');
+  // fibres from the upper chest up and medially to the base of the mandible and the corner of the mouth
+  return S.fiber(S.tag(S.subtract(S.smoothInter(0.0006, band, outline), floorOfMouth, 0.0008), MUSCLE, 'mus_platysma'), [-0.4, 1, 0.15]);
 }
 
 export function neckMuscles(): SdfNode[] {
