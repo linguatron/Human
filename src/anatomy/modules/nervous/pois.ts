@@ -2,7 +2,7 @@
  * Teleport points of the nervous module (group 'nervous').
  */
 import type { Poi } from '../../types';
-import { LV, FOURTH, THIRD_VIEW } from './ventricles';
+import { LV, IV_VIEW, THIRD_VIEW } from './ventricles';
 
 export function nervousPois(): Poi[] {
   return [
@@ -47,8 +47,8 @@ export function nervousPois(): Poi[] {
     },
     {
       id: 'nerv_fourth_ventricle', name: 'IV желудочек', group: 'nervous',
-      pos: [FOURTH[0] + 0.0035, FOURTH[1] - 0.0010, FOURTH[2]], look: [0, 1.6290, -0.0345], scale: 0.0005,
-      desc: 'Шатровидная полость между стволом мозга и мозжечком.',
+      pos: IV_VIEW.pos, look: IV_VIEW.look, scale: 0.0006,
+      desc: 'Шатровидная полость между стволом мозга и мозжечком. Перед вами её дно — ромбовидная ямка со срединной бороздой и лицевыми бугорками; от боковых углов уходят латеральные карманы к отверстиям Люшки. За спиной крыша поднимается к шатру в мозжечке.',
     },
     {
       id: 'nerv_cerebellum', name: 'Мозжечок', group: 'nervous',

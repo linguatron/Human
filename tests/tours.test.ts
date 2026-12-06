@@ -271,6 +271,94 @@ describe('tours: autopilot through the flight model', () => {
     expect(ap.phase).toBe('done');
   });
 
+  it('a stop with its own view target turns the view to it while holding, then back along the path', () => {
+    const straight: V3[] = [[0, 0, 0], [0.2, 0, 0]];
+    const field = tubeField(straight, () => 0.005);
+    const sp = new PathSpline(straight);
+    const target: V3 = [0.05, 0.05, 0]; // straight «up» from the stop
+    const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [0.05], looks: [target] }, field.free);
+    const m = start(field, sp);
+    let held = false;
+    fly(m, ap, 20, () => {
+      for (const e of ap.events.splice(0)) if (e.type === 'stop') held = true;
+    });
+    expect(held).toBe(true);
+    const d = m.direction();
+    const to = [target[0] - m.pos[0], target[1] - m.pos[1], target[2] - m.pos[2]];
+    const l = Math.hypot(to[0], to[1], to[2]);
+    expect((d[0] * to[0] + d[1] * to[1] + d[2] * to[2]) / l).toBeGreaterThan(0.98);
+    ap.go();
+    fly(m, ap, 3);
+    expect(m.direction()[0]).toBeGreaterThan(0.95); // along the path again
+  });
+
+  it('the picture does not turn over where the path runs through the vertical (roll carries «up»)', () => {
+    // back, then down, then down and slightly forward (as nasopharynx → larynx → trachea): a yaw-only
+    // camera swings its yaw by 180° while looking down and the whole picture spins; with the roll the
+    // picture keeps its orientation while the view is steep
+    const U: V3[] = [[0, 0, 0.06], [0, 0, 0.03], [0, -0.005, 0.0], [0, -0.03, -0.004], [0, -0.07, -0.004], [0, -0.10, 0.012], [0, -0.13, 0.032]];
+    const field = tubeField(U, () => 0.006);
+    const sp = new PathSpline(U);
+    const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [] }, field.free);
+    const m = start(field, sp);
+    const upOf = (): V3 => {
+      const sy = Math.sin(m.yaw), cy = Math.cos(m.yaw), s1 = Math.sin(m.pitch), c1 = Math.cos(m.pitch);
+      const u0: V3 = [s1 * sy, c1, s1 * cy], r: V3 = [cy, 0, -sy];
+      const cr = Math.cos(m.roll), sr = Math.sin(m.roll);
+      return [cr * u0[0] - sr * r[0], cr * u0[1] - sr * r[1], cr * u0[2] - sr * r[2]];
+    };
+    // twist of the picture about the view axis between frames (prev «up» transported onto the view)
+    let prev = upOf(), twistSteep = 0, steepFrames = 0, ended = false;
+    fly(m, ap, 40, () => {
+      const u = upOf(), f = m.direction();
+      const d = prev[0] * f[0] + prev[1] * f[1] + prev[2] * f[2];
+      const t: V3 = [prev[0] - d * f[0], prev[1] - d * f[1], prev[2] - d * f[2]];
+      const tl = Math.hypot(t[0], t[1], t[2]) || 1;
+      const c: V3 = [t[1] * u[2] - t[2] * u[1], t[2] * u[0] - t[0] * u[2], t[0] * u[1] - t[1] * u[0]];
+      const tw = Math.atan2((c[0] * f[0] + c[1] * f[1] + c[2] * f[2]) / tl, (t[0] * u[0] + t[1] * u[1] + t[2] * u[2]) / tl);
+      if (Math.abs(f[1]) > 0.8) { twistSteep += Math.abs(tw); steepFrames++; }
+      prev = u;
+      if (ap.events.some((e) => e.type === 'end')) ended = true;
+    });
+    expect(ended).toBe(true);
+    expect(steepFrames).toBeGreaterThan(60); // the steep stretch was flown
+    expect(twistSteep).toBeLessThan(0.1); // a yaw-only camera turns the picture by ≈ π here
+    // and the view leans over the pole toward the forward-down leg instead of staring straight down
+    const f = m.direction(), last = [0, -0.03, 0.02], ll = Math.hypot(...last);
+    expect((f[0] * last[0] + f[1] * last[1] + f[2] * last[2]) / ll).toBeGreaterThan(0.97);
+  });
+
+  it('in a hairpin bend the view looks down the lumen, not into the wall between the two legs', () => {
+    // two parallel legs 1.4 cm apart joined by a tight 180° bend (a small-intestine loop; a thin wall between the legs)
+    const R = 0.007;
+    const pts: V3[] = [[0, 0, 0], [0.06, 0, 0]];
+    for (let k = 1; k < 12; k++) { const a = (Math.PI * k) / 12; pts.push([0.06 + R * Math.sin(a), 0, R - R * Math.cos(a)]); }
+    pts.push([0.06, 0, 2 * R], [0, 0, 2 * R]);
+    const field = tubeField(pts, () => 0.006);
+    const sp = new PathSpline(pts);
+    const ap = new Autopilot({ spline: sp, s0: 0, s1: sp.length, stops: [] }, field.free);
+    const m = start(field, sp);
+    // clear distance along the view (sizes) before a wall
+    const clear = () => {
+      const d = m.direction();
+      let t = 0;
+      for (let i = 0; i < 200 && t < 3 * m.scale; i++) {
+        const f = field.free(m.pos[0] + d[0] * t, m.pos[1] + d[1] * t, m.pos[2] + d[2] * t);
+        if (f <= 0) break;
+        t += Math.max(f, 1e-5);
+      }
+      return t / m.scale;
+    };
+    let near = 0, frames = 0, ended = false;
+    fly(m, ap, 40, () => {
+      if (m.pos[0] > 0.045) { frames++; if (clear() < 1.5) near++; }
+      if (ap.events.some((e) => e.type === 'end')) ended = true;
+    });
+    expect(ended).toBe(true);
+    expect(frames).toBeGreaterThan(100);
+    expect(near / frames).toBeLessThan(0.1);
+  });
+
   it('resetAt() skips the stops behind the new position', () => {
     const sp = new PathSpline([[0, 0, 0], [0.2, 0, 0]]);
     const ap = new Autopilot({ spline: sp, s0: 0, s1: 0.2, stops: [0.02, 0.05, 0.1] }, () => 0.01);
@@ -317,6 +405,41 @@ beforeAll(() => {
 }, 120_000);
 
 describe('tours: definitions resolved against the anatomy', () => {
+  it('the paused view at the start of every path leg holds still (the intro under the title card of a video)', () => {
+    const R = new RouteResolver(ctx);
+    let worst = 0, where = '';
+    for (const def of TOURS) {
+      for (const leg of R.resolve(def).legs) {
+        if (leg.kind !== 'path') continue;
+        const ap = new Autopilot({ spline: leg.spline, s0: leg.s0, s1: leg.s1, stops: leg.stops.map((x) => x.s), looks: leg.stops.map((x) => x.look ?? null), speed: leg.speed }, free, { maxScale: 0.03 });
+        const m = new FlightModel({ free });
+        const p = leg.spline.pointAt(leg.s0);
+        const sc = Math.min(0.03, 0.8 * free(...p));
+        const set: FlightSettings = { collision: true, autoScale: true, userScale: sc };
+        m.place(p, leg.spline.pointAt(Math.min(leg.s1, leg.s0 + Math.max(3 * sc, 0.002))), sc, set);
+        ap.paused = true;
+        const world: V3 = [0, 0, 0];
+        const inp: MoveInput = { forward: 0, right: 0, up: 0, sprint: false, world };
+        const ang = (a: V3, b: V3) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+        let prev = m.direction(), from: V3 = prev, path = 0;
+        for (let i = 0; i < 120; i++) {
+          set.userScale = ap.drive(1 / 30, m, world);
+          m.update(1 / 30, inp, set);
+          const d = m.direction();
+          // from the second second on (the view first turns from the teleport look onto its target): the view
+          // may still turn on smoothly (a far stop look target), but must not go to and fro
+          if (i === 30) { from = d; path = 0; } else if (i > 30) path += ang(prev, d);
+          prev = d;
+        }
+        const shake = path - ang(from, prev);
+        if (shake > worst) { worst = shake; where = `${def.id} ${leg.pathId}`; }
+      }
+    }
+    // the shaking intestine intro (≈ 1° per frame at 5 Hz) went ≈ 45–60° to and fro in 3 s; a still view
+    // keeps a few degrees of sub-0.1°-per-frame noise (the auto-scale breathing)
+    expect(worst * 180 / Math.PI, where).toBeLessThan(6);
+  }, 300_000);
+
   it('every tour resolves: anchors found, stops in order, cards exist, ≥ 7 tours', () => {
     const R = new RouteResolver(ctx);
     expect(TOURS.length).toBeGreaterThanOrEqual(7);

@@ -29,6 +29,8 @@ export interface RouteStop {
   text: string;
   /** Arc length on its path leg (0 on a view leg). */
   s: number;
+  /** View target while holding at the stop (path legs, TourStop.look), else undefined: along the path. */
+  look?: V3;
 }
 
 export interface PathLeg {
@@ -135,7 +137,9 @@ export class RouteResolver {
       for (const st of seg.stops) {
         const s = this.anchor(seg.path, sp, st.at ?? 'end', from, s1, prevEnd, s0, s1);
         if (s < from - 1e-6) throw new TourError(`остановка «${st.label}» раньше предыдущей`);
-        leg.stops.push(mkStop(st, s));
+        const rs = mkStop(st, s);
+        if (st.look) rs.look = this.lookPoint(st, sp, s);
+        leg.stops.push(rs);
         from = s;
       }
       legs.push(leg);
@@ -144,6 +148,27 @@ export class RouteResolver {
     }
     if (!stops.length) throw new TourError('в экскурсии нет остановок');
     return { def, legs, stops, length };
+  }
+
+  /** World point a stop looks at (TourStop.look). */
+  private lookPoint(st: TourStop, sp: PathSpline, s: number): V3 {
+    const l = st.look!;
+    if ('poi' in l) {
+      const poi = this.ctx.pois.find((p) => p.id === l.poi);
+      if (!poi) throw new TourError(`нет точки «${l.poi}» для взгляда с остановки «${st.label}»`);
+      return [poi.look[0], poi.look[1], poi.look[2]];
+    }
+    if ('ahead' in l) {
+      const t = s + l.ahead;
+      if (t >= 0 && t <= sp.length) return sp.pointAt(t, [0, 0, 0]);
+      // beyond the path: straight on along the end tangent
+      const e = t < 0 ? 0 : sp.length, k = t < 0 ? t : t - sp.length;
+      const p = sp.pointAt(e, [0, 0, 0]), tg = sp.tangentAt(e);
+      return [p[0] + tg[0] * k, p[1] + tg[1] * k, p[2] + tg[2] * k];
+    }
+    const q = l.point;
+    if (!q.every(Number.isFinite)) throw new TourError(`неверная точка взгляда у остановки «${st.label}»`);
+    return [q[0], q[1], q[2]];
   }
 
   /**

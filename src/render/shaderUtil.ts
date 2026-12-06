@@ -148,7 +148,27 @@ export const LIGHTS_BEGIN_SETS = lightSetChunk('lights_fragment_begin');
 export const LIGHTS_MAPS_SETS = lightSetChunk('lights_fragment_maps');
 
 const DIR_BLOCK = '#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )';
-const RE_DIRECT_CALL = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
+const LIGHT_BLOCKS = {
+  dir: DIR_BLOCK,
+  point: '#if ( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )',
+  spot: '#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )',
+} as const;
+export const RE_DIRECT_CALL = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
+
+/**
+ * `lights_fragment_begin` (or a variant of it) with the RE_Direct call of one light loop (directional,
+ * point or spot; `directLight` holds the light inside the loop, `pointLight` / `spotLight` the light
+ * itself) replaced by `code(call)` — `call` is the original RE_Direct call. Null when the pattern is not
+ * found (three.js update): callers keep the unwrapped chunk.
+ */
+export function wrapLightDirect(chunk: string | null, kind: keyof typeof LIGHT_BLOCKS, code: (call: string) => string): string | null {
+  if (!chunk) return null;
+  const i = chunk.indexOf(LIGHT_BLOCKS[kind]);
+  const j = i < 0 ? -1 : chunk.indexOf(RE_DIRECT_CALL, i);
+  const end = i < 0 ? -1 : chunk.indexOf('#pragma unroll_loop_end', i);
+  if (j < 0 || end < 0 || j > end) return null;
+  return chunk.slice(0, j) + `{\n${code(RE_DIRECT_CALL)}\n}` + chunk.slice(j + RE_DIRECT_CALL.length);
+}
 
 /**
  * `lights_fragment_begin` (or a variant of it) with code wrapped around the RE_Direct call of the
@@ -156,13 +176,25 @@ const RE_DIRECT_CALL = 'RE_Direct( directLight, geometryPosition, geometryNormal
  * is not found (three.js update): callers keep the unwrapped chunk.
  */
 export function wrapDirectionalDirect(chunk: string | null, before: string, after: string): string | null {
-  if (!chunk) return null;
-  const i = chunk.indexOf(DIR_BLOCK);
-  const j = i < 0 ? -1 : chunk.indexOf(RE_DIRECT_CALL, i);
-  const end = i < 0 ? -1 : chunk.indexOf('#pragma unroll_loop_end', i);
-  if (j < 0 || end < 0 || j > end) return null;
-  return chunk.slice(0, j) + `{\n${before}\n${RE_DIRECT_CALL}\n${after}\n}` + chunk.slice(j + RE_DIRECT_CALL.length);
+  return wrapLightDirect(chunk, 'dir', (call) => `${before}\n${call}\n${after}`);
 }
+
+/**
+ * Highlights of the endoscope lamp and of the studio lights, shared by the tissue programs (uniform
+ * uTsLampSpec) and set by Lighting each frame:
+ *  x  radius (m, ∝ observer size) of the lamp's emitting disc. Its highlight on a wet wall is the
+ *     reflection of that disc, not of a point: the GGX lobes of the lamp and its fill widen by
+ *     x / (2 d) at distance d (Karis 2013, sphere lights). Far walls keep their sharp glints; a wall
+ *     facing the lens from ~1 observer size away no longer turns into a white field of glints (the
+ *     peak radiance of the highlight is bounded by the lamp's radiance, ∝ 1 / x²);
+ *  y  share of the fill light's highlight (its own glint next to the lamp's read as a second "eye" on
+ *     every smooth convex membrane);
+ *  z  share of the studio lights' highlights (directional + environment), 0 with the camera inside an
+ *     eyeball: the rectangular studio softboxes reflected by the fundus, the lens and the iris read as
+ *     square ghosts in the transparent media;
+ *  w  unused.
+ */
+export const LAMP_SPEC: { value: THREE.Vector4 } = { value: new THREE.Vector4(0, 1, 1, 0) };
 
 // ───────────────────────── per-vertex logarithmic depth ─────────────────────────
 

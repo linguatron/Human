@@ -6,9 +6,9 @@
  * 'pulm_art' (1.5 mm), 'pulm_veins' (1.1 mm).
  */
 import type { V3 } from '../../../sdf/types';
-import { add, sub, mul, norm, lerp, catmullRom, catmullRomRadii } from '../../../sdf/math';
+import { add, sub, mul, norm, len, lerp, catmullRom, catmullRomRadii } from '../../../sdf/math';
 import { LIMBS, VESSELS, mx } from '../../landmarks';
-import { type Vessel, type LumenSys, perp, closestOnPolyline, tangentAt } from './geom';
+import { type Vessel, type LumenSys, perp, closestOnPolyline, tangentAt, forkArms } from './geom';
 import { PT_PTS, PT_RADII, PV, PVn, SVC_IN, IVC_IN, PV_IN } from './heart';
 
 const LINING: Record<LumenSys, string> = {
@@ -63,9 +63,58 @@ function idxBelowY(y: number, from: number): number {
   for (let i = from; i < AORTA_LINE.length; i++) if (AORTA_LINE[i][1] < y) return i;
   return AORTA_LINE.length - 1;
 }
+/** Descending / abdominal aorta at height y: centre, radius, tangent (downwards). */
+function aortaAtY(y: number): { p: V3; r: number; t: V3 } {
+  const i0 = aortaAt(AO[5]).i;
+  for (let i = i0; i < AORTA_LINE.length - 1; i++) {
+    const a = AORTA_LINE[i], b = AORTA_LINE[i + 1];
+    if (b[1] > y) continue;
+    const f = (a[1] - y) / (a[1] - b[1]);
+    return { p: lerp(a, b, f), r: AORTA_RAD[i] + (AORTA_RAD[i + 1] - AORTA_RAD[i]) * f, t: norm(sub(b, a)) };
+  }
+  const n = AORTA_LINE.length;
+  return { p: AORTA_LINE[n - 1], r: AORTA_RAD[n - 1], t: tangentAt(AORTA_LINE, n - 1) };
+}
+/** Point at arc length d before the end of a polyline: sample index before it and the fraction past it. */
+function backAlong(pts: V3[], d: number): { p: V3; i: number; f: number } {
+  for (let i = pts.length - 1; i > 0; i--) {
+    const l = len(sub(pts[i], pts[i - 1]));
+    if (d <= l) return { p: lerp(pts[i], pts[i - 1], d / l), i: i - 1, f: 1 - d / l };
+    d -= l;
+  }
+  return { p: pts[0], i: 0, f: 0 };
+}
+
+// ───────────────────────────── aortic bifurcation ─────────────────────────────
+/**
+ * The aorta does not end in a dome: over its last ≈ 2 cm it flattens and divides (geom.ts forkArms).
+ * The spur (carina) lies at the old end of the centreline, AO[11] (L4); each common iliac artery
+ * leaves it at 30° to the aortic axis (≈ 60° between them, towards the first point of its pelvic
+ * route) with its own radius. The tube of the aorta ends at the split point, where both arms start
+ * with the aortic radius; the arms (the end of the aorta, labelled so) reach the carina level and
+ * the common iliac arteries continue from there.
+ */
+const AO_END = AO[AO.length - 1];
+const CIA_THETA = (30 * Math.PI) / 180;
+const CIA_R0 = 0.0052;
+function computeAoFork() {
+  const a = norm(sub(AO_END, backAlong(AORTA_LINE, 0.021).p));
+  const arms: [{ u: V3; theta: number; r: number }, { u: V3; theta: number; r: number }] = [
+    { u: sub(CIA_L[1], AO_END), theta: CIA_THETA, r: CIA_R0 },
+    { u: sub(CIA_R[1], AO_END), theta: CIA_THETA, r: CIA_R0 },
+  ];
+  const H = forkArms(AO_END, a, 0, arms).H;
+  // the aortic tube ends at s; drop a sample closer than 3 mm to it
+  const b = backAlong(AORTA_LINE, H);
+  const last = b.f * len(sub(AORTA_LINE[b.i + 1], AORTA_LINE[b.i])) < 0.003 ? b.i - 1 : b.i;
+  const rS = AORTA_RAD[b.i] + (AORTA_RAD[b.i + 1] - AORTA_RAD[b.i]) * b.f;
+  return { ...forkArms(AO_END, a, rS, arms), last, rS };
+}
+let aoForkMemo: ReturnType<typeof computeAoFork> | null = null;
+/** (lazy: the pelvic routes of the common iliac arteries are defined further down) */
+const aoFork = () => (aoForkMemo ??= computeAoFork());
 
 function aorta(): Vessel[] {
-  const n = AORTA_LINE.length;
   const iArch = aortaAt(AO[3]).i, iDesc = aortaAt(AO[6]).i, iAbd = idxBelowY(1.147, iDesc);
   const piece = (id: string, l: string, a: number, b: number): Vessel => ({
     id, l, sys: 'aorta', t: 'artery_lumen', pts: AORTA_LINE.slice(a, b + 1), r: AORTA_RAD.slice(a, b + 1), conn: [], smooth: 0,
@@ -73,12 +122,67 @@ function aorta(): Vessel[] {
   const asc = piece('ao_asc', 'cardio_aorta_asc', 0, iArch);
   const arch = piece('ao_arch', 'cardio_aortic_arch', iArch, iDesc);
   const desc = piece('ao_desc', 'cardio_aorta_desc', iDesc, iAbd);
-  const abd = piece('ao_abd', 'cardio_aorta_abd', iAbd, n - 1);
+  const fork = aoFork();
+  const abd = piece('ao_abd', 'cardio_aorta_abd', iAbd, fork.last);
+  abd.pts.push(fork.s);
+  abd.r.push(fork.rS);
   asc.conn = ['aorta_root', 'ao_arch'];
   arch.conn = ['ao_asc', 'ao_desc', 'bct', 'cca_l', 'sca_l'];
-  desc.conn = ['ao_arch', 'ao_abd'];
-  abd.conn = ['ao_desc', 'celiac', 'sma', 'renal_a_l', 'renal_a_r', 'cia_l', 'cia_r'];
-  return [asc, arch, desc, abd];
+  desc.conn = ['ao_arch', 'ao_abd', ...IC_LEVELS.flatMap((n) => [`ic${n}_l`, `ic${n}_r`])];
+  abd.conn = ['ao_desc', 'celiac', 'sma', 'renal_a_l', 'renal_a_r', 'ima', 'ao_bif_l', 'ao_bif_r'];
+  // the two arms of the division (still the aorta)
+  const [al, ar] = fork.arms;
+  const bifL: Vessel = { ...ves('ao_bif_l', 'cardio_aorta_abd', 'aorta', al.pts, al.r, ['ao_abd', 'ao_bif_r', 'cia_l', 'cia_r', 'ima'], 2), cones: true };
+  const bifR: Vessel = { ...ves('ao_bif_r', 'cardio_aorta_abd', 'aorta', ar.pts, ar.r, ['ao_abd', 'ao_bif_l', 'cia_l', 'cia_r', 'ima'], 2), cones: true };
+  return [asc, arch, desc, abd, bifL, bifR, ...intercostals(), inferiorMesenteric()];
+}
+
+/** Posterior intercostal arteries III–XI (rib levels). */
+const IC_LEVELS = [3, 4, 5, 6, 7, 8, 9, 10, 11];
+/**
+ * Posterior intercostal arteries: pairs of short stubs (lumen r 1.1 mm) from the back wall of the
+ * thoracic aorta, one pair per space from the III to the XI (≈ 2 cm apart, from the level of T6 down to
+ * T11–T12; the aorta begins its descent only at T4–T5), the left
+ * ones backwards and outwards, the right ones backwards towards the vertebral bodies (which they cross
+ * in the body); the upper ones rise to their spaces. Only the ostia and the first millimetres: the
+ * lung lies against the aorta (respiratory/thorax.ts keeps it 17.5 mm from VESSELS.aorta), so each
+ * stub ends where its lumen stays ≥ 0.4 mm short of that (4–6 mm beyond the aortic lumen).
+ */
+function intercostals(): Vessel[] {
+  const out: Vessel[] = [];
+  const r = 0.0011, lungFree = 0.0175 - 0.0004 - r;
+  for (const n of IC_LEVELS) {
+    const a = aortaAtY(1.322 - ((n - 3) * (1.322 - 1.160)) / 8);
+    const post = norm(perp([0, 0, -1], a.t)), left = norm(perp([1, 0, 0], a.t)), up = mul(a.t, -1);
+    const rise = n <= 4 ? 0.35 : n <= 6 ? 0.18 : 0;
+    for (const side of [1, -1]) {
+      const ph = side * (30 * Math.PI) / 180;
+      const d = norm(add(add(mul(post, Math.cos(ph)), mul(left, Math.sin(ph))), mul(up, rise)));
+      let l = 0.006;
+      while (l > 0.003 && closestOnPolyline(AO, add(a.p, mul(d, a.r + l))).d > lungFree) l -= 0.0005;
+      out.push(ves(`ic${n}_${side > 0 ? 'l' : 'r'}`, 'cardio_intercostal_a', 'arteries_small',
+        [add(a.p, mul(d, a.r * 0.6)), add(a.p, mul(d, a.r + l))], r, ['ao_desc'], 0));
+    }
+  }
+  return out;
+}
+
+/**
+ * Inferior mesenteric artery: from the anterior-left wall at L3 (≈ 3 cm above the spur), down and to
+ * the left towards the sigmoid colon, in front of the left psoas; its first ≈ 3.5 cm (routed clear of
+ * the duodenum, the small intestine and the para-aortic lymph nodes).
+ */
+function inferiorMesenteric(): Vessel {
+  const a = aortaAtY(1.032);
+  const post = norm(perp([0, 0, -1], a.t)), left = norm(perp([1, 0, 0], a.t));
+  const ph = (140 * Math.PI) / 180;
+  const d = norm(add(mul(post, Math.cos(ph)), mul(left, Math.sin(ph))));
+  const p1 = add(add(a.p, mul(d, a.r + 0.004)), [0, -0.001, 0]);
+  const p2 = add(p1, [0.004, -0.010, 0.004]);
+  const p3 = add(p2, [0.005, -0.010, 0.000]);
+  const p4 = add(p3, [0.004, -0.010, -0.001]);
+  return ves('ima', 'cardio_ima', 'arteries_small', [add(a.p, mul(d, a.r * 0.5)), p1, p2, p3, p4],
+    [0.0019, 0.0018, 0.0017, 0.0016, 0.0015], ['ao_abd', 'ao_bif_l', 'ao_bif_r']);
 }
 
 // ───────────────────────────── neck & arm arteries ─────────────────────────────
@@ -231,24 +335,38 @@ function legArteries(): Vessel[] {
   const fem = ves('fem_a_l', 'cardio_fem_a', 'arteries',
     [EIA_END_L, [0.0730, 0.8800, 0.0495], [0.0730, 0.8655, 0.0465], th(0.16, 0.0160, 0.0410), th(0.30, 0.0170, 0.0270), th(0.50, 0.0175, 0.0125), th(0.66, 0.0175, -0.0030), th(0.78, 0.0110, -0.0200)],
     [0.0043, 0.0043, 0.0042, 0.0042, 0.0041, 0.0040, 0.0038, 0.0036], ['eia_l', 'pop_a_l']);
+  // popliteal division below the knee (geom.ts forkArms): the tibioperoneal continuation (posterior
+  // tibial artery) goes on almost straight, the anterior tibial artery leaves forwards and outwards
+  // at ≈ 50° towards the gap above the interosseous membrane; spur at popBif, no end dome
   const popBif = sh(0.12, 0.0000, -0.0300);
+  const popPrev = sh(0.06, -0.0020, -0.0320);
+  const ataNext = sh(0.15, 0.0100, -0.0150), ptaNext = sh(0.22, -0.0080, -0.0220);
+  const fk = forkArms(popBif, sub(popBif, popPrev), 0.0030, [
+    { u: sub(ataNext, popBif), theta: (50 * Math.PI) / 180, r: 0.0021 },
+    { u: sub(ptaNext, popBif), theta: (12 * Math.PI) / 180, r: 0.0022 },
+  ]);
+  const [fa, fp] = fk.arms;
   const pop = ves('pop_a_l', 'cardio_pop_a', 'arteries_small',
-    [th(0.78, 0.0110, -0.0200), th(0.90, 0.0060, -0.0290), [LIMBS.knee[0] - 0.0030, LIMBS.knee[1], LIMBS.knee[2] - 0.0320], sh(0.06, -0.0020, -0.0320), popBif],
-    [0.0034, 0.0033, 0.0032, 0.0031, 0.0030], ['fem_a_l', 'ata_l', 'pta_l']);
+    [th(0.78, 0.0110, -0.0200), th(0.90, 0.0060, -0.0290), [LIMBS.knee[0] - 0.0030, LIMBS.knee[1], LIMBS.knee[2] - 0.0320], popPrev, fk.s],
+    [0.0034, 0.0033, 0.0032, 0.0031, 0.0030], ['fem_a_l', 'pop_bif_a_l', 'pop_bif_p_l']);
+  const bifA: Vessel = { ...ves('pop_bif_a_l', 'cardio_pop_a', 'arteries_small', fa.pts, fa.r, ['pop_a_l', 'pop_bif_p_l', 'ata_l', 'pta_l'], 2), cones: true };
+  const bifP: Vessel = { ...ves('pop_bif_p_l', 'cardio_pop_a', 'arteries_small', fp.pts, fp.r, ['pop_a_l', 'pop_bif_a_l', 'ata_l', 'pta_l'], 2), cones: true };
   const ata = ves('ata_l', 'cardio_ata', 'arteries_small',
-    [popBif, sh(0.15, 0.0100, -0.0150), sh(0.19, 0.0150, 0.0000), sh(0.24, 0.0160, 0.0130), sh(0.45, 0.0145, 0.0140), sh(0.70, 0.0120, 0.0140), sh(0.88, 0.0080, 0.0170), sh(0.98, 0.0040, 0.0250)],
-    [0.0021, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016, 0.0015, 0.0014], ['pop_a_l']);
+    [fa.pts[fa.pts.length - 1], ataNext, sh(0.19, 0.0150, 0.0000), sh(0.24, 0.0160, 0.0130), sh(0.45, 0.0145, 0.0140), sh(0.70, 0.0120, 0.0140), sh(0.88, 0.0080, 0.0170), sh(0.98, 0.0040, 0.0250)],
+    [0.0021, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016, 0.0015, 0.0014], ['pop_bif_a_l', 'pop_bif_p_l', 'pta_l']);
   const pta = ves('pta_l', 'cardio_pta', 'arteries_small',
-    [popBif, sh(0.22, -0.0080, -0.0220), sh(0.45, -0.0090, -0.0200), sh(0.70, -0.0110, -0.0190), sh(0.90, -0.0150, -0.0180), sh(1.02, -0.0170, -0.0170)],
-    [0.0022, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016], ['pop_a_l']);
-  return [fem, pop, ata, pta];
+    [fp.pts[fp.pts.length - 1], ptaNext, sh(0.45, -0.0090, -0.0200), sh(0.70, -0.0110, -0.0190), sh(0.90, -0.0150, -0.0180), sh(1.02, -0.0170, -0.0170)],
+    [0.0022, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016], ['pop_bif_a_l', 'pop_bif_p_l', 'ata_l']);
+  return [fem, pop, bifA, bifP, ata, pta];
 }
 
 function iliacArteries(): Vessel[] {
   const out: Vessel[] = [];
-  const aoEnd = AO[AO.length - 1];
-  out.push(ves('cia_l', 'cardio_cia_l', 'arteries', [origin(aoEnd, [1, -1, 0], 0.4), ...CIA_L], ramp(CIA_L.length + 1, 0.0052, 0.0049), ['ao_abd', 'eia_l', 'iia_l']));
-  out.push(ves('cia_r', 'cardio_cia_r', 'arteries', [origin(aoEnd, [-1, -1, 0.3], 0.4), ...CIA_R], ramp(CIA_R.length + 1, 0.0052, 0.0049), ['ao_abd', 'eia_r', 'iia_r']));
+  // from the carina level of the aortic division (their first route point lies inside the fork)
+  const [al, ar] = aoFork().arms;
+  const ciaL = [al.pts[al.pts.length - 1], ...CIA_L.slice(1)], ciaR = [ar.pts[ar.pts.length - 1], ...CIA_R.slice(1)];
+  out.push(ves('cia_l', 'cardio_cia_l', 'arteries', ciaL, ramp(ciaL.length, CIA_R0, 0.0049), ['ao_bif_l', 'ao_bif_r', 'cia_r', 'eia_l', 'iia_l']));
+  out.push(ves('cia_r', 'cardio_cia_r', 'arteries', ciaR, ramp(ciaR.length, CIA_R0, 0.0049), ['ao_bif_l', 'ao_bif_r', 'cia_l', 'eia_r', 'iia_r']));
   out.push(ves('eia_l', 'cardio_eia', 'arteries', EIA_L, ramp(EIA_L.length, 0.0046, 0.0043), ['cia_l', 'fem_a_l']));
   out.push(ves('eia_r', 'cardio_eia', 'arteries', EIA_R, ramp(EIA_R.length, 0.0046, 0.0043), ['cia_r', 'fem_a_r']));
   // internal iliac arteries: short stubs dipping posteriorly into the true pelvis
@@ -354,5 +472,8 @@ export function buildVessels(): VesselBuild {
   ];
   const right: Record<string, string> = {};
   for (const v of [...armArteries(), ...legArteries()]) vessels.push(v, mirror(v, right));
-  return { vessels, aortaLine: AORTA_LINE };
+  // the flown aorta ends at the split point of its division (the common iliac arteries start at the
+  // carina level of their arms)
+  const fork = aoFork();
+  return { vessels, aortaLine: [...AORTA_LINE.slice(0, fork.last + 1), fork.s] };
 }

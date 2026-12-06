@@ -132,6 +132,23 @@ export const respiratoryModule: AnatomyModule = {
         desc: 'Позади хоан. Сбоку видно устье слуховой трубы, ведущей в среднее ухо; ниже — мягкое нёбо и ротоглотка.',
       },
       {
+        id: 'resp_tour_oropharynx', name: 'Ротоглотка: вид на зев', group: 'respiratory',
+        // on the airway path behind the soft palate, looking forward through the fauces (DIGESTIVE.fauces,
+        // 4 mm lower) into the mouth: the uvula, the palatine tonsils, the tongue and the teeth
+        pos: [0, 1.5522, 0.0035], look: [0, 1.5530, 0.0270], scale: 0.003,
+        desc: 'Ротоглотка, вид вперёд, в сторону рта: сверху свисает язычок мягкого нёба, по бокам — нёбные миндалины, за зевом — полость рта. Здесь пересекаются пути воздуха и пищи.',
+      },
+      {
+        id: 'resp_tour_epiglottis', name: 'Надгортанник и вход в гортань', group: 'respiratory',
+        // in the oropharynx near its back wall, 11 mm above the free tip of the epiglottis (larynx.ts
+        // EPI_TIP ≈ [0, 1.536, 0.019]), looking down and forward past it: the free leaf in the upper
+        // half with both valleculae beyond its edge (the median glossoepiglottic fold between them),
+        // the laryngeal inlet below it between the aryepiglottic folds with the vocal folds deep inside,
+        // the piriform recesses at the sides and the entrance of the oesophagus at the bottom
+        pos: [0, 1.5470, -0.0020], look: [0, 1.5215, 0.0205], scale: 0.004,
+        desc: 'Ротоглотка над гортанью, вид сверху и сзади. Вверху — свободный край надгортанника, а за ним, у корня языка, две ямки-валлекулы, разделённые срединной складкой. Ниже — вход в гортань между черпалонадгортанными складками, в его глубине видны голосовые складки; по бокам — грушевидные карманы, внизу — начало пищевода.',
+      },
+      {
         id: 'resp_larynx', name: 'Гортань: голосовые складки', group: 'respiratory',
         pos: [0, 1.5010, 0.0262], look: [0, AIRWAY.vocalFoldsY - 0.001, 0.0285], scale: 0.0008,
         desc: 'Преддверие гортани. Внизу — вестибулярные складки, под ними голосовые складки и голосовая щель.',

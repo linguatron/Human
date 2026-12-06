@@ -22,6 +22,11 @@ export interface Vessel {
   smooth?: number;
   /** Ids of vessels / chambers this one is allowed to open into. */
   conn: string[];
+  /**
+   * Build as a chain of exact round cones instead of a tube: for strongly tapering parts (the arms
+   * of a fork), where the tube's per-segment radius leaves a ring at every sample.
+   */
+  cones?: boolean;
 }
 
 export const v = (x: number, y: number, z: number): V3 => [x, y, z];
@@ -55,7 +60,48 @@ export function vesselSamples(ves: Pick<Vessel, 'pts' | 'r' | 'smooth'>): { p: V
 }
 
 export function vesselNode(ves: Vessel): SdfNode {
+  if (ves.cones) {
+    const s = vesselSamples(ves);
+    return S.union(...s.p.slice(1).map((b, i) => S.cone(s.p[i], b, s.r[i], s.r[i + 1], { t: ves.t, l: ves.l })));
+  }
   return S.tube(ves.pts, ves.r, { smooth: ves.smooth, t: ves.t, l: ves.l });
+}
+
+/** One daughter of a vessel division: side (any vector, made ⊥ to the parent axis), angle to the parent axis at the spur, radius there. */
+export interface ForkArm { u: V3; theta: number; r: number }
+
+/**
+ * Division of a vessel without a blind end dome (aortic and popliteal bifurcations). Both daughter
+ * lumens start at the split point s on the parent axis `a` with the parent radius `rS` and part along
+ * parabolic centrelines tangent to the parent axis (offset tanθ·h²/2H at the height h past s),
+ * narrowing smoothly to their own radii: their union first flattens the end of the parent into an
+ * oval, then divides it into two round ostia with a sharp spur (carina) between them, where daughter k
+ * leaves at θ_k to the parent axis. H is chosen so that the lumens part at h ≈ H (each axis r_k/cosθ_k
+ * from the spur); the spur lies at `e` (carina level on the parent axis), s = e − a·H. Returns s, H and
+ * per arm the control points s … carina level, the radii and the direction there.
+ */
+export function forkArms(e: V3, a: V3, rS: number, arms: [ForkArm, ForkArm], n = 4): {
+  s: V3; H: number; arms: { pts: V3[]; r: number[]; dir: V3 }[];
+} {
+  const A = norm(a);
+  const us = arms.map((k) => norm(perp(k.u, A)));
+  const sep = len(sub(mul(us[0], Math.tan(arms[0].theta)), mul(us[1], Math.tan(arms[1].theta))));
+  const H = (2 * (arms[0].r / Math.cos(arms[0].theta) + arms[1].r / Math.cos(arms[1].theta))) / sep;
+  const s = sub(e, mul(A, H));
+  return {
+    s, H,
+    arms: arms.map((k, j) => {
+      const c = Math.tan(k.theta) / (2 * H);
+      const pts: V3[] = [], r: number[] = [];
+      for (let i = 0; i <= n; i++) {
+        const h = (H * i) / n, t = i / n;
+        pts.push(add(add(s, mul(A, h)), mul(us[j], c * h * h)));
+        // smoothstep: no kink where the parent ends or where the daughter goes on
+        r.push(rS + (k.r - rS) * t * t * (3 - 2 * t));
+      }
+      return { pts, r, dir: norm(add(A, mul(us[j], Math.tan(k.theta)))) };
+    }),
+  };
 }
 
 /** Radii array linearly interpolated from r0 to r1 over n points. */

@@ -8,12 +8,12 @@ import { Lighting, LIGHT } from '../src/render/lighting';
 import { bakeNoiseSlice, bandNoise, bandNoiseBaked, bandWeights2, bandWeights3, CAM_HI_GRID, detailLevel, noised, NOISE_G, NOISE_P, NOISE_R, NOISE_SIZE, NOISE_Z, sampleSlice, splitCoord, triplanarWeights, TRI_DROP } from '../src/render/precision';
 import { BRAIN_TISSUES } from '../src/anatomy/modules/nervous/brain';
 import { TISSUES, PATTERNS } from '../src/anatomy/tissues';
-import { PATTERN_MAX_FEATURE, TISSUE_FRAG_PARS } from '../src/render/tissueShader';
+import { lampLobeRoughness, PATTERN_MAX_FEATURE, TISSUE_FRAG_PARS } from '../src/render/tissueShader';
 import type { Anatomy } from '../src/anatomy/registry';
 import { AppState, QUALITY } from '../src/app/state';
 import { createMicroMaterial } from '../src/micro/microMaterials';
 import { backLightFactor, CAVITY, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS, cavityFactor, eyeStrength, headEllipsoid, hullStrength, openTerm, updateCavity } from '../src/render/cavity';
-import { LIGHT_SET, LIGHT_SETS, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, setLightSet, wrapDirectionalDirect } from '../src/render/shaderUtil';
+import { LAMP_SPEC, LIGHT_SET, LIGHT_SETS, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, setLightSet, wrapDirectionalDirect } from '../src/render/shaderUtil';
 import { BAND_SKIP, skipWeight } from '../src/render/precision';
 import { ExposureMeter, METER, meterStats, meterTarget } from '../src/render/exposureMeter';
 import { HEAD } from '../src/anatomy/landmarks';
@@ -1294,5 +1294,104 @@ describe('auto-exposure: floating instances (red cells) in a large lumen', () =>
       prev = d;
     }
     expect(Lighting.exposureDistance(wall, 0.01 * s, s)).toBeCloseTo(LIGHT.exposureMinWall * s, 12);
+  });
+});
+
+describe('endoscope highlights: lamp disc, fill share, no studio highlights inside an eyeball', () => {
+  const ggxPeak = (rough: number) => 1 / (Math.PI * rough ** 4); // D(n·h = 1) for alpha = rough²
+
+  it('the lamp and its fill widen their lobes by the lamp disc; only the fill is scaled; uniform shared', () => {
+    const sh = physicalShader();
+    expect(patchTissueShader(sh, {})).toEqual([]);
+    expect(sh.uniforms.uTsLampSpec).toBe(LAMP_SPEC);
+    const f = resolveIncludes(sh.fragmentShader);
+    expect(balanced(f)).toBe(true);
+    const spot = f.indexOf('NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )');
+    const point = f.indexOf('NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )');
+    const spotEnd = f.indexOf('#pragma unroll_loop_end', spot), pointEnd = f.indexOf('#pragma unroll_loop_end', point);
+    const lampCall = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, tsLm, reflectedLight );';
+    for (const [a, b, pos] of [[spot, spotEnd, 'spotLight.position'], [point, pointEnd, 'pointLight.position']] as const) {
+      const body = f.slice(a, b);
+      expect(body).toContain(`length( ${pos} - geometryPosition )`);
+      expect(body).toContain('PhysicalMaterial tsLm = material;');
+      expect(body).toContain(lampCall);
+      expect(body).not.toContain(', material, reflectedLight );');
+    }
+    // only the fill's highlight is scaled
+    expect(f.slice(point, pointEnd)).toContain('* uTsLampSpec.y;');
+    expect(f.slice(spot, spotEnd)).not.toContain('uTsLampSpec.y');
+    // the struct and its fields exist before the light loops
+    expect(f.search(/PhysicalMaterial material;/)).toBeLessThan(Math.min(spot, point));
+    // studio highlights: directional lights and the environment follow uTsLampSpec.z
+    const dir = f.indexOf('NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )');
+    expect(f.slice(dir, f.indexOf('#pragma unroll_loop_end', dir))).toContain('* uTsLampSpec.z;');
+    const env = f.indexOf('radiance *= uTsLampSpec.z;');
+    expect(env).toBeGreaterThan(f.indexOf('radiance += iblRadiance;'));
+    expect(env).toBeLessThan(f.indexOf('RE_IndirectSpecular( radiance, iblIrradiance, clearcoatRadiance'));
+    expect(TS.TISSUE_FRAG_ENV_SPEC).toContain('clearcoatRadiance *= uTsLampSpec.z;');
+  });
+
+  it('JS reference: the highlight of a wall facing the lens ~1 observer size away is far dimmer, far walls keep their glints', () => {
+    const s = 0.002, r = LIGHT.lampSpecSize * s;
+    // wet film (clearcoat roughness ≈ 0.12)
+    const near = ggxPeak(lampLobeRoughness(0.12, r, 1.25 * s)) / ggxPeak(0.12);
+    const far = ggxPeak(lampLobeRoughness(0.12, r, 40 * s)) / ggxPeak(0.12);
+    expect(near).toBeLessThan(0.02);
+    expect(far).toBeGreaterThan(0.3);
+    // monotonic in the distance, scale-free, rough lobes nearly unchanged, never beyond fully rough
+    let prev = 0;
+    for (let d = 0.2; d < 100; d *= 1.3) {
+      const v = lampLobeRoughness(0.12, r, d * s);
+      expect(v).toBeCloseTo(lampLobeRoughness(0.12, r * 1000, d * s * 1000), 12);
+      expect(v).toBeLessThanOrEqual(1);
+      if (prev) expect(v).toBeLessThanOrEqual(prev);
+      prev = v;
+    }
+    expect(lampLobeRoughness(0.8, r, 1.25 * s) / 0.8).toBeLessThan(1.15);
+    expect(lampLobeRoughness(0.12, 0, s)).toBeCloseTo(0.12, 12);
+    // the peak radiance of the widened highlight is bounded however close the wall: ∝ lamp radiance
+    const peak = (d: number) => ggxPeak(lampLobeRoughness(0.045, r, d)) / (d * d + (LIGHT.lampSoft * s) ** 2);
+    const atRef = peak(LIGHT.lampRef * s);
+    for (const d of [0.3, 0.6, 1, 1.25, 2]) expect(peak(d * s) / atRef).toBeLessThan(3);
+  });
+
+  it('Lighting sets the lamp disc ∝ the observer, the fill share, and drops studio highlights inside an eyeball', () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(70, 1.5, 0.001, 50);
+    scene.add(camera);
+    const state = new AppState();
+    state.headlamp = true;
+    const L = new Lighting(scene);
+    const c = HEAD.eyeL;
+    const at = (x: number, y: number, z: number, s: number) => {
+      state.effectiveScale = s;
+      camera.position.set(x, y, z);
+      camera.updateMatrixWorld();
+      L.update(camera, state, 1 / 30);
+      return LAMP_SPEC.value.clone();
+    };
+    // at the face (outside the eye): studio highlights on
+    let v = at(c[0], c[1], c[2] + 0.05, 0.003);
+    expect(v.x).toBeCloseTo(LIGHT.lampSpecSize * 0.003, 12);
+    expect(v.y).toBe(LIGHT.fillSpec);
+    expect(v.z).toBe(1);
+    // inside the globe: anterior chamber and vitreous
+    expect(at(c[0], c[1], c[2] + HEAD.eyeRadius - 0.001, 0.0015).z).toBe(0);
+    expect(at(c[0] + 0.0005, c[1], c[2] - 0.0025, 0.0015).z).toBe(0);
+    // just outside the cornea: a smooth handover within one observer size
+    const apex = c[2] + HEAD.eyeRadius + CAVITY.eyeApex;
+    let prev = 0;
+    for (let k = 0; k <= 12; k++) {
+      const z = at(c[0], c[1], apex + (k / 10) * 0.0015, 0.0015).z;
+      expect(z).toBeGreaterThanOrEqual(prev - 1e-12);
+      prev = z;
+    }
+    expect(prev).toBe(1);
+    // the deep body (bronchus): no eye nearby
+    v = at(0, 1.3, 0, 0.001);
+    expect(v.z).toBe(1);
+    expect(Lighting.studioSpecFor(new THREE.Vector3(c[0], c[1], c[2]), 0.002)).toBe(eyeStrength(0, new THREE.Vector3(c[0], c[1], c[2]), 0.002));
+    L.dispose();
+    setLightSet(LIGHT_SETS.ALL);
   });
 });

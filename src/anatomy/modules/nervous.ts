@@ -10,7 +10,7 @@
  */
 import type { AnatomyModule, ModuleOutput } from '../types';
 import { brain, BRAIN_TISSUES } from './nervous/brain';
-import { ventricleLumen, ventriclePaths } from './nervous/ventricles';
+import { apertureLumen, ventricleLumen, ventriclePaths } from './nervous/ventricles';
 import { nervousLabels } from './nervous/labels';
 import { nervousPois } from './nervous/pois';
 import { spinalCord } from './nervous/cord';
@@ -26,7 +26,7 @@ export const nervousModule: AnatomyModule = {
         { layer: 'nervous', node: spinalCord() },
         { layer: 'nervous', node: peripheralNerves() },
       ],
-      lumens: [ventricleLumen()],
+      lumens: [ventricleLumen(), apertureLumen()],
       labels: nervousLabels(),
       tissues: BRAIN_TISSUES,
       pois: nervousPois(),

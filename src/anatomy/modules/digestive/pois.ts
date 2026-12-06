@@ -9,10 +9,12 @@ import { catmullRom, lerp, add, sub, mul, norm } from '../../../sdf/math';
 import { arcLengths, pointAt, resample } from './util';
 import {
   MOUTH, ESOPHAGUS, STOMACH, DUODENUM, PAPILLA, COLON, ANAL_CANAL, APPENDIX, CECUM_POUCH, ILEOCECAL_VALVE,
-  KIDNEY,
+  ILEAL_PAPILLA, KIDNEY,
 } from './layout';
 import { SI_CENTRELINE } from './siPath';
 import { ORAL_LIFT } from './mouth';
+import { siRoute } from './intestine';
+import { AIRWAY, HEART } from '../../landmarks';
 
 /** Point at fraction u ∈ [0,1] of the arc length of a polyline. */
 function along(pts: V3[], u: number): V3 {
@@ -59,6 +61,31 @@ export function digestivePois(): Poi[] {
       id: 'dig_oral_cavity', name: 'Полость рта', group: DIG,
       pos: [0, MOUTH.vault.c[1] + ORAL_LIFT + 0.0010, 0.0700], look: [0, 1.5550, 0.0250], scale: 0.003, // headlamp ∝ scale²: smaller is too dark here
       desc: 'Внутри рта: сверху — сводчатое твёрдое нёбо, снизу — спинка языка, по бокам — коренные зубы. Прямо перед вами — мягкое нёбо с язычком и зев, ведущий в глотку.',
+    },
+    {
+      // on the swallowing route (dig_mouth_esophagus) just below the faucial isthmus, looking down (a
+      // little backwards, so the picture stays upright in a tour): the pharynx running down behind and,
+      // in front at the root of the tongue, the free edge of the epiglottis with the valleculae
+      // (also the view target of the «Путь пищи» stop «Ротоглотка»)
+      id: 'dig_tour_oropharynx', name: 'Ротоглотка: надгортанник', group: DIG,
+      pos: [0, 1.5549, 0.0211], look: add(AIRWAY.epiglottisTip, [0, 0, -0.0018]), scale: 0.0045,
+      desc: 'Ротоглотка, вид вниз: глотка уходит вниз, к гортаноглотке и пищеводу, а впереди, у корня языка, — край надгортанника и ямки-валлекулы перед ним.',
+    },
+    {
+      // top of the laryngopharynx on the swallowing route, looking down and forward at the laryngeal
+      // inlet (also the view target of the «Путь пищи» stop «Гортаноглотка»)
+      id: 'dig_tour_laryngopharynx', name: 'Гортаноглотка: вход в гортань', group: DIG,
+      pos: [0, 1.5311, 0.0027], look: lerp(AIRWAY.laryngopharynx, AIRWAY.larynxInlet, 0.65), scale: 0.0070,
+      desc: 'Гортаноглотка позади гортани: впереди — вход в гортань (внутри видны голосовые складки), по бокам от него — грушевидные карманы, позади — воронка, ведущая в пищевод.',
+    },
+    {
+      // thoracic oesophagus level with the centre of the left atrium, in the back of the lumen, looking
+      // forward through the X-ray (translucent) wall at the atrium and its pulmonary veins
+      // (the «Путь пищи» view stop «Левое предсердие»)
+      id: 'dig_tour_esophagus_la', name: 'Пищевод и левое предсердие', group: DIG,
+      pos: add(eso.reduce((b, p) => (Math.abs(p[1] - HEART.LA[1]) < Math.abs(b[1] - HEART.LA[1]) ? p : b)), [0, 0, -0.0025]),
+      look: HEART.LA, scale: 0.0020, xray: true,
+      desc: 'Грудной отдел пищевода, стенка показана полупрозрачной: прямо впереди, за ней, лежит левое предсердие с впадающими в него лёгочными венами.',
     },
     {
       id: 'dig_esophagus', name: 'Пищевод', group: DIG,
@@ -146,17 +173,23 @@ export function digestivePaths(): PathDef[] {
     ...eso.filter((p) => p[1] < ESOPHAGUS[0][1] - 0.002 && p[1] > 1.465),
   ];
   const stomachPath = catmullRom(STOMACH.path, 4);
-  const duo = catmullRom(DUODENUM.map((d) => d.p), 4);
+  // out of the pylorus straight along the pyloric canal (through the middle of the pyloric ring), then
+  // into the bulb, which turns ≈ 50° away from the canal
+  const duoC = catmullRom(DUODENUM.map((d) => d.p), 4);
+  const pdir = norm(sub(STOMACH.path[STOMACH.path.length - 1], STOMACH.path[STOMACH.path.length - 2]));
+  const duo: V3[] = [duoC[0], add(duoC[0], mul(pdir, 0.0025)), ...duoC.slice(3)];
   const colon = catmullRom(COLON.map((c) => c.p), 4);
-  // ileum → valve → cecum, then the colon frame from the cecum upwards
-  const cecumEntry: V3[] = [ILEOCECAL_VALVE, lerp(ILEOCECAL_VALVE, COLON[1].p, 0.5), COLON[1].p];
+  // ileum → through the slit between the lips of the valve (along the papilla's axis, past the lip
+  // tips) → cecum, then the colon frame from the cecum upwards
+  const pastLips = add(ILEAL_PAPILLA.base, mul(ILEAL_PAPILLA.axis, 0.011));
+  const cecumEntry: V3[] = [pastLips, lerp(pastLips, COLON[1].p, 0.5), COLON[1].p];
   const anus = ANAL_CANAL;
   const outside = add(anus[anus.length - 1], mul(norm(sub(anus[anus.length - 1], anus[anus.length - 2])), 0.004));
   return [
     { id: 'dig_mouth_fauces', name: 'Рот → зев', points: mouth, clearance: 0.0008 },
     { id: 'dig_mouth_esophagus', name: 'Рот → зев → глотка → пищевод', points: swallow, clearance: 0.0008 },
     { id: 'dig_esophagus_stomach', name: 'Пищевод → желудок → привратник', points: [...eso.slice(1), ...stomachPath.slice(1)], clearance: 0.0008 },
-    { id: 'dig_duodenum_ileum', name: 'Двенадцатиперстная → тощая → подвздошная кишка', points: [...duo, ...SI_CENTRELINE, ...cecumEntry], clearance: 0.0008 },
+    { id: 'dig_duodenum_ileum', name: 'Двенадцатиперстная → тощая → подвздошная кишка', points: [...duo, ...siRoute(), ...cecumEntry], clearance: 0.0008 },
     { id: 'dig_colon_anus', name: 'Слепая кишка → ободочная → прямая → анус', points: [...colon.slice(4), ...anus.slice(1), outside], clearance: 0.0008 },
   ];
 }

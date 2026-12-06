@@ -140,6 +140,12 @@ export class FlightModel {
   readonly pos: V3 = [0, 0, 0];
   yaw = 0;
   pitch = 0;
+  /**
+   * Roll of the picture about the view axis (rad, three.js 'YXZ' z angle). Only the tour autopilot
+   * sets it (it carries the picture's «up» through vertical stretches instead of spinning the yaw);
+   * the controls ease it back to 0 when the user flies, a placement resets it.
+   */
+  roll = 0;
   /** Velocity in observer sizes per second. */
   readonly vel: V3 = [0, 0, 0];
   /** Effective observer size (m). */
@@ -257,6 +263,7 @@ export class FlightModel {
       this.setDirection(look[0] - this.pos[0], look[1] - this.pos[1], look[2] - this.pos[2]);
     }
     this.stop();
+    this.roll = 0;
     this.queries = 0;
     this.contact = false;
     this.nc.x = NaN; // a normal measured elsewhere is meaningless here
@@ -434,6 +441,8 @@ export class FlightModel {
       set yaw(v: number) { m.yaw = v; },
       get pitch(): number { return m.pitch; },
       set pitch(v: number) { m.pitch = v; },
+      get roll(): number { return m.roll; },
+      set roll(v: number) { m.roll = v; },
       direction: (out?: V3): V3 => m.direction(out),
       get relSpeed(): number { return m.relSpeed; },
     };

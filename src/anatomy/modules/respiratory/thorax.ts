@@ -14,7 +14,7 @@
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { norm, catmullRom, len } from '../../../sdf/math';
+import { norm, catmullRom, len, frame } from '../../../sdf/math';
 import { AIRWAY, CLEARANCE, LUNGS, TORSO, VERTEBRAE, VESSELS, mx } from '../../landmarks';
 import { ESOPHAGUS } from '../digestive/layout';
 import { dot, probe, add, sub, mul, cross } from './util';
@@ -411,10 +411,34 @@ export function diaphragm(): SdfNode {
     S.smooth(0.0090, S.subtract(sheet, under), rimTube),
     S.offset(chestWallRaw(), 0.0010),
   );
-  return S.tag(S.union(
+  const muscle = S.union(
     S.subtract(edge, S.union(diaphragmOpenings(0.0045), spineColumn(0.0285, 16, 21), posteriorKeepOut()), 0.002),
     S.subtract(crura(), S.union(diaphragmOpenings(CLEARANCE + 0.0005), spineColumn(0.0270, 16, 21)), 0.0015),
-  ), 'diaphragm', 'resp_diaphragm');
+  );
+  return S.union(
+    S.tag(muscle, 'diaphragm', 'resp_diaphragm'),
+    // central tendon: a label-only copy of the sheet (same surface, sdf/build.ts labelOnly) gives the
+    // trefoil under the heart the whitish tendon tissue; the muscle fibres radiate from its edge
+    S.labelOnly(S.tag(S.inter(S.offset(muscle, 0.0002), centralTendonRegion()), 'tendon', 'resp_central_tendon'), { tissue: true }),
+  );
+}
+
+/**
+ * Central tendon (trefoil): the anterior leaflet under the diaphragmatic surface of the heart, the right
+ * leaflet back and to the right (the caval foramen lies in it, between it and the anterior leaflet) and
+ * the smaller left leaflet back and to the left; the oesophageal hiatus behind it stays in the muscle.
+ * Vertical prisms (tall ellipsoids) over the domes, so only their outline in the horizontal plane counts.
+ */
+export const CENTRAL_TENDON = {
+  anterior: { c: [0.0120, 1.20, 0.0460] as V3, r: [0.0400, 0.10, 0.0300] as V3 },
+  right: { c: [-0.0380, 1.20, 0.0060] as V3, r: [0.0300, 0.10, 0.0200] as V3, axis: norm([-0.8, 0, -0.6]) },
+  left: { c: [0.0480, 1.20, 0.0060] as V3, r: [0.0260, 0.10, 0.0170] as V3, axis: norm([0.8, 0, -0.6]) },
+};
+function centralTendonRegion(): SdfNode {
+  const T = CENTRAL_TENDON;
+  // local x = the leaflet's long axis (horizontal), y up
+  const leaf = (l: { c: V3; r: V3; axis: V3 }) => S.ellipsoid(l.c, l.r, { m: frame(l.axis, [0, 1, 0], cross(l.axis, [0, 1, 0])) });
+  return S.smooth(0.012, S.ellipsoid(T.anterior.c, T.anterior.r), leaf(T.right), leaf(T.left));
 }
 
 // ───────────────────────── mediastinum ─────────────────────────
@@ -481,16 +505,35 @@ function plane3(a: V3, b: V3, c: V3, up: V3): { n: V3; p: V3 } {
 }
 
 /**
- * Fissure planes (n points to the upper / anterior lobe side). The oblique fissure runs from the
- * back at the level of T3–T4 through the hilum down to the 6th costal cartilage in front; it is
- * tilted so that medially it reaches the hilum while laterally it lies further back and lower.
+ * Fissure planes (n points to the upper / anterior lobe side).
+ * Oblique fissures: through the hilum (right: J, the front of the hilum where the horizontal fissure
+ * meets it), the mid-axillary line at about the level of the hilum (M, ≈ 5th rib) and the inferior
+ * border in front near the midclavicular line (≈ 6th–7th costal cartilage). Behind they rise to the
+ * posterior border at ≈ T3–T4; seen from the front they run from
+ * lateral-high to medial-low, so in front of the lung the lower lobe shows only as a lateral strip
+ * near the base, and the anterior-inferior part next to the heart belongs to the middle lobe (right)
+ * or to the lingula of the upper lobe (left, at the cardiac notch).
+ * Right horizontal fissure: through J and M and forward to the anterior border at the 4th costal
+ * cartilage, nearly level (rising a little to the front): the middle lobe is the anterior-inferior
+ * wedge between the two fissures.
+ * (The former oblique planes leaned laterally — through the hilum and a low lateral point — so in front
+ * they ran from medial-high to lateral-low: the lower lobe lay against the heart, the middle lobe was a
+ * lateral wedge and the horizontal fissure never met the oblique one.)
  */
+/** Right fissure junction: J at the front-top of the hilum, M at the mid-axillary line (5th rib). */
+const FJ = { R: [-0.056, 1.280, -0.004] as V3, M: [-0.122, 1.308, -0.010] as V3 };
 const FISSURE = {
-  obliqueR: plane3([-0.070, 1.36, -0.105], [-0.052, 1.285, -0.004], [-0.120, 1.15, 0.020], [0, 1, 0.5]),
-  horizontalR: { n: norm([0, 1, -0.06]), p: [0, 1.290, 0.0] as V3 },
-  obliqueL: plane3([0.070, 1.36, -0.105], [0.055, 1.290, -0.008], [0.120, 1.15, 0.020], [0, 1, 0.5]),
+  obliqueR: plane3(FJ.R, FJ.M, [-0.050, 1.204, 0.076], [0, 1, 0.5]),
+  horizontalR: plane3(FJ.R, FJ.M, [-0.020, 1.326, 0.080], [0, 1, 0]),
+  obliqueL: plane3([0.055, 1.290, -0.008], [0.122, 1.296, -0.014], [0.045, 1.180, 0.075], [0, 1, 0.5]),
 };
-const GAP = 0.0018;
+/** Width of the fissure gaps; the lobe edges along them are rounded by FISSURE_ROUND. */
+const GAP = 0.0022;
+/**
+ * Rounding of the lobe edges at the fissures (smooth intersection). With sharp cuts the thin wedges of
+ * lung where a fissure meets the mediastinal surface at a grazing angle meshed as a comb of spikes.
+ */
+const FISSURE_ROUND = 0.0030;
 
 /** A half-space solid where dot(p, n) < o (same convention as S.plane). */
 export interface HalfSpace { n: V3; o: number }
@@ -589,6 +632,6 @@ export function lungLobes(): { id: LobeId; node: SdfNode }[] {
   } as Record<1 | -1, SdfNode>;
   return LOBES.map(({ id, side, cuts }) => ({
     id,
-    node: S.tag(S.inter(body[side], ...cuts.map((h) => S.plane(h.n, h.o))), 'lung', LOBE_LABEL[id]),
+    node: S.tag(S.smoothInter(FISSURE_ROUND, body[side], ...cuts.map((h) => S.plane(h.n, h.o))), 'lung', LOBE_LABEL[id]),
   }));
 }

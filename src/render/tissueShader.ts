@@ -22,7 +22,7 @@
  * faded out (anti-aliasing, also handles grazing angles). See precision.ts for the hi/lo camera
  * split that keeps the lattice exact at micrometre scale.
  */
-import { bindLightUniforms, ChunkPatcher, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect } from './shaderUtil';
+import { bindLightUniforms, ChunkPatcher, LAMP_SPEC, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect, wrapLightDirect } from './shaderUtil';
 import { BAND_SKIP, NOISE_G, NOISE_P, NOISE_R, TRI_DROP, TRI_OFFSETS } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 // physiology animation (src/physio): vertex displacement d(p, t), uniform-branched (off: free)
@@ -264,6 +264,8 @@ uniform float uTsCoat;
 uniform float uTsTime;
 uniform float uTsScale;
 uniform vec3 uTsBackTint;
+// lamp disc radius, fill / studio highlight shares (shaderUtil.ts LAMP_SPEC)
+uniform vec4 uTsLampSpec;
 #ifdef TISSUE_XRAY
 uniform float uTsXray;
 uniform vec3 uTsXrayRim;
@@ -430,9 +432,63 @@ if ( tsBackK > 0.0 ) {
 #ifdef USE_CLEARCOAT
   clearcoatSpecularDirect = tsC0 + ( clearcoatSpecularDirect - tsC0 ) * tsB;
 #endif
-}`;
+}
+// studio highlights: none inside an eyeball (uTsLampSpec.z, see shaderUtil.ts LAMP_SPEC)
+reflectedLight.directSpecular = tsS0 + ( reflectedLight.directSpecular - tsS0 ) * uTsLampSpec.z;
+#ifdef USE_CLEARCOAT
+clearcoatSpecularDirect = tsC0 + ( clearcoatSpecularDirect - tsC0 ) * uTsLampSpec.z;
+#endif`;
 
-const LIGHTS_BEGIN_TISSUE = wrapDirectionalDirect(LIGHTS_BEGIN_SETS, TISSUE_DIR_BEFORE, TISSUE_DIR_AFTER);
+/**
+ * Around RE_Direct of the endoscope lamp (spot light) and its fill (point light): `pos` is the light's
+ * view-space position, `spec` the share of its highlight (GLSL expression, or null for all of it).
+ * The lamp is a disc of radius uTsLampSpec.x, not a point: its highlight is that disc mirrored by the
+ * wet film, so the GGX lobes of the base layer and the clearcoat widen by r / (2 d) (Karis 2013,
+ * "Real Shading in Unreal Engine 4", sphere lights) — the peak of a highlight falls as the lamp comes
+ * closer instead of covering a wall that faces the lens from ~1 observer size away with a white field
+ * of glints; far walls keep their sharp glints.
+ */
+export function tissueLampDirect(pos: string, spec: string | null): (call: string) => string {
+  return (call) => /* glsl */ `
+float tsLw = 0.5 * uTsLampSpec.x / max( length( ${pos} - geometryPosition ), 1e-30 );
+PhysicalMaterial tsLm = material;
+tsLm.roughness = sqrt( min( pow2( max( material.roughness, 0.045 ) ) + tsLw, 1.0 ) );
+#ifdef USE_CLEARCOAT
+tsLm.clearcoatRoughness = sqrt( min( pow2( max( material.clearcoatRoughness, 0.045 ) ) + tsLw, 1.0 ) );
+vec3 tsLc0 = clearcoatSpecularDirect;
+#endif
+vec3 tsLs0 = reflectedLight.directSpecular;
+${call.replace(', material, ', ', tsLm, ')}
+${spec === null ? '' : `reflectedLight.directSpecular = tsLs0 + ( reflectedLight.directSpecular - tsLs0 ) * ${spec};
+#ifdef USE_CLEARCOAT
+clearcoatSpecularDirect = tsLc0 + ( clearcoatSpecularDirect - tsLc0 ) * ${spec};
+#endif`}`;
+}
+
+/** JS reference of tissueLampDirect: GGX roughness of a lobe lit by a lamp disc of radius r at distance d. */
+export function lampLobeRoughness(roughness: number, r: number, d: number): number {
+  const a = Math.max(roughness, 0.045) ** 2;
+  return Math.sqrt(Math.min(a + (0.5 * r) / Math.max(d, 1e-30), 1));
+}
+
+const LIGHTS_BEGIN_TISSUE = wrapLightDirect(
+  wrapLightDirect(
+    wrapDirectionalDirect(LIGHTS_BEGIN_SETS, TISSUE_DIR_BEFORE, TISSUE_DIR_AFTER),
+    'spot', tissueLampDirect('spotLight.position', null)),
+  'point', tissueLampDirect('pointLight.position', 'uTsLampSpec.y'));
+
+/**
+ * Before lights_fragment_end: the environment's highlights (studio softboxes) follow the studio share
+ * uTsLampSpec.z (none inside an eyeball, see LAMP_SPEC). Its diffuse light stays.
+ */
+export const TISSUE_FRAG_ENV_SPEC = /* glsl */ `
+#if defined( RE_IndirectSpecular ) && TS_LIGHTS != 2
+radiance *= uTsLampSpec.z;
+#ifdef USE_CLEARCOAT
+clearcoatRadiance *= uTsLampSpec.z;
+#endif
+#endif
+`;
 
 /** Roughness from aMat.x, a bit lower when wet. Replaces roughnessmap_fragment. */
 export const TISSUE_FRAG_ROUGHNESS = /* glsl */ `
@@ -635,6 +691,9 @@ ${CAVITY_FRAG_APPLY}
   // highlights make the film locally opaque (reflection dominates), but never fully
   float tsSpec = min( dot( totalSpecular * vTsOcc, vec3( 0.3333 ) ), 0.5 );
   diffuseColor.a = clamp( tsBase + 0.5 * tsGf + tsSpec, 0.0, 0.92 );
+  // a membrane the camera flies through (valve cusps on a tour, the eardrum, the cornea) dissolves
+  // within ~1 observer size instead of being cut by the near plane into ragged triangles
+  diffuseColor.a *= smoothstep( 0.3, 1.1, length( vViewPosition ) / max( uTsScale, 1e-9 ) );
 }
 #endif
 `;
@@ -649,6 +708,7 @@ export interface ShaderLike {
 export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, { value: unknown }>): string[] {
   Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS, PHYSIO_UNIFORMS);
   bindLightUniforms(shader.uniforms);
+  shader.uniforms.uTsLampSpec = LAMP_SPEC;
 
   const v = new ChunkPatcher(shader.vertexShader);
   v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS + PHYSIO_VERT_PARS);
@@ -675,6 +735,7 @@ export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, {
   } else {
     f.missing.push('lights_fragment_begin:TS_LIGHTS');
   }
+  f.before('lights_fragment_end', TISSUE_FRAG_ENV_SPEC);
   f.after('lights_fragment_end', CAVITY_FRAG_DIRECT);
   f.before('opaque_fragment', TISSUE_FRAG_ALPHA);
   patchVertexLogDepth(v, f);

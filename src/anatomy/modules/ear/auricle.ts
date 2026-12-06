@@ -58,6 +58,9 @@ export function buildAuricle(): SdfNode {
     ell(-4.5, 15.5, 1.1, 11.5, 13.0, 1.4, 'ear_auricle'),
     ell(-8.5, 1.0, 1.3, 8.5, 13.5, 1.4, 'ear_auricle'),
     ell(-3.0, 23.0, 1.5, 9.0, 6.0, 1.3, 'ear_auricle'),
+    // anterior end of the triangular fossa: the plate reaches under the ascending helix (a 2 mm gap
+    // there left a slit through the auricle above the crus of the helix)
+    ell(7.8, 16.2, 1.0, 3.2, 5.0, 1.3, 'ear_auricle'),
   );
 
   // ── helix: rolled rim from the root (front) over the top and down the back to the lobule ──
@@ -92,12 +95,14 @@ export function buildAuricle(): SdfNode {
       [-7.2, 17.5, 2.8, 2.1],
       [-5.6, 22.0, 2.6, 1.8],
     ], 'ear_antihelix'),
-    // inferior crus (forwards, roof of the cymba conchae)
+    // inferior crus (forwards, roof of the cymba conchae), running into the helix under its rim
+    // (ending short of it left a deep narrow pocket that rendered as a black slit)
     ttube([
       [-8.4, 12.5, 3.0, 2.2],
       [-4.0, 13.6, 2.6, 2.0],
       [1.0, 13.0, 2.0, 1.8],
-      [6.0, 12.0, 1.2, 1.5],
+      [6.0, 12.0, 1.2, 1.6],
+      [9.6, 11.4, 0.6, 1.7],
     ], 'ear_antihelix'),
   );
 
@@ -112,12 +117,12 @@ export function buildAuricle(): SdfNode {
   const conchaBase = S.smooth(0.003,
     ell(3.0, -3.0, -4.2, 10.0, 11.5, 5.2, 'ear_concha'),
     ell(2.0, 6.0, -2.6, 8.5, 5.5, 4.0, 'ear_concha'),
+    // posterior wall of the cavum: joins the floor of the cup to the plate under the antihelix (without
+    // it a gap thinner than 0.3 mm ran right through the auricle there — a black slit)
+    ell(-5.8, -1.5, -1.0, 3.2, 7.5, 2.0, 'ear_concha'),
   );
 
-  // ── antitragus: small tubercle opposite the tragus, above the lobule ──
-  const antitragus = ell(2.0, -11.0, 1.4, 3.8, 2.8, 2.7, 'ear_antitragus', 0, -0.5);
-
-  const solid = S.smooth(0.0018, plate, helix, antihelix, lobule, conchaBase, antitragus);
+  const solid = S.smooth(0.0018, plate, helix, antihelix, lobule, conchaBase);
 
   // ── concha air: cavum (below the crus of the helix) + cymba (above it) ──
   const conchaAir = S.smooth(0.003,
@@ -141,14 +146,26 @@ export function buildAuricle(): SdfNode {
     [11.0, 8.5, 0.3, 2.3],
   ], 'ear_helix', 4);
 
-  // ── tragus: flap in front of the canal opening, leaning back over it ──
-  const tragus = S.smooth(0.002,
-    ell(13.0, -4.8, 0.8, 2.3, 4.8, 4.4, 'ear_tragus', -0.55),
-    ell(14.6, -4.2, -2.4, 3.4, 6.0, 3.2, 'ear_tragus', -0.3),
-    ell(12.2, -2.6, 2.6, 1.8, 2.4, 1.8, 'ear_tragus', -0.6),
+  // ── tragus: flattened flap in front of the canal opening, its free edge leaning back over it ──
+  // (spun about the t axis so its long axis runs from the cheek outwards and backwards; thin across)
+  const tragus = S.smooth(0.0015,
+    ell(15.4, -4.2, -2.6, 2.6, 5.8, 2.4, 'ear_tragus', -0.3),
+    // the flap runs along the anterior wall of the canal entrance (its inner face is that wall), so the
+    // canal does not shave it into a thin ragged edge
+    ell(13.3, -4.6, 0.9, 3.6, 5.2, 1.4, 'ear_tragus', -0.9),
   );
 
-  return S.smooth(0.0012, carved, crus, tragus);
+  // ── antitragus: tubercle on the postero-inferior rim of the cavum conchae, above the lobule, its tip
+  //    pointing up and forwards to the tragus across the intertragic notch (added after carving the
+  //    concha, so the bowl does not swallow it) ──
+  const antitragus = S.smooth(0.002,
+    ell(4.0, -9.5, 2.3, 3.1, 2.4, 2.0, 'ear_antitragus', 0, -0.45),
+    ell(1.4, -10.6, 2.0, 3.0, 2.7, 2.0, 'ear_antitragus', 0, -0.2),
+  );
+
+  // generous blends: the crus and the antitragus meet the bowl at shallow angles (thin creases there
+  // render as black slits)
+  return S.smooth(0.002, S.smooth(0.0028, carved, crus), tragus, antitragus);
 }
 
 /** Useful template points for POIs / checks. */

@@ -16,8 +16,9 @@ import * as S from '../../../sdf/build';
 import { HEAD, brainEnvelope } from '../../landmarks';
 import { half, ellRot, ellAlong, add } from './util';
 
-/** Eyeball pocket radius (eyeball r = 12 mm + 0.8 mm conjunctival gap). */
-export const EYE_POCKET_R = HEAD.eyeRadius + 0.0008;
+/** Eyeball pocket radius (eyeball r = 12 mm + 0.35 mm conjunctival gap: the lids rest on the globe;
+ *  body/check.ts wants ≥ 0.3 mm of clearance so the skin mesh never touches the eyeball). */
+export const EYE_POCKET_R = HEAD.eyeRadius + 0.00035;
 /** The pocket only covers the front of the eyeball (z > eye.z − POCKET_BACK) so that the skin shell
  *  does not wrap the back of the eyeball (which would reach into the orbit / brain envelope). */
 export const POCKET_BACK = 0.003;
@@ -252,13 +253,18 @@ function lip(upper: boolean): SdfNode {
 function eyeCarveL(): SdfNode {
   const E = HEAD.eyeL;
   // conjunctival sac: pale pink (the bulbar conjunctiva is transparent over the white sclera, a
-  // saturated red lining read as "red eyes" at a distance)
-  const pocket = S.tag(S.inter(
-    S.sphere(E, EYE_POCKET_R),
-    half([0, 0, -1], [0, 0, E[2] - POCKET_BACK]),
-  ), 'middle_ear_mucosa', 'body_conjunctiva');
+  // saturated red lining read as "red eyes" at a distance). It follows the eyeball 0.35 mm off its
+  // surface — the scleral sphere smoothly joined to the corneal dome (r 7.8 mm, centre 5.7 mm in front
+  // of the eye centre, blend 1.5 mm: eye/globe.ts outerShape) —, so the lids rest on the globe and on
+  // the upper cornea without a dark gap.
+  const gap = EYE_POCKET_R - HEAD.eyeRadius;
+  const globe = S.smooth(0.0015, S.sphere(E, EYE_POCKET_R), S.sphere([E[0], E[1], E[2] + 0.0057], 0.0078 + gap));
+  const pocket = S.tag(S.inter(globe, half([0, 0, -1], [0, 0, E[2] - POCKET_BACK])), 'middle_ear_mucosa', 'body_conjunctiva');
   // fissure = intersection of two cylinders along +Z (upper and lower lid margins), tilted so the
-  // lateral canthus is ~2 mm higher than the medial one. Opening ≈ 28 × 10 mm.
+  // lateral canthus is ~2 mm higher than the medial one. Opening ≈ 29 × 9.4 mm (the rounded margins
+  // sit ≈ 0.3 mm further out on the globe): the upper lid covers ≈ 1.4 mm of the iris (no white sclera
+  // above it), the lower lid reaches the lower edge of the iris. The upper margin is a flat arch
+  // (r 23.5 mm) so the fissure stays ≥ 25 mm wide 6 mm in front of the eye centre (body/check.ts).
   const tilt = 0.07;
   const c = Math.cos(tilt), s = Math.sin(tilt);
   const z0 = E[2] + 0.0025, z1 = E[2] + 0.030;
@@ -267,10 +273,12 @@ function eyeCarveL(): SdfNode {
     return S.cylinder([E[0] + du, E[1] + dv, z0], [E[0] + du, E[1] + dv, z1], r);
   };
   const fissure = S.tag(S.inter(
-    cyl(0.0008, -0.0133, 0.0193), // upper lid margin (apex 6 mm above the centre)
-    cyl(0.0008, 0.0225, 0.0265),  // lower lid margin (apex 4 mm below)
+    cyl(0.0008, -0.0192, 0.0235), // upper lid margin (apex 4.3 mm above the centre)
+    cyl(0.0008, 0.0214, 0.0265),  // lower lid margin (apex 5.1 mm below)
   ), 'skin_dark', 'body_eyelids'); // darker lid margins read as the lash line
-  return S.union(pocket, fissure);
+  // smooth union: the lid margins' inner edges are rounded and turn in onto the globe (a plain union
+  // left flat shelves with sharp edges along the fissure)
+  return S.smooth(0.0009, pocket, fissure);
 }
 
 /**

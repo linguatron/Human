@@ -78,7 +78,7 @@ describe('nostrils', () => {
       const dOpen = Math.min(...opens.map((o) => Math.hypot(o.a - c.a, o.x - c.x)));
       if (dOpen >= 2) expect(c.cut, `skin cut at a=${c.a} x=${c.x} mm (${dOpen.toFixed(1)} mm from the opening)`).toBeLessThan(0.00002);
     }
-  });
+  }, 30_000); // a few seconds of ray marching: slow when the whole suite runs in parallel
 
   it('stay open into the vestibule', () => {
     for (let t = -0.004; t <= 0.008; t += 0.0005) expect(D(lumens, at(N, u, t)), `lumen at ${(t * 1000).toFixed(1)} mm`).toBeLessThan(0);

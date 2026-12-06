@@ -253,7 +253,7 @@ export class TourPlayer {
     const ap = this.pilot;
     const s = ap.goal;
     const target = leg.stops.find((st) => Math.abs(st.s - s) < 1e-6);
-    const pose = this.poseAt(leg, s, target?.title ?? leg.title);
+    const pose = this.poseAt(leg, s, target?.title ?? leg.title, target?.look);
     this.paused = false;
     ap.paused = false;
     this.teleportTo(pose, () => {
@@ -435,14 +435,15 @@ export class TourPlayer {
     this.host.teleport(t);
   }
 
-  private poseAt(leg: PathLeg, s: number, name: string): TourTeleport {
+  private poseAt(leg: PathLeg, s: number, name: string, own?: V3): TourTeleport {
     const sp = leg.spline;
     const p = sp.pointAt(s, [0, 0, 0]);
     const f = this.host.free(p[0], p[1], p[2]);
     const scale = Math.min(TOUR_MAX_SCALE, Math.max(DEFAULT_PILOT.minScale, DEFAULT_PILOT.autoFill * (Number.isFinite(f) && f > 0 ? f : 0.001)));
     const ahead = s + Math.max(3 * scale, 0.002);
     let look: V3;
-    if (ahead <= leg.s1) look = sp.pointAt(ahead, [0, 0, 0]);
+    if (own) look = [own[0], own[1], own[2]];
+    else if (ahead <= leg.s1) look = sp.pointAt(ahead, [0, 0, 0]);
     else {
       const t = sp.tangentAt(leg.s1);
       look = [p[0] + t[0] * 0.01, p[1] + t[1] * 0.01, p[2] + t[2] * 0.01];
@@ -465,7 +466,7 @@ export class TourPlayer {
       });
       return;
     }
-    const ap = new Autopilot({ spline: leg.spline, s0: leg.s0, s1: leg.s1, stops: leg.stops.map((s) => s.s), speed: leg.speed },
+    const ap = new Autopilot({ spline: leg.spline, s0: leg.s0, s1: leg.s1, stops: leg.stops.map((s) => s.s), looks: leg.stops.map((s) => s.look ?? null), speed: leg.speed },
       (x, y, z) => this.host.free(x, y, z), { maxScale: TOUR_MAX_SCALE });
     if (leg.continuous && this.host.controls.pilot && this.phase === 'fly') {
       // the previous leg ended where this one starts: fly on without a fade

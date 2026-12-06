@@ -4,14 +4,22 @@ import { PATTERNS } from '../../tissues';
 
 export const EYE_TISSUES: TissueDef[] = [
   // fundus a little darker than the generic 'retina' tissue: the renderer has no shadowing, so the
-  // inside of the eye seen through the pupil would otherwise glow bright red
-  { key: 'eye_fundus', name: 'Сетчатка (глазное дно)', color: '#5c2218', rough: 0.3, wet: 0.8, bump: 0.06, pattern: PATTERNS.smooth, micro: 'photoreceptors' },
+  // inside of the eye seen through the pupil would otherwise glow bright red. Matt (wet 0.25): the
+  // head lamp's mirror spot made the macula the brightest place of the fundus. Micro level: the
+  // retina's layers in their true order — nerve fibres towards the vitreous, photoreceptors at the wall.
+  { key: 'eye_fundus', name: 'Сетчатка (глазное дно)', color: '#5c2218', rough: 0.5, wet: 0.25, bump: 0.06, pattern: PATTERNS.smooth, micro: 'retina' },
   // the adult lens is slightly yellowish; rough enough to be a visible translucent body
   { key: 'eye_lens_amber', name: 'Хрусталик', color: '#c8ab6e', rough: 0.10, wet: 1.0, bump: 0.0, pattern: PATTERNS.smooth },
-  { key: 'eye_macula', name: 'Жёлтое пятно сетчатки', color: '#4a1912', rough: 0.3, wet: 0.8, bump: 0.06, pattern: PATTERNS.smooth, micro: 'photoreceptors' },
+  { key: 'eye_macula', name: 'Жёлтое пятно сетчатки', color: '#4a1912', rough: 0.5, wet: 0.25, bump: 0.06, pattern: PATTERNS.smooth, micro: 'retina' },
+  // fovea centralis: as the macula, a hair darker (the pit's shading makes it a darker spot with a
+  // small reflex, not a black hole); its own tissue for the micro level: only cones there (the
+  // inner layers are pushed aside)
+  { key: 'eye_fovea', name: 'Центральная ямка', color: '#461711', rough: 0.5, wet: 0.25, bump: 0.0, pattern: PATTERNS.smooth, micro: 'cones' },
+  // optic disc: pinkish-orange neuroretinal rim round a pale central cup (tissue 'optic_disc')
+  { key: 'eye_disc_rim', name: 'Диск зрительного нерва (нейроретинальный поясок)', color: '#904a2c', rough: 0.5, wet: 0.2, bump: 0.05, pattern: PATTERNS.smooth },
   { key: 'eye_ciliary', name: 'Ресничное тело', color: '#4b2c25', rough: 0.45, wet: 0.6, bump: 0.5, pattern: PATTERNS.fibers },
-  { key: 'eye_retinal_artery', name: 'Артерия сетчатки', color: '#e2614a', rough: 0.25, wet: 0.85, bump: 0.05, pattern: PATTERNS.smooth },
-  { key: 'eye_retinal_vein', name: 'Вена сетчатки', color: '#74202b', rough: 0.25, wet: 0.85, bump: 0.05, pattern: PATTERNS.smooth },
+  { key: 'eye_retinal_artery', name: 'Артерия сетчатки', color: '#e2614a', rough: 0.4, wet: 0.45, bump: 0.05, pattern: PATTERNS.smooth },
+  { key: 'eye_retinal_vein', name: 'Вена сетчатки', color: '#74202b', rough: 0.4, wet: 0.45, bump: 0.05, pattern: PATTERNS.smooth },
   { key: 'eye_lacrimal', name: 'Слёзная железа', color: '#dba493', rough: 0.4, wet: 0.6, bump: 0.6, pattern: PATTERNS.glandular },
 ];
 
@@ -78,7 +86,7 @@ export const EYE_LABELS: LabelDef[] = [
   },
   {
     key: 'eye_optic_disc', name: 'Диск зрительного нерва (слепое пятно)', system: 'sensory',
-    desc: 'Светлый овал диаметром около 1,5–1,8 мм примерно в 4 мм к носу от центральной ямки. Здесь около миллиона нервных волокон сетчатки собираются в зрительный нерв и покидают глаз, а центральные артерия и вена сетчатки входят в него. Фоторецепторов в диске нет, поэтому в поле зрения каждого глаза есть слепое пятно.',
+    desc: 'Розовато-оранжевый, слегка вытянутый по вертикали овал диаметром около 1,5–1,8 мм примерно в 4 мм к носу от центральной ямки; в его центре — небольшое бледное углубление (экскавация), из которого выходят сосуды. Здесь около миллиона нервных волокон сетчатки собираются в зрительный нерв и покидают глаз, а центральные артерия и вена сетчатки входят в него. Фоторецепторов в диске нет, поэтому в поле зрения каждого глаза есть слепое пятно.',
     facts: ['Мы не замечаем слепое пятно, потому что мозг «достраивает» картинку и второй глаз видит это место.', 'По виду диска врач-офтальмолог может заподозрить глаукому или повышение внутричерепного давления.'],
   },
   {

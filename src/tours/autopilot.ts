@@ -13,7 +13,11 @@
  *   size cap   autoFill × the free space at the path centre over the next few sizes (shrinks BEFORE
  *              a narrowing; the flight model's own auto-scale still applies at the observer);
  *   view       looks at a point ~3 sizes ahead, damped (τ 0.45 s) with angular-rate limits — no jerks
- *              at sharp bends, no fast spins when the path runs nearly vertical;
+ *              at sharp bends, no fast spins when the path runs nearly vertical; a stop may name its own
+ *              view target (leg.looks): the view turns to it while braking into the stop and holding;
+ *   picture up carried along with the view (parallel transport → body.roll), so the picture never
+ *              turns over when the path runs through the vertical (nasopharynx → larynx → trachea);
+ *              eased back to level (world up) at ≤ 0.6 rad/s where the view is not steep;
  *   stops      the observer halts at each stop's arc length; `go()` flies on;
  *   recovery   no progress for 2.5 s → steer straight back to the curve; for 6 s → `rescue` event
  *              (the player places the observer on the curve — validated free space).
@@ -29,6 +33,8 @@ export interface PilotBody {
   readonly scale: number;
   yaw: number;
   pitch: number;
+  /** Roll of the picture about the view axis (rad; FlightModel.roll). */
+  roll: number;
   direction(out?: V3): V3;
   /** Speed in observer sizes per second. */
   readonly relSpeed: number;
@@ -42,6 +48,11 @@ export interface PilotLeg {
   s1: number;
   /** Arc lengths of the stops (ascending, within [s0, s1]); the leg end is always a halt too. */
   stops: number[];
+  /**
+   * View target of each stop (same order as `stops`; null: along the path). The view turns to it
+   * from ~2 observer sizes before the stop and while holding there.
+   */
+  looks?: readonly (V3 | null | undefined)[];
   /** Speed multiplier of this leg (default 1). */
   speed?: number;
 }
@@ -135,6 +146,13 @@ const FREE_STEP = 0.0005;
 /** Where the size cap samples the free space ahead (observer sizes). */
 const SIZE_PROBES = [0, 0.75, 1.5, 2.5];
 const MAX_PITCH = (89 * Math.PI) / 180;
+/** The picture is eased back to level only where |view · up| is below this (≈ 53° pitch)… */
+const LEVEL_STEEP = 0.8;
+/** …at most this fast (rad/s); faster while holding at a stop (the picture settles before the narration runs on). */
+const LEVEL_RATE = 0.6;
+const LEVEL_RATE_HOLD = 1.6;
+/** Easing of the look-ahead share in view (s). */
+const AHEAD_TAU = 0.6;
 
 export class Autopilot {
   readonly params: PilotParams;
@@ -163,6 +181,12 @@ export class Autopilot {
   private readonly tmpA: V3 = [0, 0, 0];
   private readonly tmpB: V3 = [0, 0, 0];
   private readonly tmpD: V3 = [0, 0, 0];
+  private readonly tmpC: V3 = [0, 0, 0];
+  private readonly tmpE: V3 = [0, 0, 0];
+  /** The picture's «up» carried along with the view (world, ⟂ the view); null: take the body's. */
+  private up: V3 | null = null;
+  /** Eased share of the look-ahead distance in view (visibleAhead). */
+  private aheadShare = 1;
 
   constructor(
     readonly leg: PilotLeg,
@@ -201,6 +225,7 @@ export class Autopilot {
     this.s = Math.min(L.s1, Math.max(L.s0, s));
     this.best = this.s;
     this.bestScale = 0;
+    this.up = null; // the observer was placed anew (level)
     while (this.next < L.stops.length && L.stops[this.next] < this.s - 1e-6) this.next++;
     if (this.phase === 'hold') this.phase = 'fly';
     this.stuckT = 0;
@@ -250,15 +275,16 @@ export class Autopilot {
     }
     const recovering = this.stuckT > P.stuckRecover;
 
-    // ── speed (sizes / s); a long stretch to the next halt flies faster (not when the user slowed down)
-    const base0 = P.cruise * this.speedFactor * (L.speed ?? 1);
-    const base = base0 * (this.speedFactor >= 1 ? stretchBoost(Math.max(remaining, 0) / scale / base0, base0, P) : 1);
-    this.ramp = Math.min(base, this.ramp + P.accel * dt * Math.max(1, this.speedFactor));
-    let v = Math.min(base, this.ramp, P.brake * (Math.max(remaining, 0) / scale) + P.arriveSpeed);
-    // sharp bend ahead: slow down (up to ×0.5 at ≥ 90°)
+    // ── speed (sizes / s); a long stretch to the next halt flies faster (not when the user slowed down,
+    // not through a sharp bend: the intestinal loops)
     const t0 = sp.tangentAt(this.s, Math.max(0.5 * scale, 2e-4), this.tmpB);
     const t1 = sp.tangentAt(Math.min(L.s1, this.s + 2 * scale), Math.max(0.5 * scale, 2e-4), this.tmpD);
     const cosA = t0[0] * t1[0] + t0[1] * t1[1] + t0[2] * t1[2];
+    const base0 = P.cruise * this.speedFactor * (L.speed ?? 1);
+    const base = base0 * (this.speedFactor >= 1 && cosA >= 0.87 ? stretchBoost(Math.max(remaining, 0) / scale / base0, base0, P) : 1);
+    this.ramp = Math.min(base, this.ramp + P.accel * dt * Math.max(1, this.speedFactor));
+    let v = Math.min(base, this.ramp, P.brake * (Math.max(remaining, 0) / scale) + P.arriveSpeed);
+    // sharp bend ahead: slow down (up to ×0.5 at ≥ 90°)
     if (cosA < 0.87) v *= Math.max(0.5, 1 - 0.5 * ((0.87 - cosA) / 0.87));
     if (recovering) v = Math.min(v, 1);
 
@@ -344,13 +370,71 @@ export class Autopilot {
     }
   }
 
-  /** Turn the view toward a point ~lookAhead sizes ahead on the curve, damped and rate-limited. */
+  /**
+   * How far ahead along the curve to look (≤ dist): in a tight bend (a hairpin of the small intestine)
+   * the point `dist` ahead lies behind the wall, so take the farthest point whose straight line from the
+   * camera stays near the curve (deviation ≤ ~the free radius, size / autoFill) — a purely geometric
+   * test on the spline, no field evaluations. The chosen share of `dist` is eased (τ AHEAD_TAU): a test
+   * that flips between two shares from frame to frame (the observer on the edge of the limit) must not
+   * shake the view.
+   */
+  private visibleAhead(dt: number, pos: V3, dist: number, scale: number): number {
+    // paused or holding: the observer stands still, keep the target (no dithering of a still view)
+    if (this.paused || this.phase !== 'fly') return dist * this.aheadShare;
+    const f = this.visibleShare(pos, dist, scale);
+    this.aheadShare += (f - this.aheadShare) * (1 - Math.exp(-dt / AHEAD_TAU));
+    return dist * this.aheadShare;
+  }
+
+  private visibleShare(pos: V3, dist: number, scale: number): number {
+    const L = this.leg, sp = L.spline, lim = (0.7 * scale) / this.params.autoFill;
+    const e = this.tmpC, q = this.tmpE;
+    for (const f of [1, 0.75, 0.55, 0.4]) {
+      const d = dist * f;
+      const s1 = Math.min(L.s1, this.s + d);
+      sp.pointAt(s1, e);
+      const ex = e[0] - pos[0], ey = e[1] - pos[1], ez = e[2] - pos[2];
+      const el = Math.hypot(ex, ey, ez);
+      if (!(el > 1e-9)) return f;
+      let worst = 0;
+      for (let k = 1; k < 6; k++) {
+        sp.pointAt(this.s + ((s1 - this.s) * k) / 6, q);
+        const qx = q[0] - pos[0], qy = q[1] - pos[1], qz = q[2] - pos[2];
+        const u = Math.max(0, Math.min(1, (qx * ex + qy * ey + qz * ez) / (el * el)));
+        worst = Math.max(worst, Math.hypot(qx - ex * u, qy - ey * u, qz - ez * u));
+      }
+      if (worst <= lim) return f;
+    }
+    return 0.3;
+  }
+
+  /** The view target of the stop flown to / held at, once within ~2 sizes of it (else null). */
+  private stopLook(scale: number): V3 | null {
+    const L = this.leg;
+    if (this.next >= L.stops.length) return null;
+    const t = L.looks?.[this.next];
+    if (!t) return null;
+    if (this.phase === 'hold' || (this.phase === 'fly' && L.stops[this.next] - this.s < 2 * scale)) return t;
+    return null;
+  }
+
+  /**
+   * Turn the view toward a point ~lookAhead sizes ahead on the curve (or the stop's own view target),
+   * damped and rate-limited; then carry the picture's «up» along (roll).
+   */
   private look(dt: number, body: PilotBody, scale: number): void {
     if (!(dt > 0)) return;
+    this.turn(dt, body, scale);
+    this.rollView(dt, body);
+  }
+
+  private turn(dt: number, body: PilotBody, scale: number): void {
     const P = this.params, L = this.leg, sp = L.spline;
-    const ahead = this.s + Math.max(P.lookAhead * scale, 3e-4);
+    const ahead = this.s + this.visibleAhead(dt, body.pos, Math.max(P.lookAhead * scale, 3e-4), scale);
     const tgt = this.tmpA;
-    if (ahead <= L.s1) sp.pointAt(ahead, tgt);
+    const own = this.stopLook(scale);
+    if (own) { tgt[0] = own[0]; tgt[1] = own[1]; tgt[2] = own[2]; }
+    else if (ahead <= L.s1) sp.pointAt(ahead, tgt);
     else {
       // past the end: continue straight along the end tangent
       sp.pointAt(L.s1, tgt);
@@ -363,6 +447,17 @@ export class Autopilot {
     const dl = Math.hypot(dx, dy, dz);
     if (!(dl > 1e-9)) return;
     dx /= dl; dy /= dl; dz /= dl;
+    // at the pole (pitch at its limit) with the target on the other side of the vertical: a yaw /
+    // pitch view cannot lean over the pole, so swing the heading over at once — the roll (rollView)
+    // keeps the picture still — and lean toward the target from there
+    // (only for a target the view can reach — not inside the cone around the vertical beyond MAX_PITCH, where
+    // its heading is noise — and with a margin past 90°, else the heading would flip to and fro every frame)
+    if (Math.abs(body.pitch) > MAX_PITCH - 0.002 && Math.abs(dy) < Math.sin(MAX_PITCH - 0.02)) {
+      const ty = Math.atan2(-dx, -dz);
+      let dh = ty - body.yaw;
+      dh -= 2 * Math.PI * Math.round(dh / (2 * Math.PI));
+      if (Math.abs(dh) > (100 * Math.PI) / 180) body.yaw = ty;
+    }
     const c = body.direction(this.tmpD);
     const dot = Math.max(-1, Math.min(1, c[0] * dx + c[1] * dy + c[2] * dz));
     const ang = Math.acos(dot);
@@ -384,7 +479,8 @@ export class Autopilot {
     }
     const pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, Math.asin(Math.max(-1, Math.min(1, ny / (Math.hypot(nx, ny, nz) || 1))))));
     body.pitch = pitch;
-    if (Math.hypot(nx, nz) > 1e-6) {
+    // a direction inside the cone around the vertical (beyond MAX_PITCH) has no meaningful heading: keep the yaw
+    if (Math.hypot(nx, nz) > 1e-6 && Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1) < Math.sin(MAX_PITCH)) {
       const yaw = Math.atan2(-nx, -nz);
       let dYaw = yaw - body.yaw;
       dYaw -= 2 * Math.PI * Math.round(dYaw / (2 * Math.PI));
@@ -392,5 +488,54 @@ export class Autopilot {
       body.yaw += Math.max(-lim, Math.min(lim, dYaw));
       if (body.yaw > Math.PI) body.yaw -= 2 * Math.PI; else if (body.yaw < -Math.PI) body.yaw += 2 * Math.PI;
     }
+  }
+
+  /**
+   * Roll: the picture's «up» is carried along with the view (its component along the new view is
+   * removed), so a yaw swing through the vertical turns the camera without turning the picture; where
+   * the view is not steep it is eased back toward world up. body.roll = the angle of that «up» from the
+   * level up of the current yaw / pitch.
+   */
+  private rollView(dt: number, body: PilotBody): void {
+    const f = body.direction(this.tmpB);
+    const sy = Math.sin(body.yaw), cy = Math.cos(body.yaw), sp = Math.sin(body.pitch), cp = Math.cos(body.pitch);
+    // camera up and right at roll 0 (three.js Euler 'YXZ')
+    const u0x = sp * sy, u0y = cp, u0z = sp * cy;
+    const rx = cy, rz = -sy;
+    let u = this.up;
+    if (!u) {
+      const cr = Math.cos(body.roll), sr = Math.sin(body.roll);
+      u = this.up = [cr * u0x - sr * rx, cr * u0y, cr * u0z - sr * rz];
+    }
+    // transport onto the new view
+    const d = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
+    let ux = u[0] - d * f[0], uy = u[1] - d * f[1], uz = u[2] - d * f[2];
+    let ul = Math.hypot(ux, uy, uz);
+    if (!(ul > 1e-6)) { ux = u0x; uy = u0y; uz = u0z; ul = 1; }
+    ux /= ul; uy /= ul; uz /= ul;
+    // ease toward level where the view is not steep
+    const steep = Math.abs(f[1]);
+    if (steep < LEVEL_STEEP) {
+      // level up = world up minus its component along the view
+      let lx = -f[1] * f[0], ly = 1 - f[1] * f[1], lz = -f[1] * f[2];
+      const ll = Math.hypot(lx, ly, lz);
+      if (ll > 1e-6) {
+        lx /= ll; ly /= ll; lz /= ll;
+        // signed angle u → level about f
+        const cx = uy * lz - uz * ly, cyy = uz * lx - ux * lz, cz = ux * ly - uy * lx;
+        const ang = Math.atan2(cx * f[0] + cyy * f[1] + cz * f[2], ux * lx + uy * ly + uz * lz);
+        const rate = this.phase === 'hold' ? LEVEL_RATE_HOLD : LEVEL_RATE * (1 - steep / LEVEL_STEEP);
+        const step = Math.sign(ang) * Math.min(Math.abs(ang), rate * dt);
+        if (step !== 0) {
+          // rotate u about f by step: u cos + (f × u) sin
+          const c = Math.cos(step), s = Math.sin(step);
+          const fx = f[1] * uz - f[2] * uy, fy = f[2] * ux - f[0] * uz, fz = f[0] * uy - f[1] * ux;
+          ux = ux * c + fx * s; uy = uy * c + fy * s; uz = uz * c + fz * s;
+        }
+      }
+    }
+    u[0] = ux; u[1] = uy; u[2] = uz;
+    // up(roll) = cos·up0 − sin·right
+    body.roll = Math.atan2(-(ux * rx + uz * rz), ux * u0x + uy * u0y + uz * u0z);
   }
 }

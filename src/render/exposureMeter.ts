@@ -23,8 +23,13 @@ export const METER = {
   target: 88,
   /** Exponent from the sRGB ratio to the exposure change (≈ display gamma, partially). */
   gain: 1.6,
-  /** Range of the correction factor. */
-  min: 0.3,
+  /**
+   * Range of the correction factor. The distance normalisation (Lighting) assumes walls seen at an
+   * angle; a wall facing the lens across the whole frame (the blind end of a vessel, an alveolar sac, a
+   * sinus wall) receives its full irradiance everywhere and needed ≈ ×0.15 — at ×0.3 it stayed at
+   * twice the target brightness, a pale washed-out field.
+   */
+  min: 0.12,
   max: 3,
   /**
    * Highlight protection: the 95th percentile of the brightest channel aims no higher than this

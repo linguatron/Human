@@ -11,7 +11,7 @@ import type { AnatomyModule, LumenSystem, ModuleOutput, PathDef, Poi } from '../
 import type { SdfNode, V3 } from '../../sdf/types';
 import * as S from '../../sdf/build';
 import { add, sub, mul, norm, len } from '../../sdf/math';
-import { buildHeart, type Part, L as LAX, SD, LVc, AV, AVn, PT_PTS } from './cardio/heart';
+import { buildHeart, type Part, L as LAX, SD, LVc, AV, AVn, PT_PTS, APEX } from './cardio/heart';
 import { buildVessels } from './cardio/vessels';
 import { vesselNode, vesselSamples, closestOnPolyline, type LumenSys, type Vessel } from './cardio/geom';
 import { CARDIO_LABELS, CARDIO_TISSUES } from './cardio/labels';
@@ -41,6 +41,7 @@ export function buildCardio(): { out: ModuleOutput; parts: Part[] } {
   for (const p of h.parts) push('heart', p.node);
   push('aorta', h.aorticRoot);
   for (const v of vessels) push(v.sys, vesselNode(v));
+  for (const n of h.coronaryFillets) push('arteries_small', n);
   const lumens: LumenSystem[] = [];
   for (const [s, nodes] of bySys) lumens.push({ ...SYSTEMS[s], node: nodes.length === 1 ? nodes[0] : S.union(...nodes) });
 
@@ -204,6 +205,30 @@ function pois(w: Record<string, V3>, line: (id: string) => V3[], aorta: V3[]): P
       pos: [0.020, 1.280, 0.360], look: [0.020, 1.250, 0.040], scale: 0.02,
       layers: { body: false, skeleton: false },
       desc: 'Обзор спереди: сердце лежит между лёгкими, сверху — аорта, лёгочный ствол и верхняя полая вена, снизу — диафрагма.',
+    },
+    // ── views for the «Венечные артерии» tour (src/data/tours.ts) ──
+    {
+      // the pose of cardio_heart_outside with the chest muscles hidden too (a tour turns every layer on)
+      id: 'cardio_tour_heart_sulcus', name: 'Сердце снаружи: передняя межжелудочковая борозда', group: 'cardio',
+      pos: [0.072, 1.252, 0.158], look: [0.034, 1.238, 0.058], scale: 0.008,
+      layers: { body: false, skeleton: false, nervous: false, muscles: false },
+      desc: 'Передняя поверхность сердца; кожа, мышцы, кости и нервы скрыты. Между правым и левым желудочками, в жировой клетчатке передней межжелудочковой борозды, к верхушке спускаются передняя межжелудочковая ветвь левой коронарной артерии и большая вена сердца; к левому краю отходят диагональные ветви.',
+    },
+    {
+      // on the axis of the aortic root 3 cm above the valve, looking down between the two coronary
+      // ostia: the three cusps and both ostia (in the left and right sinuses) in one frame
+      id: 'cardio_tour_aortic_root', name: 'Луковица аорты: заслонки и устья коронарных артерий', group: 'cardio',
+      pos: add(AV, mul(AVn, 0.030)),
+      look: add(AV, mul(sub(mul(add(line('cor_lmca')[0], line('cor_rca')[0]), 0.5), AV), 0.55)), scale: 0.004,
+      desc: 'Вид в корень аорты сверху: внизу — три полулунные заслонки аортального клапана, над ними — расширения стенки (синусы аорты). В левом и правом синусах открываются устья левой и правой коронарных артерий.',
+    },
+    {
+      // in front of and below the apex, from the left: the LAD leaves the sulcus, rounds the inferior
+      // border and thins out at the apex
+      id: 'cardio_tour_lad_apex', name: 'Верхушка сердца и передняя межжелудочковая ветвь', group: 'cardio',
+      pos: add(APEX, [0.011, -0.003, 0.030]), look: add(APEX, [-0.009, 0.002, 0.0]), scale: 0.003,
+      layers: { body: false, skeleton: false, nervous: false, muscles: false },
+      desc: 'Верхушка сердца спереди и снизу; кожа, мышцы, кости и нервы скрыты. Передняя межжелудочковая ветвь выходит из борозды, огибает край сердца у верхушки и, истончаясь, уходит в толщу миокарда.',
     },
   ].map((p) => ({ ...p, pos: p.pos as V3, look: p.look as V3, group: 'cardio' as const }));
 }

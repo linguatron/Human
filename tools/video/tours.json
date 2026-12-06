@@ -1,0 +1,11 @@
+[
+ { "id": "breath", "file": "01_dyhanie" },
+ { "id": "food", "file": "02_put_pishchi" },
+ { "id": "hearing", "file": "03_sluh" },
+ { "id": "heart_small", "file": "04_serdce_malyi_krug" },
+ { "id": "systemic", "file": "05_bolshoi_krug" },
+ { "id": "csf", "file": "06_likvor" },
+ { "id": "eye", "file": "07_glaz" },
+ { "id": "intestine", "file": "08_kishechnik" },
+ { "id": "coronary", "file": "09_venechnye_arterii" }
+]

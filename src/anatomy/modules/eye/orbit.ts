@@ -183,12 +183,15 @@ export function extraocularMuscles(): SdfNode {
     rect('eye_rectus_lateral', 62.5, 90, ring(0.2, 3.4), 8.8, 4.6, 4.2, 1.1),
     rect('eye_rectus_medial', 56, 270, ring(-0.2, -3.3), 3.7, 5.4, 4.6, 1.25),
   );
-  // In front of the palpebral fissure's base (2 mm before the equator) the recti stay flat on the
-  // globe (≤ 0.55 mm thick, under the conjunctiva): the short medial rectus tendon otherwise let its
-  // red belly bulge into the corner of the eye, visible through the medial canthus.
-  const flat = S.union(S.sphere(E, mm(R + 0.55)), S.plane([0, 0, 1], E[2] + mm(2.0)));
+  // In front of the palpebral fissure's base (2 mm before the equator) the recti lie flush on the
+  // globe under the conjunctiva: there each band is pressed into the sclera (inflated 0.1 mm, so it
+  // merges with it) and clipped 0.03 mm above it — the insertions show only as a faint glossy patch,
+  // not as white straps standing off the eyeball in the palpebral fissure (nor can the short medial
+  // rectus bulge its red belly into the corner of the eye).
+  const front = S.plane([0, 0, -1], -(E[2] + mm(2.0)));
   return S.union(
-    S.inter(recti, flat),
+    S.inter(recti, S.plane([0, 0, 1], E[2] + mm(2.0))),
+    S.tag(S.inter(S.offset(recti, mm(0.1)), S.sphere(E, mm(R + 0.03)), front), 'tendon'),
     superiorOblique(),
     inferiorOblique(),
   );
@@ -206,7 +209,12 @@ export function opticNerve(): SdfNode {
   const p3 = add(add(p1, mul(toA, 0.72)), [0.2, 0.35, 0]);
   const p5 = add(APEX, mul(AX, -1.8)); // 1.8 mm into the optic canal (overlaps the nervous module)
   const pts = [p0, p1, p2, p3, APEX, p5].map(toW);
-  return S.tube(pts, [mm(1.45), mm(1.75), mm(2.0), mm(2.0), mm(1.9), mm(1.85)], { t: 'nerve', l: 'eye_optic_nerve', smooth: 4 });
+  // the nerve's rounded end stops 0.3 mm behind the retina (behind the floor of the optic-disc cup):
+  // reaching the lumen it coincided with the disc lining and showed through it (z-fighting)
+  return S.subtract(
+    S.tube(pts, [mm(1.45), mm(1.75), mm(2.0), mm(2.0), mm(1.9), mm(1.85)], { t: 'nerve', l: 'eye_optic_nerve', smooth: 4 }),
+    S.sphere(E, mm(G.Ri + 0.3)),
+  );
 }
 
 // ─────────────────────────── lacrimal gland ───────────────────────────

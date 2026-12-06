@@ -10,8 +10,8 @@ import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { add, sub, mul, norm, frame, dot, cross } from '../../../sdf/math';
 import { EAR } from '../../landmarks';
-import { DRUM, OSS, TYMP, mm, rel, off, lerp3, ellip } from './geom';
-import { labyrinth, facialCanal, ovalWindowChannel, roundWindowChannel } from './inner';
+import { DRUM, OSS, TYMP, RW, mm, rel, off, lerp3, ellip } from './geom';
+import { labyrinth, facialCanal, ovalWindowChannel, roundWindowChannel, HOOK } from './inner';
 import { dishSide, drumCylinder } from './outer';
 
 const MUC = 'middle_ear_mucosa';
@@ -146,10 +146,17 @@ export function cavityInclusions(): SdfNode {
 
 export function middleEarLumen(): SdfNode {
   const lab = labyrinth();
+  // the promontory and the facial canal prominence shape the medial wall; like the whole cavity they
+  // are covered by mucosa (lab.outer is tagged so; the canal keeps its label)
   let cav: SdfNode = S.subtract(cavityShape(), lab.outer, mm(0.8));
-  cav = S.subtract(cav, facialCanal(), mm(0.4));
-  // oval & round window niches lead through the bony labyrinth wall to the windows
-  cav = S.union(cav, ovalWindowChannel('middle'), roundWindowChannel('middle'));
+  cav = S.subtract(cav, S.tag(facialCanal(), MUC), mm(0.4));
+  // the round window lies at the bottom of a niche: bone all round the membrane for ≥ 0.7 mm (the
+  // cavity used to reach the membrane's rim on one side, leaving it bare there — a ragged dark line)
+  const rwAxis = HOOK.rwMem;
+  cav = S.subtract(cav, S.cylinder(add(rwAxis, mul(RW.dir, mm(-0.4))), add(rwAxis, mul(RW.dir, mm(0.7))), mm(1.4), { t: MUC, l: 'ear_promontory', round: mm(0.25) }), mm(0.3));
+  // oval & round window niches lead through the bony labyrinth wall to the windows (rounded rims: a
+  // sharp rim meshes as a ragged dark outline)
+  cav = S.smooth(mm(0.3), cav, ovalWindowChannel('middle'), roundWindowChannel('middle'));
   cav = S.subtract(cav, cavityInclusions());
   // lateral boundary: the eardrum surface (overlap ±eps with the canal lumen)
   const lateral = S.union(S.subtract(dishSide(), drumCylinder()), S.offset(dishSide(), -DRUM.eps));

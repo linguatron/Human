@@ -6,7 +6,8 @@
  * pelvis above the bladder, the terminal ileum rising to the cecum. The lumen narrows gradually from
  * the jejunum (r 9.5 mm, outer diameter 25 mm) to the ileum (r 7 mm, outer diameter 20 mm); circular
  * folds via ring modulation (tall and dense in the jejunum, low and sparse in the ileum); the
- * terminal ileum narrows into the ileocecal valve.
+ * terminal ileum narrows into the ileocecal valve and opens into the cecum through a transverse slit
+ * between the two lips of the ileal papilla (the lips are carved from the cecum in gut.ts).
  *
  * Packing rule (`siSeparation()`): the walls of neighbouring loops may touch and fuse, the lumens
  * never do. Any two centreline points that are not neighbours along the tube (arc distance beyond a
@@ -14,8 +15,9 @@
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
+import { add, sub, mul, norm, len, cross, frame } from '../../../sdf/math';
 import { arcLengths, resample } from './util';
-import { ILEOCECAL_VALVE } from './layout';
+import { ILEAL_PAPILLA, COLON, CECUM_POUCH } from './layout';
 import { SI_CENTRELINE } from './siPath';
 
 export const SI = {
@@ -78,6 +80,22 @@ export function siSeparation(pts: V3[], gap = SI.gap, step = 0.003): SepResult {
   return { ok: worst >= -1e-4, worst, at, length: L };
 }
 
+/** Number of centreline points kept before the papilla: those ≥ 7 mm from ILEAL_PAPILLA.base. */
+function routeEnd(pts: V3[]): number {
+  let n = pts.length;
+  while (n > 2 && len(sub(pts[n - 1], ILEAL_PAPILLA.base)) < 0.007) n--;
+  return n;
+}
+
+/**
+ * Route through the jejunum and ileum: the generated centreline up to 7 mm before the ileal papilla,
+ * then along the papilla's axis into the slit (the lumen of smallIntestine() follows the same line).
+ */
+export function siRoute(): V3[] {
+  const W = ILEAL_PAPILLA.base, ap = ILEAL_PAPILLA.axis;
+  return [...SI_CENTRELINE.slice(0, routeEnd(SI_CENTRELINE)), add(W, mul(ap, -0.004)), W];
+}
+
 export interface SmallIntestine {
   lumen: SdfNode;
   centre: V3[];
@@ -93,25 +111,44 @@ export function smallIntestine(): SmallIntestine {
   const L = cum[cum.length - 1];
   const jEnd = L * SI.jejunumFrac;
   const iJ = cum.findIndex((s) => s >= jEnd);
-  // terminal ileum narrows into the ileocecal valve over the last 14 mm
+  // The terminal ileum narrows over its last 16 mm and ends in a funnel along the papilla's axis at the
+  // cecal wall (ILEAL_PAPILLA.base, siRoute), continued as a transverse slit between the lips of the
+  // papilla (carved from the cecum in gut.ts). It runs along the cecal wall at a shallow angle, so over its
+  // last 45 mm it is cut back to ≈ 2 mm from the cecum: the two lumens share a thin fused wall and
+  // connect only through the slit.
+  const W = ILEAL_PAPILLA.base, ap = ILEAL_PAPILLA.axis;
+  const nKeep = routeEnd(centre);
   const radius = (i: number) => {
     const base = siRadius(cum[i] / L);
     const toEnd = L - cum[i];
-    if (toEnd > 0.014) return base;
-    const t = toEnd / 0.014;
-    return 0.0055 + (base - 0.0055) * t * t * (3 - 2 * t);
+    if (toEnd > 0.016) return base;
+    const t = toEnd / 0.016;
+    return 0.0045 + (base - 0.0045) * t * t * (3 - 2 * t);
   };
   const jej = centre.slice(0, iJ + 1);
-  const ile = centre.slice(iJ);
-  const iV = ile.length - 1 - Math.max(1, Math.round(0.010 / 0.003));
-  const ileMain = ile.slice(0, iV + 1);
-  const valve = ile.slice(iV);
+  const iB = cum.findIndex((x) => x >= L - 0.045);
+  const iV = cum.findIndex((x) => x >= L - 0.012);
+  const ileA = centre.slice(iJ, iB + 1);
+  const ileB = centre.slice(iB, iV + 1);
+  const valve = [...centre.slice(iV, nKeep), add(W, mul(ap, -0.004)), W];
+  const vR = [...centre.slice(iV, nKeep).map((_, k) => radius(iV + k)), 0.0032, 0.0024];
+  const IV = { t: 'intestine_mucosa', l: 'dig_ileocecal_valve' };
+  const IL = { t: 'intestine_mucosa', l: 'dig_ileum', ringAmp: -0.055, ringPeriod: 0.0085 };
+  const up = norm(sub([0, 1, 0], mul(ap, ap[1])));
+  const slit = S.ellipsoid(add(W, mul(ap, 0.0010)), [0.0046, 0.0016, 0.0082], { m: frame(cross(up, ap), up, ap), ...IV });
+  // keep-out: the cecum and the start of the ascending colon (as in gut.ts), grown by 2.5 mm (1.7 mm
+  // for the funnel, which has to reach the slit)
+  const cecum = S.union(
+    S.ellipsoid(CECUM_POUCH.c, CECUM_POUCH.r),
+    ...[1, 2, 3, 4].map((i) => S.cone(COLON[i - 1].p, COLON[i].p, COLON[i - 1].r, COLON[i].r)),
+  );
   const lumen = S.union(
     S.tube(jej, jej.map((_, k) => radius(k)), { t: 'intestine_mucosa', l: 'dig_jejunum', ringAmp: -0.12, ringPeriod: 0.0060 }),
-    S.tube(ileMain, ileMain.map((_, k) => radius(iJ + k)), { t: 'intestine_mucosa', l: 'dig_ileum', ringAmp: -0.055, ringPeriod: 0.0085, s0: jEnd }),
-    S.tube(valve, valve.map((_, k) => radius(iJ + iV + k)), { t: 'intestine_mucosa', l: 'dig_ileocecal_valve' }),
-    // valve lips: the papilla projecting into the cecum
-    S.ellipsoid(ILEOCECAL_VALVE, [0.0050, 0.0040, 0.0050], { t: 'colon_mucosa', l: 'dig_ileocecal_valve' }),
+    S.tube(ileA, ileA.map((_, k) => radius(iJ + k)), { ...IL, s0: jEnd }),
+    S.smooth(0.0015,
+      S.subtract(S.tube(ileB, ileB.map((_, k) => radius(iB + k)), { ...IL, s0: cum[iB] }), S.tag(S.offset(cecum, 0.0025), IL.t, IL.l), 0.0015),
+      S.subtract(S.tube(valve, vR, IV), S.tag(S.offset(cecum, 0.0017), IV.t, IV.l), 0.0008),
+      slit),
   );
   let sep: SepResult | null = null;
   return {

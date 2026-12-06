@@ -10,7 +10,7 @@
  */
 import type { SdfNode, V3, M3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { add, sub, mul, dot, cross, norm, lerp, catmullRom, catmullRomRadii, frame, frameZ } from '../../../sdf/math';
+import { add, sub, mul, dot, cross, norm, len, lerp, catmullRom, catmullRomRadii, frame, frameZ } from '../../../sdf/math';
 import { compile } from '../../../sdf/compile';
 import { evalD } from '../../../sdf/evalScalar';
 import { arcLengths, pointAt, tangentAt, toWorld, halfSpace } from './util';
@@ -21,6 +21,7 @@ import {
 } from './layout';
 import { DIGESTIVE } from '../../landmarks';
 import { PHARYNX } from '../respiratory/pharynx';
+import { surfacePoint } from './gut';
 
 // ───────────────────────── oral complex lift ─────────────────────────
 /*
@@ -59,6 +60,11 @@ const FAUCES = {
   isthmus: { c: DIGESTIVE.fauces, r: [0.0150, 0.0112, 0.0135] as V3 },
   link: { c: [0, 1.5530, 0.0168] as V3, r: [0.0125, 0.0088, 0.0060] as V3 },
 };
+/**
+ * Palatoglossal arch: traced on the lateral wall of the isthmus by rays from (0, y, z) at angles th
+ * (above the horizontal) from the soft palate (thTop, zTop) down to the side of the tongue (thBottom, zBottom).
+ */
+const ARCH = { y: 1.5560, thTop: 1.15, thBottom: -1.0, zTop: 0.0200, zBottom: 0.0265 };
 /** Soft palate + uvula keep-out: the respiratory module's own geometry. */
 const PALATE_PROXY = { softPalate: PHARYNX.softPalate, uvula: PHARYNX.uvula };
 
@@ -301,23 +307,32 @@ function tongue(): { solid: SdfNode; body: SdfNode } {
     S.ellipsoid(up([0, 1.5240, 0.0420], 0.6), [0.0165, 0.0110, 0.0110], T),
   );
   const C = compile(raw, RES);
-  // circumvallate papillae: a V-shaped row in front of the sulcus terminalis
-  const papillae: SdfNode[] = [];
+  // circumvallate papillae: a V-shaped row in front of the sulcus terminalis — each a low flat-topped
+  // drum (r 1.1 mm, top ≈ 0.3 mm above the dorsum) sunk in a circular trench
+  const papillae: SdfNode[] = [], trenches: SdfNode[] = [];
   const vPts: [number, number][] = [[0, 0.0318], [0.0042, 0.0336], [0.0083, 0.0356], [0.0120, 0.0378]];
+  const h = 1e-4;
   for (const [x, z0] of vPts) for (const sx of x === 0 ? [1] : [1, -1]) {
     const z = z0;
-    const y = topY(C, sx * x, z, 1.520, 1.580);
-    papillae.push(S.sphere([sx * x, y + 0.0002, z], 0.0011, T));
+    const top: V3 = [sx * x, topY(C, sx * x, z, 1.520, 1.580), z];
+    const nrm = norm([
+      evalD(C, top[0] + h, top[1], top[2]) - evalD(C, top[0] - h, top[1], top[2]),
+      evalD(C, top[0], top[1] + h, top[2]) - evalD(C, top[0], top[1] - h, top[2]),
+      evalD(C, top[0], top[1], top[2] + h) - evalD(C, top[0], top[1], top[2] - h),
+    ]);
+    papillae.push(S.cylinder(add(top, mul(nrm, -0.0010)), add(top, mul(nrm, 0.0003)), 0.0011, { ...T, round: 0.0003 }));
+    trenches.push(S.torus(add(top, mul(nrm, -0.0001)), 0.00155, 0.00035, { axis: nrm, ...T }));
   }
   // median sulcus on the dorsum
   const zs0 = 0.0710, zs1 = 0.0420;
   const sulcus = S.capsule([0, topY(C, 0, zs0, 1.52, 1.58) + 0.0006, zs0], [0, topY(C, 0, zs1, 1.52, 1.58) + 0.0006, zs1], 0.0011, T);
-  const body = S.subtract(S.smooth(0.0008, raw, ...papillae), sulcus, 0.0008);
+  const body = S.subtract(S.subtract(S.union(raw, ...papillae), S.union(...trenches), 0.0002), sulcus, 0.0008);
   // keep clear of the respiratory pharynx lumen (oropharynx, vallecula, laryngopharynx)
   const P = PHARYNX_PROXY;
   const keepOut = S.offset(S.union(
     S.box(P.oropharynx.c, P.oropharynx.h, { round: P.oropharynx.round }),
     S.ellipsoid(P.vallecula.c, P.vallecula.r),
+    S.offset(S.ellipsoid(PHARYNX.fauces.c, PHARYNX.fauces.r), 0.0008),
     S.box(P.laryngopharynx.c, P.laryngopharynx.h, { round: P.laryngopharynx.round }),
   ), 0.0012);
   const solid = S.tag(S.subtract(body, keepOut, 0.001), 'tongue', 'dig_tongue');
@@ -346,7 +361,15 @@ function palatalRugae(): SdfNode[] {
   }
   const zi = 0.0815 - ARCH_BACK, zr0 = 0.077 - ARCH_BACK, zr1 = 0.045 - ARCH_BACK;
   out.push(S.ellipsoid([0, roof(0, zi) - 0.0003, zi], [0.0018, 0.0012, 0.0024], o));
-  out.push(S.capsule([0, roof(0, zr0) - 0.0002, zr0], [0, roof(0, zr1) - 0.0002, zr1], 0.0006, o));
+  // median raphe: a low ridge lying on the vaulted roof along its whole length (≈ 0.6 mm high in front,
+  // fading out towards the soft palate)
+  const raphe: V3[] = [], rapheR: number[] = [];
+  for (let i = 0; i <= 9; i++) {
+    const u = i / 9, z = zr0 + (zr1 - zr0) * u;
+    raphe.push([0, roof(0, z) - 0.0001 + 0.0002 * u * u, z]);
+    rapheR.push(0.00055 - 0.00025 * u);
+  }
+  out.push(S.tube(raphe, rapheR, o));
   return out;
 }
 
@@ -431,6 +454,7 @@ export function buildMouth(): MouthParts {
     proper,
     S.ellipsoid(FAUCES.isthmus.c, FAUCES.isthmus.r, OM('dig_fauces')),
     S.ellipsoid(FAUCES.link.c, FAUCES.link.r, OM('dig_fauces')),
+    S.offset(S.ellipsoid(PHARYNX.fauces.c, PHARYNX.fauces.r, OM('dig_fauces')), 0.0008),
   );
 
   // soft palate + uvula of the respiratory module: keep our cavity just under them
@@ -448,7 +472,33 @@ export function buildMouth(): MouthParts {
     softPalate,
     lifted(S.union(...palatalRugae())),
   );
-  const lumen = S.subtract(cav, cuts, 0.0006);
+  const lumen0 = S.subtract(cav, cuts, 0.0006);
+
+  // palatoglossal arches: on each side a fold from the soft palate arching down and forward to the side
+  // of the tongue — the lateral boundary of the faucial isthmus, in front of the palatine tonsil (the
+  // palatopharyngeal arch behind the tonsil lies in the respiratory oropharynx)
+  const L0 = compile(lumen0, RES);
+  const arches: SdfNode[] = [];
+  for (const sx of [1, -1]) {
+    const qs: V3[] = [], ds: V3[] = [];
+    const n = 12;
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      const th = ARCH.thTop + (ARCH.thBottom - ARCH.thTop) * u;
+      const o: V3 = [0, ARCH.y, ARCH.zTop + (ARCH.zBottom - ARCH.zTop) * u];
+      const dir = norm([sx * Math.cos(th), Math.sin(th), 0]);
+      const q = surfacePoint(L0, o, dir, 0.03);
+      if (!q || (qs.length && len(sub(q, qs[qs.length - 1])) > 0.004)) break;
+      qs.push(q);
+      ds.push(dir);
+    }
+    // r 1.7 mm, its centre 0.4 mm behind the wall (≈ 1.3 mm high); both ends thin out into the wall
+    const m = qs.length - 1;
+    const e = (i: number) => Math.min(1, (i / m) * 5, ((m - i) / m) * 4);
+    const ap = qs.map((q, i) => add(q, mul(ds[i], 0.0004 + 0.0012 * (1 - e(i)))));
+    if (qs.length >= 3) arches.push(S.tube(ap, qs.map((_, i) => 0.0006 + 0.0011 * e(i)), { t: 'oral_mucosa', l: 'dig_fauces', smooth: 3 }));
+  }
+  const lumen = arches.length ? S.subtract(lumen0, S.union(...arches), 0.0010) : lumen0;
 
   return {
     lumen,

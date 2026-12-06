@@ -3,15 +3,24 @@ import type { Poi, PathDef } from '../../types';
 import type { V3 } from '../../../sdf/types';
 import { add, mul, norm, sub, catmullRom } from '../../../sdf/math';
 import { EAR } from '../../landmarks';
-import { DRUM, CANAL, COCH, VEST, TYMP, OSS, RW, mm, off, rel, lerp3 } from './geom';
+import { DRUM, CANAL, COCH, VEST, TYMP, OSS, RW, IAM, mm, off, rel, lerp3 } from './geom';
 import { AP } from './auricle';
-import { HOOK, semicircularGeometry } from './inner';
+import { HOOK, PART, canalPoint, semicircularGeometry } from './inner';
 import { TUBE } from './middle';
 
-/** Point inside the cochlear canal at fraction f, shifted 0.2·r towards the outer wall (clear of the spiral lamina). */
+/**
+ * Point inside the cochlear canal at fraction f: in the scala tympani (the round window opens into
+ * it), in the lower half of the canal below the basilar membrane, where the free space between the
+ * wall, the lamina and the organ of Corti is largest (≈ 0.49 mm in the basal turn, 0.38 mm near the
+ * apex); past the end of the partition it rises to the centre of the canal (helicotrema).
+ */
 function cochleaPathPoint(f: number): V3 {
-  const k = f > 0.86 ? 0 : f > 0.6 ? 0.2 * (0.86 - f) / 0.26 : 0.2;
-  return add(COCH.at(f), mul(COCH.radial(f), COCH.rAt(f) * k));
+  const r = COCH.rAt(f);
+  const st = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const s = st(PART.f0, PART.f1, f);
+  const h = 1 - st(PART.f1, PART.f1 + 0.05, f);
+  const u = (-0.05 + 0.28 * st(0.2, 0.8, s)) * r, v = (-0.45 + 0.2 * st(0.3, 1, s)) * r;
+  return canalPoint(f, u * h, v * h);
 }
 
 export function earNavigation(): { pois: Poi[]; paths: PathDef[] } {
@@ -24,7 +33,8 @@ export function earNavigation(): { pois: Poi[]; paths: PathDef[] } {
   const promontoryFront = rel(TYMP.meso, -1.0, -2.0, 0.6);
   const rwNicheOut = add(HOOK.rwMem, mul(RW.dir, mm(2.2)));
   const rwNicheIn = add(HOOK.rwMem, mul(RW.dir, mm(0.9)));
-  const intoHook = add(HOOK.start, mul(HOOK.back, mm(0.6)));
+  // entrance of the scala tympani behind the round window, already below the level of the partition
+  const intoHook = add(canalPoint(0, 0, mm(-0.25)), mul(HOOK.back, mm(0.6)));
   const spiral: V3[] = [];
   for (let i = 1; i <= 60; i++) spiral.push(cochleaPathPoint(0.01 + (0.97 * i) / 60));
 
@@ -35,7 +45,8 @@ export function earNavigation(): { pois: Poi[]; paths: PathDef[] } {
       id: 'ear_canal_to_cochlea',
       name: 'Ухо: слуховой проход → барабанная перепонка → барабанная полость → круглое окно → улитка',
       points: [...canalPts, drumPt, cavSide, meso, promontoryFront, rwNicheOut, rwNicheIn, HOOK.rwMem, intoHook, ...spiral],
-      clearance: 0.0005,
+      // the scala tympani under the cochlear duct is narrower than the open canal (see cochleaPathPoint)
+      clearance: 0.00035,
       throughMembranes: true,
     },
     {
@@ -94,7 +105,7 @@ export function earNavigation(): { pois: Poi[]; paths: PathDef[] } {
     {
       id: 'ear_cochlea', name: 'Внутри улитки', group: 'head',
       pos: cochleaPathPoint(0.06), look: cochleaPathPoint(0.11), scale: 0.00015,
-      desc: 'Основной завиток улитки. Вдоль внутренней стенки тянется спиральная пластинка с базилярной мембраной — на ней сидят волосковые клетки кортиева органа.',
+      desc: 'Барабанная лестница основного завитка улитки. Над ней от внутренней стенки отходит костная спиральная пластинка, её продолжает базилярная мембрана; сквозь мембрану видна полоска кортиева органа с волосковыми клетками.',
     },
     {
       id: 'ear_semicircular', name: 'Преддверие и полукружные каналы', group: 'head',
@@ -105,6 +116,20 @@ export function earNavigation(): { pois: Poi[]; paths: PathDef[] } {
       id: 'ear_eustachian', name: 'Слуховая труба', group: 'head',
       pos: TUBE.bony[2], look: TUBE.bony[4], scale: 0.0003,
       desc: 'Слуховая (евстахиева) труба соединяет барабанную полость с носоглоткой и выравнивает давление по обе стороны перепонки.',
+    },
+    {
+      // tour «Слух» (look target of the tympanic-cavity stop): from the path in front of the promontory up and
+      // back along the chain — stapes in the oval window niche, incudostapedial joint, malleus handle on the drum
+      id: 'ear_tour_ossicles', name: 'Цепь слуховых косточек', group: 'head',
+      pos: promontoryFront, look: rel(OSS.lenticular, -0.1, 1.3, 0.6), scale: 0.0012,
+      desc: 'Барабанная полость: стремя стоит в овальном окне, его головка сочленяется с длинным отростком наковальни, рукоятка молоточка вплетена в барабанную перепонку. Между ними проходит барабанная струна.',
+    },
+    {
+      // tour «Слух»: the nerve plunging into the internal acoustic meatus, seen side-on from the free space
+      // under it in the posterior cranial fossa; the nerve's cut medial end stays out of frame
+      id: 'ear_tour_nerve', name: 'Преддверно-улитковый нерв у внутреннего слухового прохода', group: 'head',
+      pos: rel(IAM.porus, 3.6, -4.6, -1.5), look: IAM.porus, scale: 0.0018,
+      desc: 'Задняя черепная ямка. Преддверно-улитковый нерв уходит во внутренний слуховой проход височной кости — к улитке и преддверию.',
     },
   ];
   void sub; void norm; void EAR;

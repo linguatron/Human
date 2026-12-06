@@ -9,9 +9,13 @@ import { frame, frameZ, norm } from '../../../sdf/math';
 import { AIRWAY } from '../../landmarks';
 import { cross, mul, add, sub } from './util';
 
-/** Epiglottis: from the petiole (inside the thyroid angle) up and back to the free tip. */
+/**
+ * Epiglottis: from the petiole (inside the thyroid angle) up and back to the free tip, which stands
+ * ≈ 6 mm above the shared landmark AIRWAY.epiglottisTip and 2 mm further back: the leaf rises free
+ * behind the tongue root (valleculae in front of it), above the laryngeal inlet.
+ */
 const EPI_BASE: V3 = [0, 1.4970, 0.0368];
-const EPI_TIP: V3 = AIRWAY.epiglottisTip; // [0, 1.530, 0.021]
+export const EPI_TIP: V3 = [0, AIRWAY.epiglottisTip[1] + 0.0060, AIRWAY.epiglottisTip[2] - 0.0020]; // [0, 1.536, 0.019]
 
 export const LARYNX = {
   vocalFoldY: AIRWAY.vocalFoldsY,
@@ -48,13 +52,53 @@ function fold(front: V3, back: V3, rx: number, ry: number, rz: number, t: string
   return S.ellipsoid(c, [rx, ry, rz], { m: frame(nl, [0, 1, 0], dir), t, l });
 }
 
-/** Left vocal and vestibular folds (shared by the lumen cut and the muscular filling). */
-function foldsL(): { vocal: SdfNode; vest: SdfNode } {
+/**
+ * Left vocal and vestibular folds (shared by the lumen cut and the muscular filling). The body of the
+ * vocal fold is pink mucosa; only a narrow band along its free edge (the vocal ligament under the
+ * mucosa) is pearly white. The vestibular fold stands a little wider than the vocal fold and bulges
+ * into the lumen, with the ventricle as a dark slit between the two.
+ */
+function foldsL(): { vocal: SdfNode; vest: SdfNode; edge: SdfNode } {
   const y = LARYNX.vocalFoldY;
+  // the white band: a thin capsule 0.5 mm lateral of the free edge, protruding 0.3 mm beyond the body.
+  // (It used to be as round as the body's edge (r 1.2 mm) and nearly tangent to it: the seam between
+  // the two colours was ill-defined and the mesh drew it as a saw-tooth.) The surfaces now cross at
+  // ≈ 35°, softened by a 0.25 mm blend (larynxLumen).
+  const out: V3 = [0.0005, 0, 0];
   return {
-    vocal: fold(LARYNX.commissure, LARYNX.vocalProcess, 0.0075, 0.0030, 0.018, 'resp_vocal_fold', 'resp_vocal_folds'),
-    vest: fold([0.0030, y + 0.0085, 0.0375], [0.0050, y + 0.0085, 0.0205], 0.0060, 0.0028, 0.016, 'airway_mucosa', 'resp_vestibular_folds'),
+    vocal: fold(LARYNX.commissure, LARYNX.vocalProcess, 0.0075, 0.0030, 0.018, 'airway_mucosa', 'resp_vocal_folds'),
+    edge: S.capsule(add(LARYNX.commissure, [0.0004, 0, -0.0010]), add(LARYNX.vocalProcess, out), 0.0008, { t: 'resp_vocal_fold', l: 'resp_vocal_folds' }),
+    vest: fold([0.0018, y + 0.0085, 0.0375], [0.0037, y + 0.0085, 0.0205], 0.0060, 0.0035, 0.016, 'airway_mucosa', 'resp_vestibular_folds'),
   };
+}
+
+/**
+ * Laryngeal inlet (aditus): a large oblique oval facing up and back into the laryngopharynx, from the
+ * free edge of the epiglottis in front down to the interarytenoid notch behind (≈ 2 cm long, ≈ 1.3 cm
+ * wide). `dir` = its long axis (front-top → back-bottom reversed: up and forwards).
+ */
+export const ADITUS = {
+  front: [0, 1.5225, 0.0255] as V3,
+  back: [0, 1.5035, 0.0125] as V3,
+  halfWidth: 0.0065,
+  /** half-depth of the inlet ellipsoid across the opening; it reaches `sink` into the vestibule */
+  depth: 0.0060,
+  sink: 0.0015,
+};
+
+/**
+ * Aryepiglottic folds (left; mirrored): mucosal ridges from the lateral edge of the epiglottis down and
+ * back to the apex of the arytenoid, with the corniculate tubercle at their back end — they bound the
+ * inlet at the sides and separate it from the piriform recesses. Subtracted from the pharynx and the
+ * larynx lumens alike (solid ridges standing in the airway).
+ */
+export function aryepiglotticFoldL(): SdfNode {
+  const T = { t: 'pharynx_mucosa', l: 'resp_aryepiglottic_fold' };
+  return S.smooth(0.0015,
+    S.tube([[0.0082, 1.5200, 0.0262], [0.0078, 1.5130, 0.0205], [0.0066, 1.5070, 0.0158]], [0.0016, 0.0019, 0.0021], { ...T, smooth: 3 }),
+    // corniculate (and cuneiform) tubercle over the apex of the arytenoid
+    S.ellipsoid([0.0052, 1.5055, 0.0138], [0.0024, 0.0028, 0.0024], T),
+  );
 }
 
 /**
@@ -84,21 +128,36 @@ export function foldFill(): SdfNode {
 export function larynxLumen(): SdfNode {
   const A = { t: 'airway_mucosa' };
   const V = LARYNX.vestibule;
-  const inletDir = norm([0, 0.55, -0.835]);
+  const D = ADITUS;
+  const ax = norm(sub(D.front, D.back));
+  // centre: midway along the opening, sunk a little into the larynx (forwards-down across the opening)
+  const across = norm(cross(ax, [1, 0, 0]));
+  const mid = add(mul(add(D.front, D.back), 0.5), mul(across[1] < 0 ? across : mul(across, -1), D.sink)) as V3;
+  const half = Math.hypot(D.front[1] - D.back[1], D.front[2] - D.back[2]) / 2;
   const lumen = S.smooth(0.003,
-    // laryngeal inlet (aditus): opens up and back into the laryngopharynx between the aryepiglottic folds
-    S.ellipsoid([0, 1.5088, 0.0172], [0.0042, 0.0040, 0.0085], { ...A, l: 'resp_larynx_inlet', m: frameZ(inletDir, [0, 1, 0]) }),
+    // laryngeal inlet (aditus): the oblique oval behind the epiglottis, open up and back into the
+    // laryngopharynx between the aryepiglottic folds
+    S.ellipsoid(mid, [D.halfWidth, D.depth, half + 0.0015], { ...A, l: 'resp_larynx_inlet', m: frameZ(ax, [0, 1, 0]) }),
     // vestibule (supraglottic space)
     S.ellipsoid(V.c, V.r, { ...A, l: 'resp_larynx_vestibule' }),
     // glottic column: the folds below cut the rima glottidis out of it
     S.box([0, 1.4835, 0.0287], [0.0062, 0.0055, 0.0105], { ...A, l: 'resp_larynx_vestibule', round: 0.003 }),
-    // ventricle band between the vestibular and vocal folds (lateral recesses)
-    S.ellipsoid([0, 1.4878, 0.0287], [0.0088, 0.0032, 0.0105], { ...A, l: 'resp_larynx_ventricle' }),
+    // ventricle between the vestibular and vocal folds: a lateral recess on each side, deep enough to
+    // show as a dark slit between the two pairs of folds
+    S.ellipsoid([0, 1.4878, 0.0287], [0.0110, 0.0032, 0.0105], { ...A, l: 'resp_larynx_ventricle' }),
     // infraglottic cavity widening into the trachea
     S.ellipsoid([0, 1.4762, 0.0272], [0.0080, 0.0090, 0.0096], { ...A, l: 'resp_subglottis' }),
   );
-  const { vocal: vocalL, vest: vestL } = foldsL();
-  const folds = S.union(vocalL, S.mirrorX(vocalL), vestL, S.mirrorX(vestL), epiglottisShape(0.0015, 'pharynx_mucosa'));
+  const { vocal, vest: vestL, edge } = foldsL();
+  // the white edge band meets the pink body in a 0.25 mm blend: a hard union switched the colour per
+  // mesh vertex, a saw-tooth along the grid; the blend makes it a soft line along the seam (a much
+  // wider one tints the whole narrow band pink)
+  const vocalL = S.smooth(0.00025, vocal, edge);
+  const ae = aryepiglotticFoldL();
+  const folds = S.union(
+    vocalL, S.mirrorX(vocalL), vestL, S.mirrorX(vestL),
+    ae, S.mirrorX(ae), epiglottisShape(0.0015, 'pharynx_mucosa'),
+  );
   return S.subtract(lumen, folds, 0.0012);
 }
 

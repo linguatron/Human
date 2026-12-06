@@ -43,8 +43,8 @@ export const TISSUES: TissueDef[] = [
   { key: 'pharynx_mucosa', name: 'Слизистая глотки', color: '#cf6a6c', rough: 0.2, wet: 0.9, bump: 0.5, pattern: P.mucosa, micro: 'epithelium' },
   { key: 'esophagus_mucosa', name: 'Слизистая пищевода', color: '#dc8c84', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'epithelium' },
   { key: 'stomach_mucosa', name: 'Слизистая желудка', color: '#cf5e5a', rough: 0.18, wet: 1.0, bump: 0.7, pattern: P.mucosa, micro: 'gastric_pits' },
-  { key: 'intestine_mucosa', name: 'Слизистая тонкой кишки', color: '#e19a80', rough: 0.3, wet: 0.9, bump: 0.9, pattern: P.papillae, micro: 'villi' },
-  { key: 'colon_mucosa', name: 'Слизистая толстой кишки', color: '#d9a183', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'crypts' },
+  { key: 'intestine_mucosa', name: 'Слизистая тонкой кишки', color: '#e3a49a', rough: 0.3, wet: 0.9, bump: 0.9, pattern: P.papillae, micro: 'villi' },
+  { key: 'colon_mucosa', name: 'Слизистая толстой кишки', color: '#e8b4a8', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'crypts' },
   { key: 'ear_canal_skin', name: 'Кожа слухового прохода', color: '#d39a80', rough: 0.5, wet: 0.2, bump: 0.35, pattern: P.skin, micro: 'skin_cells' },
   { key: 'middle_ear_mucosa', name: 'Слизистая барабанной полости', color: '#e6b2a6', rough: 0.25, wet: 0.7, bump: 0.3, pattern: P.mucosa, micro: 'epithelium' },
   { key: 'cochlea_lining', name: 'Перепончатый лабиринт', color: '#efd6c6', rough: 0.3, wet: 0.7, bump: 0.3, pattern: P.smooth, micro: 'hair_cells' },
@@ -67,6 +67,8 @@ export const TISSUES: TissueDef[] = [
   { key: 'myocardium', name: 'Миокард', color: '#9c3a33', rough: 0.35, wet: 0.6, bump: 0.5, pattern: P.fibers, micro: 'cardiomyocytes' },
   { key: 'epicardial_fat', name: 'Эпикардиальная жировая ткань', color: '#e8c878', rough: 0.4, wet: 0.5, bump: 0.5, pattern: P.glandular },
   { key: 'endocardium', name: 'Эндокард', color: '#b8504c', rough: 0.2, wet: 0.9, bump: 0.35, pattern: P.mucosa, micro: 'rbc' },
+  // right atrium and ventricle: venous blood (the atlas colour convention, between the left heart and vein_lumen)
+  { key: 'endocardium_venous', name: 'Эндокард правых отделов сердца', color: '#9e4c5e', rough: 0.2, wet: 0.9, bump: 0.35, pattern: P.mucosa, micro: 'rbc' },
   { key: 'artery', name: 'Стенка артерии', color: '#c4443a', rough: 0.3, wet: 0.6, bump: 0.15, pattern: P.smooth },
   { key: 'artery_lumen', name: 'Внутренняя оболочка артерии', color: '#d4605a', rough: 0.18, wet: 0.95, bump: 0.2, pattern: P.mucosa, micro: 'rbc' },
   { key: 'vein', name: 'Стенка вены', color: '#5a5aa0', rough: 0.3, wet: 0.6, bump: 0.15, pattern: P.smooth },
@@ -96,6 +98,8 @@ export const TISSUES: TissueDef[] = [
   { key: 'spinal_cord', name: 'Спинной мозг', color: '#ecdcc4', rough: 0.4, wet: 0.5, bump: 0.2, pattern: P.fibers, micro: 'neurons' },
   { key: 'nerve', name: 'Нервная ткань (нерв)', color: '#f0dc9c', rough: 0.4, wet: 0.4, bump: 0.3, pattern: P.fibers, micro: 'axons' },
   { key: 'meninges', name: 'Мозговые оболочки', color: '#d8c4c8', rough: 0.3, wet: 0.6, bump: 0.2, pattern: P.smooth },
+  // villous capillary tufts covered by a cuboidal epithelium in the ventricles of the brain: red, wet
+  { key: 'choroid_plexus', name: 'Сосудистое сплетение', color: '#b8504a', rough: 0.3, wet: 0.85, bump: 0.8, pattern: P.papillae, micro: 'epithelium' },
 
   // ── eye ──
   { key: 'sclera', name: 'Склера', color: '#f3f0ea', rough: 0.3, wet: 0.7, bump: 0.1, pattern: P.smooth },

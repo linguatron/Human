@@ -219,9 +219,10 @@ export const COLON: { p: V3; r: number; l: string }[] = [
   { p: [0.0092, 0.9395, 0.0032], r: 0.0180, l: 'dig_sigmoid' },
   { p: [-0.0030, 0.9245, -0.0014], r: 0.0180, l: 'dig_sigmoid' },
   { p: [-0.0057, 0.9071, -0.0131], r: 0.0180, l: 'dig_sigmoid' },
-  { p: [-0.0009, 0.8951, -0.0260], r: 0.0175, l: 'dig_rectum' },
-  { p: [-0.0001, 0.8805, -0.0373], r: 0.0185, l: 'dig_rectum' },
-  { p: [-0.0000, 0.8676, -0.0463], r: 0.0175, l: 'dig_rectum' },
+  // the rectal ampulla (lower rectum) is wider than the sigmoid colon
+  { p: [-0.0009, 0.8951, -0.0260], r: 0.0190, l: 'dig_rectum' },
+  { p: [-0.0001, 0.8805, -0.0373], r: 0.0245, l: 'dig_rectum' },
+  { p: [-0.0000, 0.8676, -0.0463], r: 0.0225, l: 'dig_rectum' },
   { p: [0.0000, 0.8490, -0.0570], r: 0.0130, l: 'dig_rectum' },
 ];
 /** Anal canal: from the anorectal junction out through the anus (starts ~4 mm outside the skin). */
@@ -240,6 +241,12 @@ export const ANAL_CANAL: V3[] = (() => {
 export const CECUM_POUCH = { c: [-0.0800, 0.9660, 0.0180] as V3, r: [0.0215, 0.0195, 0.0210] as V3 };
 /** Ileocecal valve (papilla) on the medial wall of the cecum; the terminal ileum enters from medially. */
 export const ILEOCECAL_VALVE: V3 = [-0.0625, 0.9745, 0.0085];
+/**
+ * Ileal papilla: where the axis of the terminal ileum crosses the medial cecal wall (`base`) and the
+ * direction in which the two lips project into the cecum (`axis`: halfway between the ileum's own
+ * direction and the inward normal of the cecal wall). Measured on the colon lumen of gut.ts.
+ */
+export const ILEAL_PAPILLA = { base: [-0.0608, 0.9747, 0.0103] as V3, axis: norm([-0.916, -0.210, -0.343]) as V3 };
 export const APPENDIX: V3[] = [
   [-0.0740, 0.9500, 0.0200], [-0.0700, 0.9400, 0.0300], [-0.0620, 0.9320, 0.0380], [-0.0540, 0.9260, 0.0440], [-0.0460, 0.9220, 0.0480],
 ];

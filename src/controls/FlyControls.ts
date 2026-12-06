@@ -260,6 +260,11 @@ export class FlyControls {
       }
     }
     this.model.update(dt, inp, st);
+    // the autopilot's roll (see FlightModel.roll) eases out once the user flies
+    if (!pilot && this.model.roll !== 0) {
+      this.model.roll *= Math.exp(-dt / 0.25);
+      if (Math.abs(this.model.roll) < 1e-3) this.model.roll = 0;
+    }
     this.applyCamera();
     this.updateFov(dt, inp.sprint && this.model.relSpeed > this.model.params.speed * 1.3);
     this.publish(false);
@@ -388,7 +393,7 @@ export class FlyControls {
   private applyCamera(): void {
     const c = this.camera, m = this.model;
     c.position.set(m.pos[0], m.pos[1], m.pos[2]);
-    c.rotation.set(m.pitch, m.yaw, 0, 'YXZ');
+    c.rotation.set(m.pitch, m.yaw, m.roll, 'YXZ');
     c.updateMatrixWorld();
     this.written.copy(c.position);
     this.writtenQ.copy(c.quaternion);

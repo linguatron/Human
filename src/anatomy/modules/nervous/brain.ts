@@ -45,6 +45,9 @@ export const BRAIN_TISSUES: TissueDef[] = [
   // look darker than the crowns of the gyri and do not glisten (a matte, dry surface: the long walls
   // of the stem of the lateral sulcus seen edge-on from below would otherwise flash white)
   { key: SULCUS_T, name: 'Серое вещество (кора в глубине борозды)', color: '#a07470', rough: 0.9, wet: 0.05, bump: 0.3, pattern: PATTERNS.brain, micro: 'neurons' },
+  // the hypothalamic wall of the third ventricle below the hypothalamic sulcus: paler than the
+  // thalamus above it (brain_gray), so the two parts of the wall read apart
+  { key: 'brain_gray_pale', name: 'Серое вещество (гипоталамус)', color: '#ecd8c6', rough: 0.4, wet: 0.6, bump: 0.3, pattern: PATTERNS.brain, micro: 'neurons' },
 ];
 
 /** Half width of the longitudinal fissure: the medial surfaces of the hemispheres lie at x = ±GAP. */
@@ -213,6 +216,24 @@ const CC: [number, number, number][] = [
   [0.0361, 1.6850, 0.0044], [0.0238, 1.6895, 0.0032], [0.0048, 1.6915, 0.0030], [-0.0143, 1.6910, 0.0030],
   [-0.0266, 1.6880, 0.0033], [-0.0356, 1.6820, 0.0050], [-0.0390, 1.6745, 0.0042],
 ];
+/**
+ * Fornix (left; s = −1 mirrors it): crura under the splenium → body under the corpus callosum →
+ * columns in front of the interventricular foramina, behind the anterior commissure, down to the
+ * mammillary bodies. Shared with the ventricles (nervous/ventricles.ts): its body and columns bulge
+ * into the lower medial wall of the lateral ventricle and bound the interventricular foramen in front.
+ */
+export const FORNIX_L: { pts: V3[]; r: number[] } = {
+  pts: [
+    [0.0060, 1.6735, -0.0315], [0.0030, 1.6790, -0.0190], [0.0024, 1.6800, -0.0020], [0.0024, 1.6775, 0.0085],
+    [0.0026, 1.6720, 0.0130], [0.0028, 1.6640, 0.0136], [0.0029, 1.6560, 0.0122], [0.0029, 1.6485, 0.0090],
+    [MAMMILLARY_L[0], MAMMILLARY_L[1] + 0.0025, MAMMILLARY_L[2] + 0.0003],
+  ],
+  r: [0.0020, 0.0018, 0.0017, 0.0016, 0.0015, 0.0014, 0.0013, 0.0013, 0.0013],
+};
+export function fornixTube(s: 1 | -1, t = WHITE): SdfNode {
+  return S.tube(FORNIX_L.pts.map(([x, y, z]) => [s * x, y, z] as V3), FORNIX_L.r, { smooth: 3, t });
+}
+
 /** Point at `off` metres outside the callosal surface next to CC[i] (in the midsagittal plane), on the medial surface. */
 function ccOut(i: number, off: number): V3 {
   const a = CC[Math.max(0, i - 1)], b = CC[Math.min(CC.length - 1, i + 1)];
@@ -234,14 +255,7 @@ function midline(): SdfNode {
     S.ellipsoid([0, 1.6760, 0.0140], [0.0030, 0.0125, 0.0225], W),
     S.plane(mul(sn, -1), -dot(sn, sp)),
   ), WHITE, 'nerv_septum');
-  // fornix: crura under the splenium → body under the corpus callosum → columns in front of the
-  // interventricular foramina, behind the anterior commissure, down to the mammillary bodies
-  const fx = (s: number) => S.tube([
-    [s * 0.0060, 1.6735, -0.0315], [s * 0.0030, 1.6790, -0.0190], [s * 0.0024, 1.6800, -0.0020], [s * 0.0024, 1.6775, 0.0085],
-    [s * 0.0026, 1.6720, 0.0130], [s * 0.0028, 1.6640, 0.0136], [s * 0.0029, 1.6560, 0.0122], [s * 0.0029, 1.6485, 0.0090],
-    [s * MAMMILLARY_L[0], MAMMILLARY_L[1] + 0.0025, MAMMILLARY_L[2] + 0.0003],
-  ], [0.0020, 0.0018, 0.0017, 0.0016, 0.0015, 0.0014, 0.0013, 0.0013, 0.0013], { smooth: 3, t: WHITE });
-  const fornix = S.tag(S.union(fx(1), fx(-1)), WHITE, 'nerv_fornix');
+  const fornix = S.tag(S.union(fornixTube(1), fornixTube(-1)), WHITE, 'nerv_fornix');
   // thalami (≈ 30 mm long, 19 mm tall) on both sides of the third ventricle: anterior tubercles behind
   // the interventricular foramina, pulvinars over the midbrain; the midline part fills the
   // longitudinal fissure between them up to the fornix (velum interpositum, epithalamus)

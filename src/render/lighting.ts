@@ -23,7 +23,7 @@
  * 1/d². It adapts in log space (darkening faster than brightening) and snaps on teleports / big
  * jumps / while the lamp is off, so there is no visible pumping. A second, image-based stage
  * (ExposureMeter: non-blocking readback of a few rows of the frame) corrects for how bright the
- * walls are — pale skin of the ear canal vs dark-red myocardium — within ×0.3…×3 (METER).
+ * walls are — pale skin of the ear canal vs dark-red myocardium — within ×0.12…×3 (METER).
  * Floating instances much nearer than the wall (red cells in the aorta) are what the lamp exposes
  * for (depth meter, LIGHT.exposureFloat): the wall-normalised lamp blew the cells in front out.
  * In cavities much larger than the observer a third stage extends the lamp's reach (range, fog and a
@@ -39,7 +39,7 @@ import { getActiveOutput, getActiveRenderer } from './renderer';
 import { aaForQuality, decodeDepthTexel, type FrameOutput } from './output';
 import { StudioBackground } from './background';
 import { createStudioEnvironment, STUDIO_DIRS } from './environment';
-import { LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
+import { LAMP_SPEC, LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
 import { ExposureMeter, METER } from './exposureMeter';
 import { eyeApexDepth, eyeStrength } from './cavity';
 
@@ -61,6 +61,14 @@ export const LIGHT = {
   lampPenumbra: 0.45,
   /** Soft radius of the lamp (× scale): falloff 1/(d² + r0²), see LIGHT_SOFT. */
   lampSoft: 0.9,
+  /**
+   * Radius of the lamp's emitting disc for its highlights (× scale; shaderUtil.ts LAMP_SPEC): the
+   * specular lobes widen by r / (2 d), so a wet wall facing the lens ~1 observer size away shows a
+   * soft sheen instead of a white field of glints, far walls keep their sharp glints.
+   */
+  lampSpecSize: 0.25,
+  /** Share of the fill light's highlight (its second glint next to the lamp's read as a pair of "eyes"). */
+  fillSpec: 0.25,
   /** Light range = scale × rangeK. */
   rangeK: 60,
   /** Fog density = 1 / (scale × fogK). */
@@ -356,6 +364,9 @@ export class Lighting {
     this.lampFill.decay = 2;
     this.lampFill.position.set(fo[0] * s, fo[1] * s, fo[2] * s);
     this.ambient.intensity = inside * THREE.MathUtils.lerp(LIGHT.ambientLampOff, LIGHT.ambientLampOn, this.lampOn);
+    // highlights: the lamp's disc, the fill's share, no studio highlights inside an eyeball
+    camera.getWorldPosition(this.tmpV);
+    LAMP_SPEC.value.set(LIGHT.lampSpecSize * s, LIGHT.fillSpec, Lighting.studioSpecFor(this.tmpV, s), 0);
     // lights below LIGHT.setEps of their full intensity are compiled out of the tissue programs
     setLightSet(Lighting.lightSetFor(inside, this.lampOn));
 
@@ -390,6 +401,17 @@ export class Lighting {
       inEye = Math.max(inEye, (1 - eyeStrength(i, p, s)) * d);
     }
     return THREE.MathUtils.clamp(Math.max(insideness, inEye), 0, 1);
+  }
+
+  /**
+   * Share of the studio lights' highlights (directional + environment) for a camera at p (observer size
+   * s): none inside an eyeball (the eye gate of the cavity occlusion: 0 within the corneal-apex sphere,
+   * 1 beyond one observer size outside it). From inside, the rectangular studio softboxes mirrored by
+   * the fundus, the lens and the iris read as square ghosts in the transparent media; the studio light
+   * that enters through the cornea still lights them (diffuse).
+   */
+  static studioSpecFor(p: THREE.Vector3, s: number): number {
+    return Math.min(eyeStrength(0, p, s), eyeStrength(1, p, s));
   }
 
   /**

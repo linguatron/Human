@@ -140,21 +140,175 @@ function cilia(): THREE.BufferGeometry {
   return geo.build();
 }
 
-function alveoli(): THREE.BufferGeometry {
-  const geo = new Geo();
-  const r = 0.21, a0 = 0.75;
-  const wall = gradY(0xd98d8a, 0xf0b9b4, -0.3, 0.3);
-  const ring = C(0xbf4a46);
-  const addCup = (m: THREE.Matrix4) => {
-    geo.add(cup(r, a0, 10, 6), wall, m);
-    const t = new THREE.TorusGeometry(r * Math.sin(a0), 0.014, 4, 16);
-    geo.add(t, ring, mul(m.clone(), T(0, r * Math.cos(a0), 0), rotX(Math.PI / 2)));
-  };
-  addCup(T(0, 0.02, 0));
-  for (let i = 0; i < 6; i++) {
-    const a = i * Math.PI / 3 + 0.3;
-    addCup(mul(T(0.36 * Math.cos(a), -0.04, 0.36 * Math.sin(a)), rotY(-a), rotZ(-0.22)));
+/**
+ * Indexed grid of rings (each `n` points, closed around) with an optional pole before the first
+ * ring; normals smooth across the seam (computeVertexNormals on shared vertices).
+ */
+function ringGrid(rings: THREE.Vector3[][], pole?: THREE.Vector3): THREE.BufferGeometry {
+  const n = rings[0].length;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const o = pole ? 1 : 0;
+  if (pole) pos.push(pole.x, pole.y, pole.z);
+  for (const r of rings) for (const p of r) pos.push(p.x, p.y, p.z);
+  if (pole) for (let j = 0; j < n; j++) idx.push(0, o + (j + 1) % n, o + j);
+  for (let i = 0; i + 1 < rings.length; i++) {
+    for (let j = 0; j < n; j++) {
+      const a = o + i * n + j, b = o + i * n + (j + 1) % n, c = a + n, d = b + n;
+      idx.push(a, d, c, a, b, d);
+    }
   }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Same grid, open along the strip (rings are polylines, not loops). */
+function stripGrid(rings: THREE.Vector3[][]): THREE.BufferGeometry {
+  const n = rings[0].length;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (const r of rings) for (const p of r) pos.push(p.x, p.y, p.z);
+  for (let i = 0; i + 1 < rings.length; i++) {
+    for (let j = 0; j + 1 < n; j++) {
+      const a = i * n + j, b = a + 1, c = a + n, d = b + n;
+      idx.push(a, d, c, a, b, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+function alveoli(): THREE.BufferGeometry {
+  // A patch of the alveolar sac wall seen from its lumen: seven alveoli as deep pits (bowls with a
+  // dark floor) whose rounded-hexagonal mouths share thin septa, a honeycomb. The tissue surface is
+  // opaque and nothing can be cut into it, so the honeycomb stands on it: the surface is at y = YS
+  // (catalog embed), the septal crests 0.2 above it, the pit floors just above it. A collar slopes
+  // from the outer septa down into the tissue, so the cluster's hollow underside (the outer faces of
+  // the pit walls, dark at the bottom) is closed from every side — no dark stripes on the outside.
+  // The septa of neighbouring pits meet on exactly the same vertices (rounded coordinates), so the
+  // honeycomb has no cracks to see into.
+  // (Before: spherical cups whose floors sat almost at rim height read as low drums with flat
+  // dark tops, and the coarser outer shell let the dark inner wall through as stripes.)
+  const geo = new Geo();
+  const YS = 0.03, YT = YS + 0.25, YB = YS + 0.075, CREST = YT + 0.01;
+  const D = 0.4; // pit pitch (centre to centre)
+  const AP = D / 2 - 0.017; // pit apothem: septa ≈ 0.034 at their thinnest, thicker at the junctions
+  const NA = 24; // samples around (4 per hexagon edge)
+  const STEP = (2 * Math.PI) / NA;
+  const q = (x: number) => Math.round(x * 1e6) / 1e6;
+  /** angle from the nearest edge normal (edge normals point to the neighbours: multiples of 60°) */
+  const phi = (th: number) => {
+    const s = Math.PI / 3;
+    return ((((th + s / 2) % s) + s) % s) - s / 2;
+  };
+  const hexR = (th: number) => (D / 2) / Math.cos(phi(th));
+  const pitR = (th: number) => AP / Math.pow(Math.cos(phi(th)), 0.4); // rounded hexagon
+  const centres: [number, number][] = [[0, 0]];
+  for (let k = 0; k < 6; k++) centres.push([D * Math.cos(k * Math.PI / 3), D * Math.sin(k * Math.PI / 3)]);
+  /** point j of a cell's septal boundary (shared bit-for-bit with the neighbour or the collar) */
+  const edgePt = (c: [number, number], j: number) => {
+    const th = j * STEP, h = hexR(th);
+    return V(q(c[0] + h * Math.cos(th)), CREST, q(c[1] + h * Math.sin(th)));
+  };
+
+  const floor = C(0x5c2826), deep = C(0x9a4c49), rim = C(0xf2c2bc), septum = C(0xebb0ac), tissue = C(0xeaa6a4);
+  const cap = C(0xd98a86);
+  const pitCol = (_x: number, y: number) => {
+    const t = THREE.MathUtils.clamp((y - YB) / (YT - YB), 0, 1);
+    if (y > YT + 1e-4) return _c.copy(rim).lerp(septum, THREE.MathUtils.clamp((y - YT) / (CREST - YT), 0, 1));
+    return t < 0.45 ? _c.copy(floor).lerp(deep, t / 0.45) : _c.copy(deep).lerp(rim, (t - 0.45) / 0.55);
+  };
+
+  // pit profile (ρ / pit radius, height 0…1 from the floor to the rim): a flat floor, a rounded
+  // corner and steep walls — where two overlapping clusters cut each other, a neighbour's wall reads
+  // as one more septum and the floors lie level (not slanted bowl walls across the pit)
+  const PROFILE: [number, number][] = [[0.4, 0], [0.66, 0.025], [0.83, 0.09], [0.93, 0.21], [0.98, 0.4], [1, 0.68], [1, 1]];
+  // alveoli differ a little in size and depth (septa of uneven thickness; the crests stay shared)
+  const rng = new Rng(29);
+  let ks = 1, yb = YB;
+  const pitPt = (c: [number, number], th: number, k: number, inset = 0) => {
+    const [f, h] = PROFILE[k], r = pitR(th) * ks * f - inset;
+    return V(c[0] + r * Math.cos(th), yb + (YT - yb) * h, c[1] + r * Math.sin(th));
+  };
+  for (const c of centres) {
+    ks = rng.range(0.9, 1);
+    yb = YB + rng.range(-0.015, 0.02);
+    const rings: THREE.Vector3[][] = [];
+    for (let k = 0; k < PROFILE.length; k++) {
+      const ring: THREE.Vector3[] = [];
+      for (let j = 0; j < NA; j++) ring.push(pitPt(c, j * STEP, k));
+      rings.push(ring);
+    }
+    // the septum's top: rounded shoulder, then the crest on the hexagon (shared with the neighbour)
+    const mid: THREE.Vector3[] = [], top: THREE.Vector3[] = [];
+    for (let j = 0; j < NA; j++) {
+      const th = j * STEP, r = 0.5 * (pitR(th) * ks + hexR(th));
+      mid.push(V(c[0] + r * Math.cos(th), YT + 0.007, c[1] + r * Math.sin(th)));
+      top.push(edgePt(c, j));
+    }
+    rings.push(mid, top);
+    geo.add(ringGrid(rings, V(c[0], yb, c[1])), pitCol);
+    // capillaries in the pit wall: three running from the rim down into the shadow
+    for (let m = 0; m < 3; m++) {
+      const th = (m * 2 * Math.PI) / 3 + 0.5 + c[0] * 3;
+      const pts: THREE.Vector3[] = [];
+      for (let k = 2; k < PROFILE.length; k++) pts.push(pitPt(c, th, k, 0.004));
+      geo.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 5, 0.0065, 3, false), cap);
+    }
+  }
+
+  // outline of the cluster: the three outer edges of every outer cell, in angular order (star-shaped
+  // from the centre); the collar starts on exactly those crest points
+  const outline: THREE.Vector3[] = [];
+  for (let k = 0; k < 6; k++) {
+    const j0 = k * 4 - 6; // α_k − 90° … α_k + 90° (12 intervals; the end is the next cell's start)
+    for (let j = j0; j < j0 + 12; j++) outline.push(edgePt(centres[1 + k], ((j % NA) + NA) % NA));
+  }
+  outline.push(outline[0]);
+  const collar: THREE.Vector3[][] = [outline];
+  const steps: [number, number, number][] = [
+    // [outward offset, blend to a circle of that radius, height]
+    [0.01, 0, YT + 0.002],
+    [0.018, 0, YT - 0.03],
+    [0.022, 0, YS],
+    [0.024, 0, -0.22], // root, in the tissue (MicroSystem's thin-wall checks use this depth)
+  ];
+  for (const [off, w, y] of steps) {
+    const ring: THREE.Vector3[] = [];
+    for (const p of outline) {
+      const r = Math.hypot(p.x, p.z), ux = p.x / r, uz = p.z / r;
+      const rr = (1 - w) * (r + off) + w * (0.66 + off);
+      ring.push(V(ux * rr, y, uz * rr));
+    }
+    collar.push(ring);
+  }
+  geo.add(stripGrid(collar), (x, y, z) => {
+    if (y > YT - 0.01) return _c.copy(septum);
+    return _c.copy(septum).lerp(tissue, THREE.MathUtils.clamp((YT - y) / (YT - YS), 0, 1));
+  });
+
+  // capillaries along the septal crests between the pits (the 12 inner hexagon edges)
+  const seen = new Set<string>();
+  centres.forEach((c, ci) => {
+    for (let e = 0; e < 6; e++) {
+      const nx = c[0] + D * Math.cos(e * Math.PI / 3), nz = c[1] + D * Math.sin(e * Math.PI / 3);
+      const ni = centres.findIndex((o) => Math.hypot(o[0] - nx, o[1] - nz) < 1e-6);
+      if (ni < 0) continue;
+      const key = [ci, ni].sort().join('-');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const a = edgePt(c, (e * 4 + NA - 2) % NA), b = edgePt(c, e * 4 + 2);
+      const dir = b.clone().sub(a).normalize().multiplyScalar(0.008);
+      const [g, m] = tube(a.clone().sub(dir), b.clone().add(dir), 0.0085, 0.0085, 5, 1, true);
+      geo.add(g, cap, m);
+    }
+  });
   return geo.build();
 }
 
@@ -227,28 +381,101 @@ function neurons(): THREE.BufferGeometry {
   return geo.build();
 }
 
-function photoreceptors(): THREE.BufferGeometry {
+// ── retina (photoreceptors, cones, retina) ──
+/**
+ * Retina pieces, dimensions in micrometres (scaled by `sizeUm` = the prototype's size). y = 0 is the
+ * wall — the pigment epithelium on the choroid — and +Y points into the eye, towards the light. The
+ * retina is "inverted": light crosses the nerve-fibre layer, the ganglion and bipolar cells and the
+ * photoreceptor nuclei before it reaches the outer segments, which dip into the pigment epithelium.
+ */
+function retinaKit(sizeUm: number) {
   const geo = new Geo();
-  const inner = C(0xead0c0), rod = C(0xa45d97), coneIn = C(0xefd7a4), coneOut = C(0xd6ad55);
-  const addRod = (x: number, z: number, h: number) => {
-    let [g, m] = tube(V(x, -0.05, z), V(x, 0.5 * h, z), 0.026, 0.024, 6, 1, true);
-    geo.add(g, inner, m);
-    [g, m] = tube(V(x, 0.5 * h, z), V(x, h, z), 0.022, 0.022, 6, 1, true);
-    geo.add(g, rod, m);
-    // rounded outer-segment tip
-    geo.add(new THREE.SphereGeometry(0.022, 6, 3, 0, Math.PI * 2, 0, Math.PI / 2), rod, T(x, h, z));
+  const k = 1 / sizeUm;
+  const v = (x: number, y: number, z: number) => V(x * k, y * k, z * k);
+  const col = {
+    rpe: C(0x3b2219), rodOut: C(0xb86a95), rodIn: C(0xe7cfc2), coneOut: C(0xd6a043), coneIn: C(0xf1dca6),
+    nucleus: C(0x6f63a8), fibre: C(0xdcc8c0), synapse: C(0xcfa7c4), bipolar: C(0xb69ad0), ganglion: C(0xf0d2b4),
+    nerve: C(0xcdbda3),
   };
-  addRod(0, 0, 1);
-  for (let i = 0; i < 6; i++) addRod(0.07 * Math.cos(i * Math.PI / 3), 0.07 * Math.sin(i * Math.PI / 3), 0.96 + 0.04 * (i % 2));
-  for (let i = 0; i < 3; i++) {
-    const a = i * (2 * Math.PI / 3) + Math.PI / 6;
-    const x = 0.135 * Math.cos(a), z = 0.135 * Math.sin(a);
-    let [g, m] = tube(V(x, -0.05, z), V(x, 0.42, z), 0.045, 0.032, 6, 1, false);
-    geo.add(g, coneIn, m);
-    [g, m] = tube(V(x, 0.42, z), V(x, 0.68, z), 0.032, 0.006, 6, 1, false);
-    geo.add(g, coneOut, m);
-  }
-  return geo.build();
+  const seg = (a: [number, number, number], b: [number, number, number], ra: number, rb: number, c: THREE.Color, radial = 5, open = true) => {
+    const [g, m] = tube(v(...a), v(...b), ra * k, rb * k, radial, 1, open);
+    geo.add(g, c, m);
+  };
+  const ell = (x: number, y: number, z: number, rx: number, ry: number, rz: number, c: THREE.Color, w = 6, h = 4) => {
+    geo.add(new THREE.SphereGeometry(1, w, h), c, mul(T(x * k, y * k, z * k), S(rx * k, ry * k, rz * k)));
+  };
+  return {
+    geo, seg, ell, col,
+    /** Pigment epithelium cell: dark hexagonal plate (y −1…3 µm) the outer segments dip into. */
+    rpe(r: number): void {
+      geo.add(new THREE.CylinderGeometry(r * k, r * k, 4 * k, 6, 1, false), col.rpe, T(0, k, 0));
+    },
+    /** Rod: outer segment (rhodopsin, at the wall) → inner segment → nucleus → synaptic spherule. */
+    rod(x: number, z: number, dy: number): void {
+      seg([x, 1.5, z], [x, 26, z], 1.1, 1.1, col.rodOut);
+      seg([x, 26, z], [x, 38, z], 1.3, 1.2, col.rodIn);
+      seg([x, 38, z], [x, 41 + dy, z], 0.5, 0.5, col.fibre, 4);
+      ell(x, 43 + dy, z, 2.1, 2.7, 2.1, col.nucleus, 5, 3);
+      seg([x, 45 + dy, z], [x, 52, z], 0.45, 0.45, col.fibre, 4);
+      ell(x, 53, z, 1.1, 1.0, 1.1, col.synapse, 5, 3);
+    },
+    /** Cone: tapered outer segment pointing at the wall → fat inner segment → nucleus → pedicle. */
+    cone(x: number, z: number, slim = 1): void {
+      seg([x, 7, z], [x, 22, z], 0.35 * slim, 1.8 * slim, col.coneOut, 6);
+      ell(x, 29, z, 3.0 * slim, 7.2, 3.0 * slim, col.coneIn);
+      seg([x, 36, z], [x, 39, z], 0.8 * slim, 0.8 * slim, col.fibre, 4);
+      ell(x, 41, z, 2.5 * slim, 2.9, 2.5 * slim, col.nucleus, 5, 3);
+      seg([x, 44, z], [x, 51, z], 0.6 * slim, 0.6 * slim, col.fibre, 4);
+      ell(x, 52, z, 2.2 * slim, 1.2, 2.2 * slim, col.synapse, 6, 3);
+    },
+  };
+}
+
+/** Photoreceptor layer: one cone in a ring of six rods on the pigment epithelium (size 40 µm). */
+function photoreceptors(): THREE.BufferGeometry {
+  const r = retinaKit(40);
+  r.rpe(8);
+  r.cone(0, 0);
+  for (let i = 0; i < 6; i++) r.rod(5 * Math.cos(i * Math.PI / 3), 5 * Math.sin(i * Math.PI / 3), (i % 3) * 3);
+  return r.geo.build();
+}
+
+/** Fovea centralis: only slender cones, densely packed (size 50 µm). */
+function cones(): THREE.BufferGeometry {
+  const r = retinaKit(50);
+  r.rpe(7.5);
+  r.cone(0, 0, 0.55);
+  for (let i = 0; i < 6; i++) r.cone(3.6 * Math.cos(i * Math.PI / 3), 3.6 * Math.sin(i * Math.PI / 3), 0.55);
+  return r.geo.build();
+}
+
+/**
+ * The retina as seen from the vitreous (size 100 µm), all layers in their true order: on top a
+ * bundle of the nerve-fibre layer (unmyelinated ganglion-cell axons running towards the optic disc),
+ * under it a ganglion cell and a bipolar cell, then the photoreceptors — nuclei up, outer segments
+ * down in the pigment epithelium. The clusters are spaced so the photoreceptors show between the
+ * fibre bundles. Fibres run along local Z: on the spherical fundus the micro system's fibre direction
+ * (local X) is world up projected on the wall, so local Z is horizontal at the back of the eye — the
+ * direction of the papillomacular bundle — and meridional (towards the back of the eye) near the equator.
+ */
+function retina(): THREE.BufferGeometry {
+  const r = retinaKit(100);
+  const { seg, ell, col } = r;
+  r.rpe(15);
+  r.cone(0, 0);
+  for (let i = 0; i < 6; i++) r.rod(5 * Math.cos(i * Math.PI / 3 + 0.3), 5 * Math.sin(i * Math.PI / 3 + 0.3), (i % 3) * 3);
+  // bipolar cell: dendrites from the cone pedicle and a rod spherule, axon up to the ganglion cell
+  ell(-2.5, 61, 3, 2.4, 3.4, 2.4, col.bipolar, 5, 3);
+  seg([0, 53, 0], [-2.3, 58, 2.6], 0.45, 0.45, col.bipolar, 4);
+  seg([-4.1, 53, 2.2], [-2.7, 58, 3.0], 0.4, 0.4, col.bipolar, 4);
+  seg([-2.5, 64, 3], [5.5, 70.5, -5.2], 0.55, 0.5, col.bipolar, 4);
+  // ganglion cell, its axon joining the bundle
+  ell(7, 73.5, -6, 4.2, 3.8, 4.2, col.ganglion, 7, 5);
+  seg([7.6, 77, -4.5], [9.4, 81, 2], 0.8, 0.8, col.ganglion);
+  // nerve-fibre bundle beside the cluster (the cone and rods stay visible from above), overlapping the
+  // neighbouring clusters' bundles along Z
+  for (const [x, y] of [[8.4, 81.6], [10.2, 81.9], [9.3, 83.4]]) seg([x, y, -27], [x, y, 27], 0.7, 0.7, col.nerve, 5, false);
+  return r.geo.build();
 }
 
 function hairCells(): THREE.BufferGeometry {
@@ -398,7 +625,7 @@ function axons(): THREE.BufferGeometry {
 const BUILDERS: Record<MicroKey, () => THREE.BufferGeometry> = {
   villi, cilia, alveoli, rbc, skin_cells: skinCells, epithelium, endothelium, neurons, photoreceptors,
   hair_cells: hairCells, osteons, muscle_fibers: muscleFibers, adipocytes, hepatocytes, taste_buds: tasteBuds,
-  gastric_pits: gastricPits, crypts, cardiomyocytes, nephrons, chondrocytes, axons,
+  gastric_pits: gastricPits, crypts, cardiomyocytes, nephrons, chondrocytes, axons, retina, cones,
 };
 
 /** Build the unit geometry of a prototype. */

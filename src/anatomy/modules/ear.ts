@@ -7,7 +7,7 @@
  *               ear_middle — tympanic cavity + attic/antrum + bony auditory tube (bone wall)
  *               ear_eustachian — cartilaginous auditory tube → nasopharynx (cartilage wall)
  *               ear_inner  — bony labyrinth: vestibule, semicircular canals, cochlea (bone wall)
- *   membranes : eardrum, round-window membrane
+ *   membranes : eardrum, round-window membrane, basilar + vestibular (Reissner's) membranes
  *   solids    : ossicles (skeleton), vestibulocochlear/facial nerves + chorda tympani (nervous)
  */
 import type { AnatomyModule, ModuleOutput } from '../types';
@@ -15,8 +15,8 @@ import type { SdfNode } from '../../sdf/types';
 import * as S from '../../sdf/build';
 import { buildAuricle } from './ear/auricle';
 import { canalLumen, eardrum } from './ear/outer';
-import { middleEarLumen, eustachianCartLumen, middleEarSolids, cavityInclusions } from './ear/middle';
-import { labyrinth, nerves, roundWindowMembrane } from './ear/inner';
+import { middleEarLumen, eustachianCartLumen, middleEarSolids, cavityInclusions, footplate } from './ear/middle';
+import { labyrinth, nerves, roundWindowMembrane, cochlearMembranes, COCH_WALL, CORTI } from './ear/inner';
 import { EAR_LABELS } from './ear/labels';
 import { earNavigation } from './ear/nav';
 
@@ -35,14 +35,20 @@ export const earModule: AnatomyModule = {
         { id: 'ear_outer', name: 'Наружный слуховой проход', node: both(S.subtract(canalLumen(), cavityInclusions())), wall: 0.002, wallLayer: 'body', wallTissue: 'skin', clipToHull: true },
         { id: 'ear_middle', name: 'Среднее ухо', node: both(middleEarLumen()), wall: 0.0015, wallLayer: 'skeleton', wallTissue: 'bone' },
         { id: 'ear_eustachian', name: 'Слуховая труба', node: both(eustachianCartLumen()), wall: 0.0015, wallLayer: 'skeleton', wallTissue: 'cartilage' },
-        { id: 'ear_inner', name: 'Внутреннее ухо', node: both(labyrinth().lumen), wall: 0.001, wallLayer: 'skeleton', wallTissue: 'bone' },
+        // the oval-window channel reaches past the stapes footplate: keep the footplate (it closes the window)
+        { id: 'ear_inner', name: 'Внутреннее ухо', node: both(S.subtract(labyrinth().lumen, footplate())), wall: 0.001, wallLayer: 'skeleton', wallTissue: 'bone' },
       ],
       solids: [
         { layer: 'skeleton', node: both(solids.skeleton) },
         { layer: 'nervous', node: both(S.union(nerves(), solids.nervous)) },
       ],
-      membranes: [both(eardrum()), both(roundWindowMembrane())],
+      membranes: [both(eardrum()), both(roundWindowMembrane()), both(cochlearMembranes())],
       labels: EAR_LABELS,
+      tissues: [
+        // walls of the cochlear scalae and the spiral lamina: like the labyrinth lining, without hair cells
+        { key: COCH_WALL, name: 'Выстилка улиткового канала', color: '#efd6c6', rough: 0.3, wet: 0.7, bump: 0.3, pattern: 0 },
+        { key: CORTI, name: 'Кортиев орган', color: '#eaa27c', rough: 0.35, wet: 0.6, bump: 0.25, pattern: 0, micro: 'hair_cells' },
+      ],
       pois: nav.pois,
       paths: nav.paths,
     };
