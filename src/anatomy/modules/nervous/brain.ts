@@ -6,7 +6,8 @@
  * Cortex construction (left hemisphere; the right one is its mirror image):
  *  - base: the cerebral part of brainEnvelope() shrunk by 1.5 mm and cut at x = GAP (longitudinal
  *    fissure) with a rounded superior margin, minus the clearances for the skull base (orbit roofs,
- *    cribriform plate, petrous ridges), the cerebellum (tentorium) and the brainstem;
+ *    cribriform plate, petrous ridges), the cerebellum (tentorium), the brainstem and the
+ *    infratentorial space beside the pons and the medulla (cerebellopontine angles);
  *  - gyri: the surface is partitioned into polyhedral cones with a common apex inside the hemisphere
  *    (APEX). A cone is the intersection of half-spaces whose planes pass through the apex and two
  *    vertices of the gyrus outline (split into convex pieces), so neighbouring gyri share their
@@ -73,9 +74,70 @@ const STEM_DEPTH = 0.0105;
  */
 const CHANNEL = 1.4, SLIT = 0.55, SULCUS_K = 0.0025, LIP_K = 0.0006, MOUTH = 1.2;
 
-/** Brainstem axis (from the envelope's capsule). */
+/** Brainstem axis of the first layout (from the envelope's capsule): the clearance of the hemispheres around the midbrain. */
 const BS_TOP: V3 = [0, 1.656, -0.0165];
+/** Lower end of the medulla: it joins the spinal cord at the foramen magnum. */
 const BS_BOT: V3 = [FORAMEN_MAGNUM[0], FORAMEN_MAGNUM[1] + 0.001, FORAMEN_MAGNUM[2] + 0.0005];
+
+/**
+ * Brainstem frame (midsagittal plane; anterior = +z). The stem leans forward at the top: its long
+ * axis BS_UP (23° from the vertical) runs parallel to the floor of the fourth ventricle, BS_VENT
+ * points forward (ventral), ⊥ to it. Levels of the stem are planes ⊥ BS_UP, so a level lies ≈ 4 mm
+ * higher on the dorsal surface than 10 mm in front of it. The dorsal (ependymal) line: the cerebral
+ * aqueduct opens from the third ventricle under the posterior commissure and runs ≈ 15 mm through the
+ * midbrain (the tectum behind it) to the superior angle of the fourth ventricle IV_SUP at the upper
+ * border of the pons; the floor (rhomboid fossa) is the dorsal surface of the pons and of the upper
+ * medulla, with the lateral angles at the pontomedullary junction (IV_LATERAL_T of its length); the
+ * obex IV_OBEX, IV_LEN ≈ 31 mm below the superior angle, lies at mid-medulla, and the medulla joins
+ * the spinal cord at the foramen magnum (≈ 20 mm lower).
+ */
+export const BS_UP: V3 = norm([0, 0.9205, 0.3907]);
+export const BS_VENT: V3 = [0, -BS_UP[2], BS_UP[1]];
+export const IV_SUP: V3 = [0, 1.6440, -0.0188];
+export const IV_LEN = 0.031;
+export const IV_LATERAL_T = 0.55;
+/** Point s metres down the floor line from the superior angle of the fourth ventricle, v metres ventral to it, x to the left. */
+export function stemPoint(s: number, v: number, x = 0): V3 {
+  return [x, IV_SUP[1] - BS_UP[1] * s + BS_VENT[1] * v, IV_SUP[2] - BS_UP[2] * s + BS_VENT[2] * v];
+}
+export const IV_OBEX: V3 = stemPoint(IV_LEN, 0);
+/** Frame of the stem for oriented primitives: x lateral, y ventral, z up the stem. */
+const STEM_M = frame([1, 0, 0], BS_VENT, BS_UP);
+/**
+ * Brainstem bodies: the midbrain (tegmentum and tectum round the aqueduct: its axis ≈ 3 mm in front of
+ * the aqueduct, the dorsal surface ≈ 6 mm behind it), the pons (its dorsal surface = the upper part of
+ * the floor, from the superior angle to the lateral angles; the ventral bulge ≈ 21 mm in front of the
+ * floor and longer than the dorsal surface) and the medulla (its dorsal surface = the lower part of the
+ * floor, then the closed part below the obex down to the foramen magnum).
+ */
+const MID: { a: V3; ra: number; b: V3; rb: number } = { a: [0, 1.6535, -0.0108], ra: 0.0082, b: stemPoint(-0.0025, 0.0045), rb: 0.0060 };
+const PONS: { c: V3; r: V3 } = { c: stemPoint(0.0088, 0.0092), r: [0.0140, 0.0115, 0.0122] };
+const MEDULLA: { a: V3; ra: number; rb: number } = { a: stemPoint(0.0190, 0.0068), ra: 0.0074, rb: 0.0062 };
+/**
+ * Dorsal plate of the pons and the medulla under the rhomboid fossa: flat and widest (≈ 26 mm) at the
+ * lateral angles, where the cerebellar peduncles border the floor; split at the pontomedullary level.
+ */
+const FLOOR_BODY: { c: V3; r: V3 } = { c: stemPoint(IV_LATERAL_T * IV_LEN, 0.0030), r: [0.0150, 0.0060, 0.0150] };
+function floorBody(part: 'pons' | 'medulla', o?: S.Tags): SdfNode {
+  const e = S.ellipsoid(FLOOR_BODY.c, FLOOR_BODY.r, { m: STEM_M, ...o });
+  const s = IV_LATERAL_T * IV_LEN + (part === 'pons' ? 0.0005 : -0.0005);
+  // keep the part above (pons) or below (medulla) the level plane ⊥ BS_UP through s
+  const n: V3 = part === 'pons' ? mul(BS_UP, -1) : BS_UP;
+  return S.inter(e, S.plane(n, dot(n, stemPoint(s, 0)), o));
+}
+
+/** Infratentorial space in front of the cerebellum, beside the pons and the medulla (kept clear of the hemispheres). */
+const POST_FOSSA = (): SdfNode => S.ellipsoid([0, 1.6200, -0.0200], [0.0280, 0.0140, 0.0160]);
+
+/** The brainstem's main bodies (geometry only): the clearances of the hemispheres and of the cerebellum follow it. */
+function stemCore(): SdfNode {
+  return S.smooth(0.003,
+    S.cone(MID.a, MID.b, MID.ra, MID.rb),
+    S.ellipsoid(PONS.c, PONS.r, { m: STEM_M }),
+    S.ellipsoid(FLOOR_BODY.c, FLOOR_BODY.r, { m: STEM_M }),
+    S.cone(MEDULLA.a, BS_BOT, MEDULLA.ra, MEDULLA.rb),
+  );
+}
 
 /** Cerebellum envelope (shrunk). */
 export function cerebellumBase(): SdfNode {
@@ -101,12 +163,15 @@ function hemiBase(): SdfNode {
 interface Carve { node: SdfNode; k: number; bb: Box }
 const DUMMY = { tissue: () => 0, label: () => 0 };
 let CARVES: Carve[] | null = null;
-/** Clearances cut out of the hemisphere (in this order): cerebellum, brainstem, petrous ridge, orbit roof. */
+/** Clearances cut out of the hemisphere (in this order): cerebellum, brainstem, cerebellopontine angles, petrous ridge, orbit roof. */
 function carves(): Carve[] {
   if (CARVES) return CARVES;
   const list: [SdfNode, number][] = [
     [S.offset(cerebellumBase(), 0.0022), 0.0008],
-    [S.capsule(BS_TOP, [0, 1.630, -0.026], 0.0115), 0.0008],
+    [S.union(S.capsule(BS_TOP, [0, 1.630, -0.026], 0.0115), S.offset(stemCore(), 0.0025)), 0.0008],
+    // the infratentorial space beside the pons and the medulla (cerebellopontine angles: the lateral
+    // apertures of the fourth ventricle and the flocculi lie there, under the tentorium)
+    [POST_FOSSA(), 0.0020],
     [S.offset(petrousKeepout(), 0.003), 0.0010],
     // orbital surface of the frontal lobe resting on the orbital roof and the cribriform plate (the
     // base envelope ends level with the frontal pole, so there is no "lip" in front of the orbit)
@@ -767,34 +832,57 @@ function sulci(): SdfNode {
 
 // ───────────────────────────── cerebellum, brainstem, base ─────────────────────────────
 
+/**
+ * Cerebellum: the envelope with folia, clear of the brainstem (≥ 1.5 mm: cisterns) and of a capsule
+ * along the floor of the fourth ventricle whose surface lies ≈ 9 mm behind the floor at the fastigium
+ * (the apex of the ventricle's roof reaches ≈ 2 mm into the vermis; its thin vela lie in front of the
+ * cerebellum) and ≈ 10 mm behind it at the obex (cisterna magna, into which the median aperture opens).
+ * The middle cerebellar peduncles join it to the pons; the flocculi lie at the lateral apertures.
+ */
 function cerebellum(): SdfNode {
   const cb = S.disp(cerebellumBase(), 'waves', 0.00035, 1795, { axis: [0, 1, -0.38], seed: 1 });
   const carved = S.subtract(cb, S.union(
-    S.capsule(BS_TOP, BS_BOT, 0.0125), // the brainstem lies in front of it
+    S.offset(stemCore(), 0.0015),
+    S.capsule(stemPoint(-0.004, 0.0060), stemPoint(0.050, 0.0005), 0.0125),
     S.box([0, 1.624, -0.0905], [0.0012, 0.020, 0.006], { round: 0.0008 }), // posterior notch between hemispheres
   ), 0.0015);
   const vermisBox = S.box([0, 1.624, -0.058], [0.0075, 0.03, 0.04]);
+  // flocculus: a small lobule on the front of the cerebellum, over the lateral aperture of the fourth
+  // ventricle at the cerebellopontine angle (on its stalk from the hemisphere above)
+  const fl = stemPoint(0.0193, -0.0010, 0.0180);
+  const flocculus = S.disp(S.smooth(0.0012,
+    S.ellipsoid(fl, [0.0026, 0.0018, 0.0022], { m: STEM_M }),
+    S.capsule(fl, stemPoint(0.0170, -0.0055, 0.0175), 0.0014),
+  ), 'waves', 0.0002, 1795, { axis: [0, 1, -0.38], seed: 3 });
   return S.union(
     S.tag(S.inter(carved, vermisBox), 'cerebellum', 'nerv_vermis'),
-    S.tag(S.subtract(carved, vermisBox), 'cerebellum', 'nerv_cerebellum'),
+    S.tag(S.union(S.subtract(carved, vermisBox), flocculus, S.mirrorX(flocculus)), 'cerebellum', 'nerv_cerebellum'),
   );
 }
 
 function brainstem(): SdfNode {
   const W = { t: WHITE };
   const mid = S.smooth(0.003,
-    S.capsule(BS_TOP, [0, 1.640, -0.0235], 0.0100, W),
-    // cerebral peduncles diverging up and forward
-    S.capsule([0.004, 1.639, -0.0150], [0.0130, 1.6530, -0.0030], 0.0052, W),
-    S.capsule([-0.004, 1.639, -0.0150], [-0.0130, 1.6530, -0.0030], 0.0052, W),
-    // colliculi (tectum) on the back: the superior pair under the pineal body
-    ...[1, -1].flatMap((s) => [S.sphere([s * 0.0042, 1.6505, -0.0265], 0.0030, W), S.sphere([s * 0.0040, 1.6435, -0.0325], 0.0026, W)]),
+    S.cone(MID.a, MID.b, MID.ra, MID.rb, W),
+    // cerebral peduncles diverging up and forward from the upper border of the pons
+    S.capsule([0.0045, 1.6400, -0.0110], [0.0130, 1.6530, -0.0030], 0.0052, W),
+    S.capsule([-0.0045, 1.6400, -0.0110], [-0.0130, 1.6530, -0.0030], 0.0052, W),
+    // colliculi (tectum) behind the aqueduct: the superior pair under the pineal body, the inferior
+    // pair above the superior angle of the fourth ventricle
+    ...[1, -1].flatMap((s) => [S.sphere([s * 0.0043, 1.6528, -0.0195], 0.0030, W), S.sphere([s * 0.0040, 1.6475, -0.0205], 0.0026, W)]),
   );
-  const pons = S.ellipsoid([0, 1.6270, -0.0210], [0.0135, 0.0100, 0.0105], W);
+  const pons = S.smooth(0.004,
+    S.ellipsoid(PONS.c, PONS.r, { m: STEM_M, ...W }),
+    floorBody('pons', W),
+    // middle cerebellar peduncles: back and out into the cerebellar hemispheres, above the lateral recesses
+    S.capsule(stemPoint(0.0090, 0.0040, 0.0080), [0.0220, 1.6330, -0.0350], 0.0050, W),
+    S.capsule(stemPoint(0.0090, 0.0040, -0.0080), [-0.0220, 1.6330, -0.0350], 0.0050, W),
+  );
   const medulla = S.smooth(0.003,
-    S.cone([0, 1.6170, -0.0270], BS_BOT, 0.0088, 0.0062, W),
-    S.ellipsoid([0.0064, 1.6090, -0.0245], [0.0026, 0.0052, 0.0028], W), // olives
-    S.ellipsoid([-0.0064, 1.6090, -0.0245], [0.0026, 0.0052, 0.0028], W),
+    S.cone(MEDULLA.a, BS_BOT, MEDULLA.ra, MEDULLA.rb, W),
+    floorBody('medulla', W),
+    S.ellipsoid([0.0065, 1.6130, -0.0225], [0.0024, 0.0055, 0.0026], W), // olives
+    S.ellipsoid([-0.0065, 1.6130, -0.0225], [0.0024, 0.0055, 0.0026], W),
   );
   return S.union(
     S.tag(mid, WHITE, 'nerv_midbrain'),

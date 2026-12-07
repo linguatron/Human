@@ -47,7 +47,7 @@ function upperAirwayPath(): V3[] {
     [0.0068, NOSE.floorY + 0.0040, 0.0890], // front of the cavity (atrium)
     [0.0075, NOSE.floorY + 0.0030, 0.0790], // inferior meatus (nasal floor = level of the alar base)
     [0.0075, NOSE.floorY + 0.0030, 0.0420],
-    [0.0060, NOSE.floorY + 0.0040, 0.0320], // choana
+    [0.0068, NOSE.floorY + 0.0050, 0.0310], // choana (oval, nose.ts CHOANA)
     [0.0040, 1.5900, 0.0180],          // nasopharynx
     [0.0, 1.5800, 0.0040],
     [0.0, 1.5650, 0.0010],             // pharyngeal isthmus behind the soft palate

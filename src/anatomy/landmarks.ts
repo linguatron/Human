@@ -160,11 +160,28 @@ export const AIRWAY = {
   larynxInlet: [0, 1.506, 0.022] as V3,
   larynx: [0, 1.489, 0.030] as V3,
   vocalFoldsY: 1.484,
+  /** Start of the trachea at the lower border of the cricoid cartilage (C6–C7). */
   tracheaTop: [0, 1.468, 0.026] as V3,
-  carina: [0, 1.318, 0.006] as V3,
-  /** Main bronchi end at the lung hila. */
-  hilumR: [-0.058, 1.292, -0.004] as V3,
-  hilumL: [0.062, 1.296, -0.010] as V3,
+  /**
+   * Carina (the ridge between the openings of the main bronchi) at the T4–T5 disc: the trachea is
+   * ≈ 10.7 cm long, running down and back (≈ 9° from the vertical) in front of the oesophagus; its
+   * lower end is pushed ≈ 4 mm to the right by the arch of the aorta (on its left, in front).
+   * (≈ 1.6 cm below the sternal angle, 6.8 cm below the jugular notch.)
+   */
+  carina: [-0.004, 1.362, 0.010] as V3,
+  /**
+   * Proximal bronchi (centrelines from the bifurcation 7.5 mm above the carina, respiratory/bronchi.ts):
+   * the right main bronchus (≈ 2.3 cm from the carina, 25° from the tracheal axis) ends where the upper
+   * lobe bronchus leaves it, the bronchus intermedius (≈ 2.1 cm) where it divides into the middle and
+   * lower lobe bronchi; the left main bronchus (≈ 4.9 cm, 43°) passes under the arch of the aorta, in
+   * front of the oesophagus and the descending aorta, and divides under the arching left pulmonary artery.
+   */
+  rightMainEnd: [-0.0174, 1.3430, 0.0071] as V3,
+  intermediusEnd: [-0.0250, 1.3260, -0.0030] as V3,
+  leftMainEnd: [0.0310, 1.3300, -0.0010] as V3,
+  /** Lung hila (roots: the bronchi and pulmonary vessels enter the lungs here, ≈ T5–T7). */
+  hilumR: [-0.042, 1.316, 0.004] as V3,
+  hilumL: [0.046, 1.322, -0.004] as V3,
   tracheaRadius: 0.0085,
   tracheaWall: 0.002,
 };
@@ -470,8 +487,10 @@ export interface Corridor {
 /** Reserved capsule chains (lumen + wall). Keep other structures ≥ CLEARANCE outside. */
 export const CORRIDORS: Corridor[] = [
   { owner: 'respiratory', name: 'trachea', pts: [AIRWAY.tracheaTop, AIRWAY.carina], r: AIRWAY.tracheaRadius + AIRWAY.tracheaWall },
-  { owner: 'respiratory', name: 'bronchusR', pts: [AIRWAY.carina, AIRWAY.hilumR], r: 0.0085 },
-  { owner: 'respiratory', name: 'bronchusL', pts: [AIRWAY.carina, AIRWAY.hilumL], r: 0.008 },
+  // main bronchi (lumen + 2 mm wall) along their centrelines: the right one with the bronchus
+  // intermedius down to the middle / lower lobe division, the left one to the upper / lower lobe division
+  { owner: 'respiratory', name: 'bronchusR', pts: [AIRWAY.carina, AIRWAY.rightMainEnd, AIRWAY.intermediusEnd], r: 0.009 },
+  { owner: 'respiratory', name: 'bronchusL', pts: [AIRWAY.carina, AIRWAY.leftMainEnd], r: 0.0076 },
   { owner: 'respiratory', name: 'larynx', pts: [AIRWAY.larynxInlet, AIRWAY.tracheaTop], r: 0.013 },
   { owner: 'respiratory', name: 'pharynx', pts: [AIRWAY.nasopharynx, AIRWAY.oropharynx, AIRWAY.laryngopharynx], r: 0.015, allow: ['digestive', 'ear'] },
   { owner: 'digestive', name: 'esophagus', pts: DIGESTIVE.esophagus, r: 0.010, allow: ['respiratory'] },

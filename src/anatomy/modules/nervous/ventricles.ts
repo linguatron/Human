@@ -31,14 +31,19 @@
  * The interthalamic adhesion crosses the slit in its upper anterior part — a bridge of gray matter
  * the observer can fly around. The adhesion and both commissures are carved out of the lumen.
  *
- * Cerebral aqueduct ≈ 19 mm (centreline from its opening under the posterior commissure to the
- * superior angle of the fourth ventricle; the brainstem leaves no room for less), Ø ≈ 2 mm. Fourth
- * ventricle (IV_*): a tent over the rhomboid fossa, ≈ 32 mm from the superior angle (aqueduct) to the
- * obex, ≈ 20 mm wide between the lateral angles: the floor (rhomboid fossa: median
- * sulcus, facial colliculi) is the dorsal surface of the pons and the medulla, the roof rises from the
- * superior and inferior angles to the fastigium, ≈ 11 mm behind the floor in the cerebellum; the
- * lateral recesses curve round the brainstem and open at the cerebellopontine angles (foramina of
- * Luschka), the median aperture (Magendie) opens from the lower roof into the cisterna magna. The
+ * Cerebral aqueduct ≈ 15 mm (centreline from its opening under the posterior commissure to the
+ * superior angle of the fourth ventricle), lumen Ø ≈ 1.9 mm in its middle: it runs through the midbrain
+ * with the tectum (colliculi) behind it (nervous/brain.ts brainstem frame). Fourth ventricle (IV_*:
+ * the frame of nervous/brain.ts) — a tent over the rhomboid fossa, 31 mm from the superior angle to
+ * the obex, ≈ 20 mm wide between the lateral angles. The floor is the dorsal surface of the pons
+ * (upper triangle: the superior angle at the upper border of the pons, the facial colliculi beside
+ * the median sulcus) and of the upper medulla (lower triangle: hypoglossal and vagal trigones), the
+ * striae medullares run out to the lateral angles at the pontomedullary junction, the obex lies at
+ * mid-medulla. The roof rises from the superior and inferior angles to the fastigium ≈ 12 mm behind
+ * the floor, ≈ 2 mm into the vermis (the thin vela in front of the cerebellum); the lateral recesses
+ * curve round the brainstem at the pontomedullary junction and open at the cerebellopontine angles
+ * (foramina of Luschka, under the flocculi), the median aperture (Magendie) opens from the lower roof
+ * into the cisterna magna. The
  * apertures pierce the ventricle's wall: they are a second, wall-less lumen system (apertureLumen()).
  */
 import * as S from '../../../sdf/build';
@@ -48,7 +53,7 @@ import { compile } from '../../../sdf/compile';
 import { evalD } from '../../../sdf/evalScalar';
 import { add, cross, dot, frame, len, mul, norm, sub } from '../../../sdf/math';
 import { mxp } from '../skeleton/util';
-import { AC_ZY, PC_ZY, fornixTube } from './brain';
+import { AC_ZY, PC_ZY, IV_LATERAL_T, IV_OBEX, IV_SUP, fornixTube } from './brain';
 
 const LINE = 'brain_white', GRAY = 'brain_gray', PALE = 'brain_gray_pale', PLEXUS = 'choroid_plexus';
 const DUMMY = { tissue: () => 0, label: () => 0 };
@@ -255,9 +260,8 @@ function thirdVentricle(): SdfNode {
 
 // ───────────────────────────── aqueduct, fourth ventricle ─────────────────────────────
 
-/** Fourth ventricle frame: superior angle (end of the aqueduct) and obex in the midsagittal plane. */
-export const IV_SUP: V3 = [0, 1.6430, -0.0228];
-export const IV_OBEX: V3 = [0, 1.6135, -0.0345];
+/** Fourth ventricle frame: superior angle (end of the aqueduct) and obex in the midsagittal plane (nervous/brain.ts). */
+export { IV_SUP, IV_OBEX };
 const IV_LEN = len(sub(IV_OBEX, IV_SUP));
 /** Along the floor (superior angle → obex) and dorsal (from the floor towards the cerebellum). */
 const IV_U = norm(sub(IV_OBEX, IV_SUP));
@@ -267,15 +271,20 @@ export function ivPoint(t: number, h: number, x = 0): V3 {
   return add(add(IV_SUP, mul(IV_U, t * IV_LEN)), [x, IV_N[1] * h, IV_N[2] * h]);
 }
 /** Fastigium (apex of the roof, in the cerebellum) and the lateral angles of the rhomboid fossa (left). */
-export const IV_FASTIGIUM = ivPoint(0.40, 0.0115);
-const IV_LATERAL = ivPoint(0.56, 0, 0.0100);
+export const IV_FASTIGIUM = ivPoint(0.42, 0.0125);
+const TL = IV_LATERAL_T;
+const IV_LATERAL = ivPoint(TL, 0, 0.0100);
 /** Lateral recess (left): lateral angle → round the brainstem → foramen of Luschka at the cerebellopontine angle. */
-const IV_RECESS: V3[] = [ivPoint(0.555, 0.0010, 0.0080), [0.0125, 1.6250, -0.0292], [0.0150, 1.6238, -0.0275], [0.0168, 1.6228, -0.0252]];
+const IV_RECESS: V3[] = [ivPoint(TL - 0.005, 0.0010, 0.0080), ivPoint(TL + 0.045, -0.0010, 0.0125), ivPoint(TL + 0.062, -0.0030, 0.0146), ivPoint(TL + 0.070, -0.0048, 0.0156)];
+/** Lateral aperture (left): from the end of the recess out into the cerebellopontine angle, under the flocculus. */
+const IV_LUSCHKA: [V3, V3] = [ivPoint(TL + 0.066, -0.0040, 0.0150), ivPoint(TL + 0.074, -0.0054, 0.0174)];
 /**
  * Cerebral aqueduct: posterior-inferior corner of the third ventricle → superior angle of the fourth
- * (≈ 18 mm to the angle; its end runs on into the narrow top of the ventricle, over the floor).
+ * (≈ 15 mm, gently curved). AQUEDUCT_END: its channel runs on into the narrow top of the ventricle,
+ * over the floor (part of the ventricle).
  */
-export const AQUEDUCT: V3[] = [[0, 1.6542, -0.0078], [0, 1.6506, -0.0128], [0, 1.6466, -0.0178], ivPoint(0.12, 0.0012)];
+export const AQUEDUCT: V3[] = [[0, 1.6542, -0.0078], [0, 1.6510, -0.0120], [0, 1.6474, -0.0156], ivPoint(0, 0.0008)];
+const AQUEDUCT_END: V3[] = [ivPoint(-0.03, 0.0007), ivPoint(0.14, 0.0013)];
 
 /** Plane through a, b, c; solid on the side of `inside`. */
 function plane3(a: V3, b: V3, c: V3, inside: V3, o?: S.Tags): SdfNode {
@@ -298,18 +307,36 @@ function fourthVentricle(): SdfNode {
     ivBox(-0.02, 1.02, -0.0012, 0.0135, 0.0115),
     plane3(Sa, Lp, F, inside), plane3(Sa, Lm, F, inside), plane3(O, Lp, F, inside), plane3(O, Lm, F, inside),
   ), LINE, 'nerv_fourth_ventricle');
-  // rhomboid fossa: the floor (dorsal surface of the pons and the medulla) with the median sulcus and
-  // the facial colliculi on both sides of it in the pontine part
+  // rhomboid fossa: the floor (dorsal surface of the pons and the medulla) with the median sulcus; in
+  // the upper (pontine) triangle the facial colliculi on both sides of it, at the lateral angles the
+  // white striae medullares running out towards the lateral recesses, in the lower (medullary)
+  // triangle the hypoglossal trigone beside the sulcus and the grey vagal trigone lateral to it,
+  // both narrowing down towards the obex
   const fm = frame([1, 0, 0], IV_N, IV_U);
-  const colliculus = (s: number) => S.ellipsoid(ivPoint(0.40, -0.0004, s * 0.0022), [0.0014, 0.0010, 0.0026], { m: fm });
+  const colliculus = (s: number) => S.ellipsoid(ivPoint(TL - 0.12, -0.0004, s * 0.0022), [0.0014, 0.0010, 0.0026], { m: fm });
+  // a low ridge on the floor from (t0, x0) to (t1, x1): raised by `raise`, `halfW` its half width
+  const ridge = (t0: number, x0: number, t1: number, x1: number, halfW: number, raise: number, t: string) => {
+    const a = ivPoint(t0, 0, x0), b = ivPoint(t1, 0, x1), ex = norm(sub(b, a)), hr = 0.0006;
+    return S.ellipsoid(add(mul(add(a, b), 0.5), mul(IV_N, raise - hr)), [len(sub(b, a)) / 2, hr, halfW],
+      { m: frame(ex, IV_N, cross(ex, IV_N)), t });
+  };
+  const trigones = (s: number) => [
+    ridge(TL + 0.07, s * 0.0019, 0.93, s * 0.0008, 0.0011, 0.00035, PALE), // hypoglossal
+    ridge(TL + 0.10, s * 0.0043, 0.88, s * 0.0024, 0.0011, 0.00035, GRAY), // vagal
+  ];
+  const striae = (s: number) => S.union(
+    ridge(TL - 0.030, s * 0.0010, TL - 0.010, s * 0.0090, 0.00045, 0.00028, LINE),
+    ridge(TL - 0.006, s * 0.0010, TL + 0.004, s * 0.0084, 0.00045, 0.00028, LINE),
+  );
   const floor = S.tag(S.subtract(
     S.union(
-      S.inter(ivBox(-0.03, 1.03, -0.0080, 0.0001, 0.0125), S.plane(IV_N, dot(IV_SUP, IV_N))),
-      colliculus(1), colliculus(-1),
+      S.tag(S.inter(ivBox(-0.03, 1.03, -0.0080, 0.0001, 0.0125), S.plane(IV_N, dot(IV_SUP, IV_N))), GRAY),
+      S.tag(S.union(colliculus(1), colliculus(-1)), GRAY),
+      ...trigones(1), ...trigones(-1), striae(1), striae(-1),
     ),
-    S.capsule(ivPoint(0.10, 0, 0), ivPoint(0.95, 0, 0), 0.0006),
+    S.capsule(ivPoint(0.10, 0, 0), ivPoint(0.95, 0, 0), 0.0006, { t: GRAY }),
     0.0003,
-  ), GRAY, 'nerv_rhomboid_fossa');
+  ), undefined, 'nerv_rhomboid_fossa');
   const recess = S.tube(IV_RECESS, [0.0016, 0.0016, 0.0014, 0.0013], { smooth: 3, t: LINE });
   return S.smooth(0.0010,
     S.subtract(tent, floor, 0.0004),
@@ -324,7 +351,7 @@ function fourthVentricle(): SdfNode {
  * ends of the lateral recesses, at the cerebellopontine angles.
  */
 function apertures(): SdfNode {
-  const luschka = S.tag(S.capsule([0.0160, 1.6233, -0.0263], [0.0187, 1.6219, -0.0223], 0.0012, { t: LINE }), LINE, 'nerv_lateral_aperture');
+  const luschka = S.tag(S.capsule(IV_LUSCHKA[0], IV_LUSCHKA[1], 0.0012, { t: LINE }), LINE, 'nerv_lateral_aperture');
   return S.union(
     S.tag(S.capsule(ivPoint(0.84, 0.0022), ivPoint(0.895, 0.0068), 0.0013, { t: LINE }), LINE, 'nerv_median_aperture'),
     luschka, S.mirrorX(luschka),
@@ -389,7 +416,7 @@ function choroidPlexus(lumen: CNode): SdfNode {
   const sx = (p: V3, s: number): V3 => [s * p[0], p[1], p[2]];
   const fourth = (s: number) => plexusStrand([
     ivPoint(0.86, 0.0010, s * 0.0013), ivPoint(0.74, 0.0015, s * 0.0013), ivPoint(0.63, 0.0015, s * 0.0020),
-    ivPoint(0.585, 0.0012, s * 0.0055), sx(IV_RECESS[0], s), sx(IV_RECESS[1], s), sx(IV_RECESS[2], s),
+    ivPoint(TL + 0.025, 0.0012, s * 0.0055), sx(IV_RECESS[0], s), sx(IV_RECESS[1], s), sx(IV_RECESS[2], s),
   ].map((p) => drape(lumen, p, IV_N, 0.0005)), [0.0005, 0.0006, 0.0006, 0.0005, 0.0005, 0.00045, 0.0004], 10 + s);
   const left = S.smooth(0.0008, lv, glomus);
   return S.tag(S.union(left, S.mirrorX(left), third, fourth(1), fourth(-1)), PLEXUS, 'nerv_choroid_plexus');
@@ -400,7 +427,10 @@ function choroidPlexus(lumen: CNode): SdfNode {
 function cavities(): SdfNode {
   const lv = lateralVentricle();
   const monro = S.tag(S.tube(MONRO, [0.0019, 0.0018, 0.0019], { t: LINE }), LINE, 'nerv_monro');
-  const aq = S.tag(S.tube(AQUEDUCT, [0.0013, 0.0011, 0.0010, 0.0011], { smooth: 3, t: LINE }), LINE, 'nerv_aqueduct');
+  const aq = S.union(
+    S.tag(S.tube(AQUEDUCT, [0.0013, 0.00095, 0.00095, 0.0010], { smooth: 3, t: LINE }), LINE, 'nerv_aqueduct'),
+    S.tag(S.tube(AQUEDUCT_END, [0.0010, 0.0011], { t: LINE }), LINE, 'nerv_fourth_ventricle'),
+  );
   // smooth joins: rounded rims of the foramina and of both ends of the aqueduct
   const parts = S.smooth(0.0010, lv, S.mirrorX(lv), monro, S.mirrorX(monro), thirdVentricle(), aq, fourthVentricle());
   const shapers = lateralShapers();
@@ -456,9 +486,10 @@ export function ventriclePaths(): PathDef[] {
         // foramen along its axis (medially down behind the column of the fornix)
         [0.0047, 1.6800, 0.0280], [0.0048, 1.6795, 0.0200], [0.0060, 1.6788, 0.0110], [0.0068, 1.6778, 0.0081], ...MONRO,
         // down in front of the interthalamic adhesion, over the floor to the aqueduct
-        [0, 1.6655, 0.0072], [0, 1.6585, 0.0068], [0, 1.6525, 0.0035], [0, 1.6537, -0.0015], [0, 1.6555, -0.0048], ...AQUEDUCT,
-        // down the fourth ventricle over the rhomboid fossa
-        ivPoint(0.18, 0.0025), ivPoint(0.36, 0.0045), ivPoint(0.55, 0.0030),
+        [0, 1.6655, 0.0072], [0, 1.6585, 0.0068], [0, 1.6525, 0.0035], [0, 1.6537, -0.0015], [0, 1.6555, -0.0048], ...AQUEDUCT, AQUEDUCT_END[1],
+        // into the fourth ventricle over the upper rhomboid fossa, up under the fastigium (the whole
+        // fossa in view: IV_VIEW)
+        ivPoint(0.20, 0.0019), ivPoint(0.31, 0.0040), ivPoint(0.39, 0.0068), ivPoint(0.43, 0.0080),
       ],
       clearance: 0.0008,
     },

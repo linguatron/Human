@@ -452,6 +452,9 @@ function heartEnvelope(): SdfNode {
   return S.offset(heartReplica(), 0.0015);
 }
 
+/** Bottom of the subcarinal space kept free of lung (above the roof of the left atrium). */
+const SUBCARINAL: V3 = [0, 1.318, 0.004];
+
 function mediastinum(m: number): SdfNode {
   const caps = (pts: V3[], r: number) => S.union(...pts.slice(1).map((p, i) => S.capsule(pts[i], p, r)));
   return S.smooth(0.012,
@@ -461,7 +464,27 @@ function mediastinum(m: number): SdfNode {
     caps([...VESSELS.ivc.slice(2), IVC_IN], 0.0125 + m),
     caps([VESSELS.svc[VESSELS.svc.length - 1], SVC_IN], 0.0105 + m),
     caps(VESSELS.pulmonaryTrunk, 0.014 + m),
+    // trachea, main bronchi and the bronchus intermedius (lumen + wall) down to the lobar divisions:
+    // the lungs' mediastinal surfaces wrap them to their roots
     caps([AIRWAY.tracheaTop, AIRWAY.carina], AIRWAY.tracheaRadius + AIRWAY.tracheaWall + m),
+    caps([AIRWAY.carina, AIRWAY.rightMainEnd, AIRWAY.intermediusEnd], 0.009 + m),
+    caps([AIRWAY.carina, AIRWAY.leftMainEnd], 0.0076 + m),
+    // subcarinal space (inferior tracheobronchial lymph nodes, fat) between the main bronchi, down to
+    // the left atrium
+    caps([AIRWAY.carina, SUBCARINAL], 0.0105 + m),
+    // posterior mediastinum behind the left main bronchus, between the oesophagus and the descending
+    // aorta (the left vagus on its way to the oesophageal plexus, bronchial vessels, lymph nodes): the
+    // left lung stays lateral to the aorta here (without it a loose wedge of lung was left in the gap)
+    S.ellipsoid([0.022, 1.326, -0.017], [0.006 + m, 0.009 + m, 0.007 + m]),
+    // posterior mediastinum medial to the descending aorta, between it, the oesophagus and the vertebral
+    // bodies (thoracic duct, hemiazygos veins, the posterior intercostal arteries on their way to the
+    // spine): the left pleura turns off the aorta, so the left lung stays lateral to it (without this a
+    // thin sheet of the left lobes hung down between the oesophagus and the aorta from T5 to T10)
+    caps([[0.012, 1.352, -0.042], [0.011, 1.330, -0.045], [0.010, 1.260, -0.047], [0.008, 1.180, -0.043]], 0.008 + m),
+    caps([[0.019, 1.352, -0.052], [0.017, 1.330, -0.054], [0.015, 1.260, -0.056]], 0.005 + m),
+    // transverse pericardial sinus between the pulmonary trunk, the ascending aorta, the right pulmonary
+    // artery and the left auricle (a closed pocket: a speck of lung used to be left in it)
+    S.ellipsoid([0.018, 1.294, 0.039], [0.003 + m, 0.003 + m, 0.003 + m]),
     caps(ESOPHAGUS.slice(1), 0.010 + m),
     // great arteries and brachiocephalic veins above the arch, superior mediastinum
     S.ellipsoid([0.0, 1.405, 0.022], [0.032, 0.050, 0.032]),
@@ -568,6 +591,9 @@ function lungBody(side: 1 | -1): SdfNode {
       S.ellipsoid([0, 1.270, -0.118], [0.065, 0.200, 0.0295]),
       // cardiac notch of the left lung: the pericardium touches the chest wall here
       S.ellipsoid([0.030, 1.222, 0.088], [0.036, 0.042, 0.030]),
+      // the cleft between the diaphragmatic surface of the heart and the central tendon beside the
+      // midline (without it a loose sheet of the left lower lobe < 1 mm thick was left in it)
+      S.ellipsoid([0.012, 1.2046, 0.008], [0.010, 0.0045, 0.010]),
       // vagus nerves and the ligamentum arteriosum
       vesselCaps(MEDIASTINAL_THIN, CLEARANCE + 0.0012),
     ),

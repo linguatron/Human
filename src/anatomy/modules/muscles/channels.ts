@@ -10,6 +10,7 @@
 import type { V3 } from '../../../sdf/types';
 import { CLEARANCE, LIMBS, handLayout } from '../../landmarks';
 import { buildVessels } from '../cardio/vessels';
+import { vesselSamples } from '../cardio/geom';
 import { nerveExits } from '../nervous/cord';
 import { ribPath } from '../skeleton/thorax';
 import { add, sub, mul, norm, lerp, dot, segsAlong, type Seg } from './util';
@@ -19,7 +20,7 @@ const MARGIN = 0.0015;
 
 /** Vessels (left side) the muscles of the upper / lower limb keep clear of. */
 const ARM_VESSELS = ['axa_l', 'bra_l', 'rad_l', 'uln_l', 'sca_l', 'sclv_l', 'ijv_l', 'cca_l'];
-const LEG_VESSELS = ['eia_l', 'fem_a_l', 'pop_a_l', 'ata_l', 'pta_l', 'eiv_l', 'fem_v_l', 'pop_v_l', 'iia_l', 'cia_l', 'civ_l'];
+const LEG_VESSELS = ['eia_l', 'fem_a_l', 'pfa_l', 'pop_a_l', 'ata_l', 'pta_l', 'eiv_l', 'fem_v_l', 'pop_v_l', 'iia_l', 'cia_l', 'civ_l'];
 
 /** Left vessels whose right counterparts differ from their mirror image by millimetres. */
 const ASYMMETRIC = ['eiv_l', 'civ_l', 'cia_l', 'eia_l', 'iia_l'];
@@ -161,12 +162,29 @@ function intercostalNerves(): Seg[] {
   return out;
 }
 
+/**
+ * Posterior intercostal arteries (cardio/vessels.ts intercostals(): from the aorta round the vertebral
+ * bodies into the intercostal spaces and from the angle of the rib in the costal groove, ≈ 3 mm above
+ * and inside the intercostal nerves). The right ones are not mirror images of the left ones (they cross
+ * the vertebral bodies): mirrored onto the left side too.
+ */
+function intercostalArteries(): Seg[] {
+  const out: Seg[] = [];
+  for (const v of buildVessels().vessels) {
+    if (!/^ic\d+_[lr]$/.test(v.id)) continue;
+    const s = vesselSamples(v);
+    const pts = v.id.endsWith('_r') ? s.p.map((p): V3 => [-p[0], p[1], p[2]]) : s.p;
+    out.push(...segsAlong(pts, s.r.map((x) => x + WALL.arteries_small + CLEARANCE + MARGIN), 0.0018));
+  }
+  return out;
+}
+
 export interface Corridors {
   /** Arm, forearm and hand: axillary / brachial / radial / ulnar vessels, plexus, median / ulnar / radial nerves. */
   arm: Seg[];
   /** Pelvis, thigh and leg: iliac / femoral / popliteal / tibial vessels, lumbosacral plexus and its nerves. */
   leg: Seg[];
-  /** Intercostal nerves (thoracic wall). */
+  /** Intercostal nerves and posterior intercostal arteries (thoracic wall). */
   chest: Seg[];
 }
 
@@ -174,6 +192,6 @@ export function corridors(): Corridors {
   return {
     arm: [...vesselSegs(ARM_VESSELS), ...upperLimbNerves()],
     leg: [...vesselSegs(LEG_VESSELS), ...lowerLimbNerves()],
-    chest: intercostalNerves(),
+    chest: [...intercostalNerves(), ...intercostalArteries()],
   };
 }

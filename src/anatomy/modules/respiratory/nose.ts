@@ -91,6 +91,17 @@ export interface Concha {
  */
 export const OLFACTORY_CLEFT = { x: 0.0042, baseY: 1.627, taper: 0.05, roofY: 1.6385, backZ: 0.035, backY: 1.6095, backSlope: 1.9 };
 
+/**
+ * Choana (left): the posterior opening of the nasal cavity half into the nasopharynx, a vertical oval
+ * ≈ 13 × 17.5 mm (as high as the posterior cavity under the body of the sphenoid allows). The cavity half
+ * ends at the plane z = `cavityEnd` (where the septum, i.e. the vomer, ends); the nasopharynx ends at
+ * `frontZ` (pharynx.ts). In the ≈ 3.5 mm thick frame between them — the body of the sphenoid above, the
+ * medial pterygoid plate laterally, the posterior edge of the hard palate below (flush with the nasal
+ * floor), the free posterior edge of the vomer medially — only the oval passage is open: an ellipsoid
+ * elongated along z through the frame, its rims rounded by the blends on both sides.
+ */
+export const CHOANA = { c: [0.0076, 1.5998, 0.0293] as V3, r: [0.0062, 0.0084, 0.0085] as V3, cavityEnd: 0.031, frontZ: 0.0275, k: 0.0022 };
+
 /** Half-space solid where dot(p, n) < o, built from a point on the plane and the OUTWARD normal. */
 function halfSpace(n: V3, p: V3, tags?: { t?: string; l?: string }): SdfNode {
   const nn = norm(n);
@@ -147,7 +158,10 @@ function cavityHalfL(): SdfNode {
     S.ellipsoid(R.c, R.r, { t: 'nasal_mucosa', l: 'resp_nasal_cavity' }),
     floor, aperture,
   );
-  return S.smooth(0.0025, env, recess, dip);
+  // the half ends at the choanal frame; the oval choana passes through it into the nasopharynx
+  const CH = CHOANA;
+  const cav = S.smoothInter(CH.k, S.smooth(0.0025, env, recess, dip), halfSpace([0, 0, -1], [0, 0, CH.cavityEnd], T));
+  return S.smooth(CH.k, cav, S.ellipsoid(CH.c, CH.r, T));
 }
 
 /** Local frame of a concha: x lateral, y up (tilted with the long axis), z along the long axis. */

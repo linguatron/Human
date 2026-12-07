@@ -44,6 +44,9 @@ export const TISSUES: TissueDef[] = [
   { key: 'esophagus_mucosa', name: 'Слизистая пищевода', color: '#dc8c84', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'epithelium' },
   { key: 'stomach_mucosa', name: 'Слизистая желудка', color: '#cf5e5a', rough: 0.18, wet: 1.0, bump: 0.7, pattern: P.mucosa, micro: 'gastric_pits' },
   { key: 'intestine_mucosa', name: 'Слизистая тонкой кишки', color: '#e3a49a', rough: 0.3, wet: 0.9, bump: 0.9, pattern: P.papillae, micro: 'villi' },
+  // Peyer's patch: aggregated lymphoid follicles of the ileum — paler (whitish-pink) and matte, cobbled by
+  // the follicle domes; no villi over the domes (micro level: the follicle-associated epithelium)
+  { key: 'peyer_patch', name: 'Лимфоидная ткань (пейерова бляшка)', color: '#f4d0c6', rough: 0.45, wet: 0.65, bump: 0.6, pattern: P.glandular, micro: 'epithelium' },
   { key: 'colon_mucosa', name: 'Слизистая толстой кишки', color: '#e8b4a8', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'crypts' },
   { key: 'ear_canal_skin', name: 'Кожа слухового прохода', color: '#d39a80', rough: 0.5, wet: 0.2, bump: 0.35, pattern: P.skin, micro: 'skin_cells' },
   { key: 'middle_ear_mucosa', name: 'Слизистая барабанной полости', color: '#e6b2a6', rough: 0.25, wet: 0.7, bump: 0.3, pattern: P.mucosa, micro: 'epithelium' },

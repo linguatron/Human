@@ -247,6 +247,14 @@ export const ILEOCECAL_VALVE: V3 = [-0.0625, 0.9745, 0.0085];
  * direction and the inward normal of the cecal wall). Measured on the colon lumen of gut.ts.
  */
 export const ILEAL_PAPILLA = { base: [-0.0608, 0.9747, 0.0103] as V3, axis: norm([-0.916, -0.210, -0.343]) as V3 };
+/**
+ * Root of the mesentery of the jejunum and ileum (not modelled as a sheet): the oblique line on the
+ * posterior abdominal wall from the duodenojejunal flexure, down and to the right in front of the
+ * horizontal duodenum, the aorta and the inferior vena cava, to the ileocecal junction. The mesentery
+ * fans out from it to the gut, so the mesenteric border of every loop faces the root and the
+ * antimesenteric border faces away from it (intestine.ts `antimesenteric()`: Peyer's patches).
+ */
+export const MESENTERY_ROOT: V3[] = [DJ_FLEXURE, ILEOCECAL_VALVE];
 export const APPENDIX: V3[] = [
   [-0.0740, 0.9500, 0.0200], [-0.0700, 0.9400, 0.0300], [-0.0620, 0.9320, 0.0380], [-0.0540, 0.9260, 0.0440], [-0.0460, 0.9220, 0.0480],
 ];

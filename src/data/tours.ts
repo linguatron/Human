@@ -98,8 +98,10 @@ export const TOURS: TourDef[] = [
           // middle and superior conchae stacked above the floor, the septum on the left
           { at: { label: 'resp_nasal_cavity', offset: 0.004 }, look: { point: [0.0100, 1.6095, 0.0700] }, label: 'resp_concha_inf',
             text: 'Носовая полость. Сбоку нависают носовые раковины — костные выступы, покрытые слизистой. Они закручивают поток, а густая сеть сосудов слизистой согревает и увлажняет воздух, прежде чем он попадёт в лёгкие.' },
-          // look: between the two tubal orifices (≈ AIRWAY.nasopharynx): both orifices and the pharyngeal tonsil
-          { at: { label: 'resp_nasopharynx', offset: 0.002 }, look: { point: [0, 1.598, 0.010] }, label: 'resp_nasopharynx',
+          // at the front of the nasopharynx, just behind the choanal frame (nose.ts CHOANA); look: between the two
+          // tubal orifices (≈ AIRWAY.nasopharynx, shifted towards the camera's side of the midline): both
+          // orifices with their tori and the pharyngeal tonsil
+          { at: { label: 'resp_nasopharynx', offset: 0.0 }, look: { point: [0.003, 1.598, 0.010] }, label: 'resp_nasopharynx',
             text: 'Носоглотка: здесь воздух поворачивает вниз. На её боковых стенках открываются слуховые трубы, соединяющие глотку со средним ухом, — поэтому насморк нередко «отдаётся» в уши.' },
           // look forward through the fauces into the mouth (uvula, tonsils, tongue, teeth)
           { at: 'end', look: { poi: 'resp_tour_oropharynx' }, label: 'resp_oropharynx',
@@ -315,7 +317,9 @@ export const TOURS: TourDef[] = [
           // top of the ascending aorta, looking up along the arch: brachiocephalic trunk (top), left common carotid, left subclavian
           { at: { label: 'cardio_aortic_arch', offset: -0.015 }, look: { point: [0.0135, 1.3665, 0.035] }, label: 'cardio_aortic_arch',
             text: 'Дуга аорты перекидывается через левый главный бронх. От её выпуклости вверх отходят плечеголовной ствол, левая общая сонная и левая подключичная артерии — к голове и рукам.' },
-          { at: { label: 'cardio_aorta_desc', offset: 0.05 }, label: 'cardio_aorta_desc',
+          // looking down and towards the back wall: the paired ostia of the posterior intercostal arteries
+          // (VIII–X) in a column on the posterior wall, the lumen going on towards the diaphragm
+          { at: { label: 'cardio_aorta_desc', offset: 0.05 }, look: { point: [0.0255, 1.264, -0.0525] }, label: 'cardio_aorta_desc',
             text: 'Грудная аорта спускается вдоль позвоночника, отдавая межрёберные артерии. Впереди — аортальное отверстие диафрагмы на уровне XII грудного позвонка.' },
           // ≈ 1.7 cm above the coeliac trunk: its ostium, the SMA and both renal arteries in one frame
           { at: { label: 'cardio_aorta_abd', offset: 0.012 }, look: { ahead: 0.024 }, label: 'cardio_aorta_abd',
@@ -323,8 +327,9 @@ export const TOURS: TourDef[] = [
           // end of the aorta, looking at the bifurcation: both common iliac ostia
           { at: { label: 'cardio_cia_l', offset: -0.022 }, look: { ahead: 0.02 }, label: 'cardio_cia_l',
             text: 'На уровне IV поясничного позвонка аорта делится на две общие подвздошные артерии. Мы сворачиваем в левую — к левой ноге.' },
+          // the ostium of the deep femoral artery ≈ 1 cm ahead on the posterolateral wall (upper right)
           { at: { label: 'cardio_fem_a', offset: 0.03 }, label: 'cardio_fem_a',
-            text: 'Под паховой связкой подвздошная артерия становится бедренной. Здесь она лежит неглубоко, и её пульс легко прощупать; через неё же врачи проводят катетеры к сердцу.' },
+            text: 'Под паховой связкой подвздошная артерия становится бедренной. Здесь она лежит неглубоко, и её пульс легко прощупать; через неё же врачи проводят катетеры к сердцу. Впереди — устье её самой крупной ветви, глубокой артерии бедра.' },
           { at: 'end', label: 'cardio_pop_a',
             text: 'Конец маршрута — подколенная артерия; ниже колена она делится на переднюю и заднюю большеберцовые артерии. За сутки сердце прокачивает по большому кругу около 7 тысяч литров крови.' },
         ],
@@ -352,7 +357,7 @@ export const TOURS: TourDef[] = [
         ],
       },
       {
-        kind: 'path', path: 'nerv_csf_route', title: 'Путь ликвора', to: { label: 'nerv_fourth_ventricle', offset: 0.0003 },
+        kind: 'path', path: 'nerv_csf_route', title: 'Путь ликвора', to: { label: 'nerv_fourth_ventricle', offset: 0.004 },
         stops: [
           { at: { label: 'nerv_monro', offset: -0.002 }, label: 'nerv_monro',
             text: 'Межжелудочковое отверстие (отверстие Монро) — узкий проход из бокового желудочка в III. Через него ликвор, выработанный в боковых желудочках, оттекает вниз.' },

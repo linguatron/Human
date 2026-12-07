@@ -10,6 +10,7 @@
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
+import { AIRWAY } from '../../landmarks';
 import { TRACHEA } from './trachea';
 import { lungShape, LOBES, CHEST, type LobeId } from './thorax';
 import { add, sub, mul, norm, len, dot, mulberry32, probe, at, rotate, angleBetween, cross, rv, perp } from './util';
@@ -160,28 +161,54 @@ function findGrowth(
 }
 
 /**
- * Hand-placed proximal bronchi (the tracheal axis TRACHEA_DIR points down and slightly back).
- * Right main bronchus: short (≈ 2.5 cm from the carina to the upper lobe bronchus), wide and steep
- * (its axis ≈ 27° from the tracheal axis), so it nearly continues the trachea. Left main bronchus:
- * longer (≈ 4.4 cm), narrower and more horizontal (≈ 48°), passing under the arch of the aorta and
- * the left pulmonary artery to divide in front of the left lung root.
- * The ends were chosen clear of the cardio module's pulmonary vessels (lumens ≥ 1.5 mm apart), the
- * sub-carinal and hilar lymph nodes and the vagus nerves (≥ 0 mm from the bronchial wall).
+ * Hand-placed proximal bronchi (the tracheal axis TRACHEA_DIR points down and slightly back; the
+ * carina lies at the T4–T5 disc, the hila of this model lower, at ≈ T6–T7).
+ * Right main bronchus: short (≈ 2.3 cm from the carina to the upper lobe bronchus), wide and steep
+ * (its axis 25° from the tracheal axis), so it nearly continues the trachea; the upper lobe bronchus
+ * runs laterally (above the right pulmonary artery: eparterial), the bronchus intermedius (≈ 2.1 cm)
+ * continues down and back to the middle / lower lobe division. Left main bronchus: longer (≈ 4.9 cm),
+ * narrower and more horizontal (43°), passing under the arch of the aorta, in front of the oesophagus
+ * and the descending aorta, to divide under the arching left pulmonary artery: the upper lobe bronchus
+ * laterally, forwards and down under it, the lower lobe bronchus down, laterally and back — in front of
+ * the left vagus, which crosses behind the lung root, medial to the descending artery.
+ * The main bronchi and the intermedius follow the landmarks (AIRWAY.rightMainEnd / intermediusEnd /
+ * leftMainEnd, the corridors bronchusR / bronchusL); the ends were chosen clear of the cardio module's
+ * aorta (corridor + 1.5 mm) and pulmonary vessels (the lobar bronchi lie against the pulmonary
+ * arteries and veins at the hila, but no vessel wall cuts into a bronchial wall), the oesophagus and
+ * the vagus nerves (≥ 1.5 mm from the bronchial wall).
  */
 export const PROXIMAL = {
-  rightMainEnd: [-0.0145, 1.2985, -0.0015] as V3,
+  rightMainEnd: AIRWAY.rightMainEnd,
   rightMainR: 0.0070,
-  leftMainEnd: [0.0350, 1.2960, -0.0025] as V3,
+  leftMainEnd: AIRWAY.leftMainEnd,
   leftMainR: 0.0056,
-  /** bronchus intermedius: down, a little lateral and back, behind the right pulmonary veins */
-  intermediusEnd: [-0.0320, 1.2700, -0.0160] as V3,
-  rulLength: 0.034, rulBias: [-0.3, 0.1, 0] as V3,
-  /** middle lobe bronchus: laterally and forwards, between the right pulmonary veins and the artery */
-  rmlEnd: [-0.0610, 1.2820, 0.0000] as V3,
+  /** bronchus intermedius: down, a little lateral and back, behind the right pulmonary artery */
+  intermediusEnd: AIRWAY.intermediusEnd,
+  rulLength: 0.029, rulBias: [-0.3, 0.1, 0] as V3,
+  /**
+   * middle lobe bronchus: laterally and down under the right pulmonary artery (behind it, above the
+   * upper right pulmonary vein), then forwards between the descending branch of the artery and the vein
+   * into the middle lobe, which lies in front of the hilum between the fissures (its wall rests on the
+   * vein and the artery without cutting into their walls)
+   */
+  rmlBend: [-0.0480, 1.2925, 0.0030] as V3,
+  rmlEnd: [-0.0600, 1.2915, 0.0225] as V3,
+  /**
+   * right lower lobe bronchus: continues the intermedius down and back through the lung root, behind
+   * the right pulmonary veins and in front of the right vagus, into the lower lobe (whose medial part
+   * begins below the junction of the fissures, FJ.R); then towards the centre of the lobe's seeds.
+   * (The bend and the last part keep the lower lobe's tree as before the carina was raised: the micro
+   * point «Альвеолы» looks into one of its sacs, TOUR_SAC.)
+   */
+  rllBend: [-0.0320, 1.2700, -0.0160] as V3,
   rllLength: 0.018, rllBias: [0, 0, 0] as V3,
-  lulLength: 0.030, lulBias: [0.3, -0.5, 0.3] as V3,
-  /** left lower lobe bronchus: continues the main bronchus down and back, behind the lower pulmonary veins */
-  lllEnd: [0.0420, 1.2730, -0.0260] as V3,
+  /**
+   * left upper lobe bronchus: anterolaterally and a little down, under the arch of the left pulmonary
+   * artery and in front of its descending part (whose wall it touches without cutting into it)
+   */
+  lulLength: 0.033, lulBias: [0.3, -0.7, 0.6] as V3,
+  /** left lower lobe bronchus: down, laterally and back, in front of the vagus, medial to the descending artery */
+  lllEnd: [0.0560, 1.2930, -0.0200] as V3,
 };
 
 export function buildTree(): TreeResult {
@@ -223,14 +250,19 @@ export function buildTree(): TreeResult {
     b.fixed = true;
     return b;
   };
-  // right: the short main bronchus divides ≈ 2.5 cm below the carina into the upper lobe bronchus
-  // (laterally, above the right pulmonary artery's lobar branches) and the bronchus intermedius, which
-  // continues the steep course down behind the pulmonary veins to the middle and lower lobe bronchi
+  // right: the short main bronchus divides ≈ 2.3 cm from the carina into the upper lobe bronchus
+  // (laterally, above the right pulmonary artery and its branches) and the bronchus intermedius, which
+  // continues the steep course down behind the artery to the middle and lower lobe bronchi (each a
+  // hand-placed bend + a straight part, see PROXIMAL)
   const rul = lobar(P.rightMainEnd, 'ru', P.rulLength, 2, P.rulBias);
   const bi = newBranch(P.rightMainEnd, P.intermediusEnd, 2, 'resp_bronchus_intermedius'); bi.fixed = true;
-  const rml = newBranch(bi.b, P.rmlEnd, 3, 'resp_bronchus_lobar', 'rm'); rml.fixed = true;
-  const rll = lobar(bi.b, 'rl', P.rllLength, 3, P.rllBias);
-  bi.kids.push(rml, rll);
+  const rml = newBranch(bi.b, P.rmlBend, 3, 'resp_bronchus_lobar', 'rm'); rml.fixed = true;
+  const rml2 = newBranch(P.rmlBend, P.rmlEnd, 3, 'resp_bronchus_lobar', 'rm'); rml2.fixed = true;
+  rml.kids.push(rml2);
+  const rll1 = newBranch(bi.b, P.rllBend, 3, 'resp_bronchus_lobar', 'rl'); rll1.fixed = true;
+  const rll = lobar(P.rllBend, 'rl', P.rllLength, 3, P.rllBias);
+  rll1.kids.push(rll);
+  bi.kids.push(rml, rll1);
   rmb.kids.push(rul, bi);
   // left: upper lobe bronchus forwards/laterally under the arching pulmonary artery, lower lobe down
   const lul = lobar(P.leftMainEnd, 'lu', P.lulLength, 2, P.lulBias);
@@ -288,7 +320,7 @@ export function buildTree(): TreeResult {
       parent.terminal = f(sc) < -(SAC_R + WALL + 0.0004) && hilarKeepOut(sc) > SAC_R;
     }
   };
-  for (const lb of [rul, rml, rll, lul, lll]) grow(lb, seeds[lb.lobe!], lobeF.get(lb.lobe!)!);
+  for (const lb of [rul, rml2, rll, lul, lll]) grow(lb, seeds[lb.lobe!], lobeF.get(lb.lobe!)!);
 
   // A few terminal units in narrow corners of a lobe end early; split them dichotomously so every
   // path has at least MIN_TIP_GEN generations (main bronchus = generation 1).
@@ -311,7 +343,7 @@ export function buildTree(): TreeResult {
       for (const k of b.kids) deepen(k, f);
     }
   };
-  for (const lb of [rul, rml, rll, lul, lll]) deepen(lb, lobeF.get(lb.lobe!)!);
+  for (const lb of [rul, rml2, rll, lul, lll]) deepen(lb, lobeF.get(lb.lobe!)!);
 
   keepTourAcinus(rmb, lobeF.get('rl')!);
 

@@ -7,9 +7,11 @@
  */
 import type { V3 } from '../../../sdf/types';
 import { add, sub, mul, norm, len, lerp, catmullRom, catmullRomRadii } from '../../../sdf/math';
-import { LIMBS, VESSELS, mx } from '../../landmarks';
-import { type Vessel, type LumenSys, perp, closestOnPolyline, tangentAt, forkArms } from './geom';
+import { LIMBS, VESSELS, VERTEBRAE, mx } from '../../landmarks';
+import { type Vessel, type LumenSys, perp, closestOnPolyline, tangentAt, forkArms, vesselSamples } from './geom';
 import { PT_PTS, PT_RADII, PV, PVn, SVC_IN, IVC_IN, PV_IN } from './heart';
+import { ribPath } from '../skeleton/thorax';
+import { vertFrame } from '../skeleton/spine';
 
 const LINING: Record<LumenSys, string> = {
   heart: 'endocardium', aorta: 'artery_lumen', arteries: 'artery_lumen', arteries_small: 'artery_lumen',
@@ -137,31 +139,123 @@ function aorta(): Vessel[] {
   return [asc, arch, desc, abd, bifL, bifR, ...intercostals(), inferiorMesenteric()];
 }
 
-/** Posterior intercostal arteries III–XI (rib levels). */
+/** Posterior intercostal arteries III–XI (the spaces below ribs III–XI). */
 const IC_LEVELS = [3, 4, 5, 6, 7, 8, 9, 10, 11];
+/** Route of one posterior intercostal artery (see intercostals()). */
+interface IcRoute {
+  /** Origin height on the descending aorta (m). */
+  yo: number;
+  /** Exit angle on the aortic wall (°, 0 = straight back, − = towards the midline). */
+  ph: number;
+  /** First point beyond the aortic lumen (mm). */
+  ext: number;
+  /** Height where it passes under the sympathetic trunk, relative to the centre of its vertebra (mm). */
+  dyc: number;
+  /**
+   * Points on the vertebral bodies [u, du mm, θ°, g mm]: height yo + u·(yc − yo) + du, angle θ round the
+   * bodies (0 = left side, 90 = front, 180 = right side), g off the bone; the last two lie under and
+   * behind the sympathetic trunk.
+   */
+  way: [number, number, number, number][];
+  /** [drop, inward] mm from the rib centreline beside the neck, at the tubercle, at the start of the costal groove. */
+  nk: [number, number]; tb: [number, number]; s10: [number, number];
+}
 /**
- * Posterior intercostal arteries: pairs of short stubs (lumen r 1.1 mm) from the back wall of the
- * thoracic aorta, one pair per space from the III to the XI (≈ 2 cm apart, from the level of T6 down to
- * T11–T12; the aorta begins its descent only at T4–T5), the left
- * ones backwards and outwards, the right ones backwards towards the vertebral bodies (which they cross
- * in the body); the upper ones rise to their spaces. Only the ostia and the first millimetres: the
- * lung lies against the aorta (respiratory/thorax.ts keeps it 17.5 mm from VESSELS.aorta), so each
- * stub ends where its lumen stays ≥ 0.4 mm short of that (4–6 mm beyond the aortic lumen).
+ * Routes (computed with a clearance-maximising search against exact distance fields of the lungs and
+ * diaphragm, the vertebrae and ribs, the sympathetic trunks and intercostal nerves, the thoracic duct and
+ * the oesophagus, keeping the arteries ≥ 0.8 mm apart wall to wall and free of crossings when unrolled
+ * round the vertebral column). The upper left ones climb in a fan on the left side of the bodies, the
+ * highest one most anteriorly (first contact θ ≈ 37° for III, 27° IV, 18° V–XI); the right ones reach
+ * the front of the bodies at θ ≥ 66° and cross it obliquely upwards to the right side, the upper ones the
+ * more steeply the higher their space.
+ */
+const IC: Record<string, IcRoute> = {
+  ic3_l: { yo: 1.3276, ph: -39, ext: 2.0, dyc: -9.0, way: [[0.37, 7.8, 41, 3.5], [0.76, -1.2, 38, 2.8], [1.00, 0.0, 10, 1.9], [1.00, 0.0, -12, 3.8]], nk: [10.0, 4.9], tb: [7.8, 6.2], s10: [6.9, 3.9] },
+  ic3_r: { yo: 1.3232, ph: -46, ext: 2.5, dyc: -9.0, way: [[0.32, 3.2, 80, 1.5], [0.54, 3.3, 100, 3.1], [0.71, -1.8, 112, 2.6], [1.00, 0.0, 167, 2.1], [1.00, 0.0, 197, 4.7]], nk: [10.0, 4.3], tb: [8.0, 5.8], s10: [6.9, 4.0] },
+  ic4_l: { yo: 1.3190, ph: -38, ext: 2.0, dyc: -9.0, way: [[0.54, 3.7, 30, 3.5], [0.66, 4.4, 27, 2.4], [1.00, 0.0, 9, 1.8], [1.00, 0.0, -12, 3.7]], nk: [10.0, 4.3], tb: [7.3, 4.6], s10: [7.5, 3.6] },
+  ic4_r: { yo: 1.3153, ph: -46, ext: 2.0, dyc: -9.0, way: [[0.34, 6.7, 82, 1.9], [0.66, 2.1, 116, 2.4], [0.80, -0.6, 128, 2.3], [1.00, 0.0, 172, 1.9], [1.00, 0.0, 195, 3.9]], nk: [10.0, 3.5], tb: [7.2, 4.5], s10: [7.4, 3.7] },
+  ic5_l: { yo: 1.3100, ph: -35, ext: 2.0, dyc: -9.0, way: [[0.58, 6.0, 21, 3.5], [0.62, 7.4, 18, 2.5], [1.00, 0.0, 9, 2.0], [1.00, 0.0, -5, 2.9]], nk: [10.0, 6.1], tb: [7.4, 5.2], s10: [7.5, 3.6] },
+  ic5_r: { yo: 1.3067, ph: -47, ext: 3.9, dyc: -9.0, way: [[0.40, 5.8, 91, 1.7], [0.72, 2.6, 130, 2.3], [0.84, 0.9, 142, 2.1], [1.00, 0.0, 172, 1.3], [1.00, 0.0, 185, 2.3]], nk: [10.0, 6.7], tb: [7.5, 6.1], s10: [7.5, 3.7] },
+  ic6_l: { yo: 1.3010, ph: -32, ext: 2.0, dyc: -9.0, way: [[0.39, 5.4, 21, 3.5], [1.00, 0.0, 9, 1.7], [1.00, 0.0, -5, 2.5]], nk: [10.0, 7.5], tb: [7.3, 5.6], s10: [7.5, 3.7] },
+  ic6_r: { yo: 1.2985, ph: -47, ext: 2.0, dyc: -9.0, way: [[0.69, -1.7, 95, 1.9], [0.60, 4.3, 146, 1.6], [1.00, 0.0, 172, 1.3], [1.00, 0.0, 186, 2.4]], nk: [10.0, 6.9], tb: [7.4, 5.3], s10: [7.5, 3.7] },
+  ic7_l: { yo: 1.2910, ph: -30, ext: 5.0, dyc: -3.7, way: [[0.34, 1.3, 17, 2.7], [1.00, 0.0, -5, 2.8], [1.00, 0.0, -27, 6.5]], nk: [7.4, 7.5], tb: [5.3, 7.5], s10: [7.5, 3.6] },
+  ic7_r: { yo: 1.2846, ph: -55, ext: 2.0, dyc: -7.2, way: [[0.10, 2.5, 85, 1.8], [0.27, 2.3, 111, 1.3], [0.82, -0.1, 142, 1.4], [1.00, 0.0, 175, 1.5], [1.00, 0.0, 191, 2.7]], nk: [9.6, 7.5], tb: [6.5, 5.7], s10: [7.5, 3.5] },
+  ic8_l: { yo: 1.2644, ph: -28, ext: 4.6, dyc: -3.6, way: [[0.20, 0.7, 18, 3.0], [1.00, 0.0, 4, 1.9], [1.00, 0.0, -16, 3.7]], nk: [7.0, 7.5], tb: [5.0, 7.1], s10: [7.5, 3.4] },
+  ic8_r: { yo: 1.2597, ph: -64, ext: 8.0, dyc: -7.4, way: [[0.46, 0.2, 88, 1.9], [0.10, 0.9, 93, 1.5], [0.84, -0.3, 104, 1.4], [1.00, 0.0, 143, 1.3], [1.00, 0.0, 189, 2.2]], nk: [9.5, 7.3], tb: [6.8, 6.0], s10: [7.5, 3.5] },
+  ic9_l: { yo: 1.2374, ph: -25, ext: 6.1, dyc: -3.3, way: [[0.10, -0.5, 19, 3.0], [1.00, 0.0, -1, 2.0], [1.00, 0.0, -31, 6.9]], nk: [6.7, 7.5], tb: [5.0, 6.3], s10: [6.0, 4.6] },
+  ic9_r: { yo: 1.2305, ph: -62, ext: 5.5, dyc: -7.2, way: [[0.57, -0.8, 85, 3.0], [0.50, -0.3, 104, 1.9], [0.88, -0.5, 142, 1.4], [1.00, 0.0, 180, 2.0], [1.00, 0.0, 194, 3.1]], nk: [9.0, 7.5], tb: [5.9, 6.5], s10: [7.5, 3.3] },
+  ic10_l: { yo: 1.2073, ph: -21, ext: 5.7, dyc: -3.9, way: [[0.94, -0.2, 10, 1.8], [1.00, 0.0, -5, 1.6], [1.00, 0.0, -17, 2.6]], nk: [6.8, 7.5], tb: [5.0, 5.1], s10: [7.5, 3.1] },
+  ic10_r: { yo: 1.2044, ph: -70, ext: 4.7, dyc: -5.0, way: [[0.20, -0.3, 85, 3.4], [0.74, -0.6, 92, 2.4], [0.53, 0.0, 130, 1.5], [1.00, 0.0, 166, 1.3], [1.00, 0.0, 200, 2.7]], nk: [7.5, 7.5], tb: [5.0, 5.7], s10: [7.5, 3.2] },
+  ic11_l: { yo: 1.1749, ph: -11, ext: 2.5, dyc: -5.7, way: [[0.89, -0.3, 8, 1.6], [1.00, 0.0, -5, 1.6], [1.00, 0.0, -32, 4.2]], nk: [7.2, 7.5], tb: [5.7, 2.9], s10: [7.5, 1.5] },
+  ic11_r: { yo: 1.1761, ph: -63, ext: 6.2, dyc: -3.8, way: [[0.29, 1.6, 97, 1.5], [0.31, 1.6, 105, 1.5], [0.21, 0.9, 127, 1.7], [1.00, 0.0, 160, 1.4], [1.00, 0.0, 196, 1.8]], nk: [7.1, 7.5], tb: [5.7, 2.9], s10: [7.5, 1.5] },
+};
+/** Inward offset of the artery in the costal groove (mm), by rib: the smaller lower ribs need less. */
+const IC_IN: Record<number, number> = { 3: 5.0, 4: 5.0, 5: 5.0, 6: 5.0, 7: 4.9, 8: 4.8, 9: 4.6, 10: 4.5, 11: 4.6 };
+/**
+ * Extra groove stations [catmullRom(ribPath, 4) index, drop mm, inward mm] where a neighbour bulges against
+ * the rib: the left posterior costodiaphragmatic recess reaches the inner face of rib XI.
+ */
+const IC_DIPS: Record<string, [number, number, number][]> = { ic11_l: [[19, 6.7, 1.4], [20, 6.6, 1.6], [21, 6.0, 2.4], [22, 4.9, 3.7]] };
+/** Point `g` off the surface of the vertebral bodies at height y, angle th° (0 = left side, 90 = front, 180 = right side). */
+function bodyAt(y: number, th: number, g: number): V3 {
+  let i = 7;
+  while (i < 19 && VERTEBRAE[i + 1].c[1] > y) i++;
+  const P = (k: number) => {
+    const F = vertFrame(k), t = (th * Math.PI) / 180;
+    return F.P((F.v.rx + g) * Math.cos(t), y - F.v.c[1], (F.v.rz + g) * Math.sin(t));
+  };
+  const a = VERTEBRAE[i].c[1], b = VERTEBRAE[i + 1].c[1];
+  return lerp(P(i), P(i + 1), Math.max(0, Math.min(1, (a - y) / (a - b))));
+}
+/**
+ * Posterior intercostal arteries III–XI, both sides. Each leaves the posterior wall of the descending
+ * aorta (the right one medial to the left one; the upper ones close together at T6–T7, where the model's
+ * descending aorta begins, and ascending to their spaces) and reaches the vertebral bodies. The left ones
+ * run back on the left side of the bodies; the right ones cross the front of the bodies behind the
+ * oesophagus and the thoracic duct, so they are the longer. Each passes medial to the sympathetic trunk
+ * (between the trunk and the bone) below the ganglion of its vertebra and enters its space beside the
+ * neck of the rib, where it lies in the middle of the space. From the tubercle on it rises into the
+ * costal groove of the rib above (ribPath, the same centreline as the rib and the intercostal nerve):
+ * from the angle of the rib ≈ 4.3 mm below and 4.5–5 mm inside the rib centreline (XI: 4.0 / 4.6 mm),
+ * against the inner face of the lower border of the rib, 3.2 mm above the intercostal nerve
+ * (nervous/nerves.ts: 7.5 mm below, 0.5 mm outside) — vein–artery–nerve from above, so seen from the
+ * pleura the nerve shows below the artery — between the rib and the pleura, round the chest wall to the
+ * costochondral junction (III–VI, where the anterior intercostal arteries take over), the start of the
+ * costal arch (VII–X) or the abdominal wall (XI).
+ * Lumen 1.1 mm at the ostium, 0.95 mm at the tubercle, 0.8 mm at the end.
  */
 function intercostals(): Vessel[] {
   const out: Vessel[] = [];
-  const r = 0.0011, lungFree = 0.0175 - 0.0004 - r;
+  const mm = 0.001;
   for (const n of IC_LEVELS) {
-    const a = aortaAtY(1.322 - ((n - 3) * (1.322 - 1.160)) / 8);
-    const post = norm(perp([0, 0, -1], a.t)), left = norm(perp([1, 0, 0], a.t)), up = mul(a.t, -1);
-    const rise = n <= 4 ? 0.35 : n <= 6 ? 0.18 : 0;
-    for (const side of [1, -1]) {
-      const ph = side * (30 * Math.PI) / 180;
-      const d = norm(add(add(mul(post, Math.cos(ph)), mul(left, Math.sin(ph))), mul(up, rise)));
-      let l = 0.006;
-      while (l > 0.003 && closestOnPolyline(AO, add(a.p, mul(d, a.r + l))).d > lungFree) l -= 0.0005;
-      out.push(ves(`ic${n}_${side > 0 ? 'l' : 'r'}`, 'cardio_intercostal_a', 'arteries_small',
-        [add(a.p, mul(d, a.r * 0.6)), add(a.p, mul(d, a.r + l))], r, ['ao_desc'], 0));
+    const v = VERTEBRAE[6 + n];
+    for (const s of [1, -1]) {
+      const id = `ic${n}_${s > 0 ? 'l' : 'r'}`;
+      const q = IC[id];
+      const yc = v.c[1] + q.dyc * mm;
+      const a = aortaAtY(q.yo);
+      const post = norm(perp([0, 0, -1], a.t)), left = norm(perp([1, 0, 0], a.t));
+      const t = (q.ph * Math.PI) / 180;
+      const d = norm(add(mul(post, Math.cos(t)), mul(left, Math.sin(t))));
+      const pts: V3[] = [add(a.p, mul(d, a.r * 0.55)), add(a.p, mul(d, a.r + q.ext * mm))];
+      for (const [u, du, th, g] of q.way) pts.push(bodyAt(q.yo + u * (yc - q.yo) + du * mm, th, g * mm));
+      // beside the rib neck, at the tubercle, the start of the groove, then the costal groove (every
+      // other sample of the rib, plus the dips)
+      const D = catmullRom(ribPath(n, s), 4);
+      const off = (p: V3, [dd, ii]: [number, number]): V3 => add(add(p, [0, -dd * mm, 0]), mul(norm([-p[0], 0, -(p[2] + 0.012)]), ii * mm));
+      pts.push(off(D[6], q.nk));
+      const nPost = pts.length;
+      pts.push(off(D[8], q.tb), off(D[10], q.s10));
+      const last = n >= 7 && n <= 10 ? D.length - 5 : D.length - 1;
+      const groove: [number, number] = [n === 11 ? 4.0 : 4.3, IC_IN[n]];
+      const dips = IC_DIPS[id] ?? [];
+      for (let i = 12; i <= last; i++) {
+        const dip = dips.find((x) => x[0] === i);
+        if (dip) pts.push(off(D[i], [dip[1], dip[2]]));
+        else if (i % 2 === 0 && !dips.some((x) => Math.abs(x[0] - i) === 1)) pts.push(off(D[i], groove));
+      }
+      const r = pts.map((_, i) => (i < nPost ? 0.0011 - (0.00015 * i) / nPost : 0.00095 - (0.00015 * (i - nPost)) / (pts.length - 1 - nPost)));
+      out.push(ves(id, 'cardio_intercostal_a', 'arteries_small', pts, r, ['ao_desc'], 3));
     }
   }
   return out;
@@ -328,13 +422,32 @@ const EIV_R: V3[] = [CIV_R[CIV_R.length - 1], [-0.0395, 0.9410, -0.0270], [-0.04
   [-0.0425, 0.9035, -0.0180], [-0.0425, 0.8975, -0.0090], [-0.0425, 0.8900, 0.0000], [-0.0470, 0.8825, 0.0075], [-0.0530, 0.8765, 0.0135],
   [-0.0530, 0.8690, 0.0210], [-EIV_END_L[0], EIV_END_L[1], EIV_END_L[2]]];
 
-/** Left femoral → popliteal → tibial arteries (authored on the left, mirrored). */
+/** Origin height of the deep femoral artery (≈ 4 cm below the inguinal ligament). */
+const PFA_Y = 0.856;
+/** Left femoral (with the deep femoral) → popliteal → tibial arteries (authored on the left, mirrored). */
 function legArteries(): Vessel[] {
   const { th, sh } = legFrames();
   // starts at the inguinal ligament in front of the hip joint (mid-inguinal point)
   const fem = ves('fem_a_l', 'cardio_fem_a', 'arteries',
     [EIA_END_L, [0.0730, 0.8800, 0.0495], [0.0730, 0.8655, 0.0465], th(0.16, 0.0160, 0.0410), th(0.30, 0.0170, 0.0270), th(0.50, 0.0175, 0.0125), th(0.66, 0.0175, -0.0030), th(0.78, 0.0110, -0.0200)],
-    [0.0043, 0.0043, 0.0042, 0.0042, 0.0041, 0.0040, 0.0038, 0.0036], ['eia_l', 'pop_a_l']);
+    [0.0043, 0.0043, 0.0042, 0.0042, 0.0041, 0.0040, 0.0038, 0.0036], ['eia_l', 'pop_a_l', 'pfa_l']);
+  // deep femoral artery (profunda femoris), its largest branch: from the posterolateral wall ≈ 4 cm
+  // below the inguinal ligament (y 0.856, the ligament at EIA_END_L 0.896) at an acute angle down and
+  // back; it passes behind the femoral artery, then medially behind the femoral vein, and descends deep
+  // to (behind) the adductor longus, on the adductor brevis and then the adductor magnus, converging on
+  // the medial side of the femur (thigh frame of muscles/lowerLimb.ts: the longus is the superficial
+  // sector at θ 268–312°, brevis and magnus the deep ones), where it ends as the last perforating artery
+  // in the lower third of the thigh
+  const fs = vesselSamples(fem);
+  let k = 0;
+  while (fs.p[k + 1][1] > PFA_Y) k++;
+  const f = (fs.p[k][1] - PFA_Y) / (fs.p[k][1] - fs.p[k + 1][1]);
+  const c = lerp(fs.p[k], fs.p[k + 1], f), rf = fs.r[k] + (fs.r[k + 1] - fs.r[k]) * f, tn = norm(sub(fs.p[k + 1], fs.p[k]));
+  const pl = norm(perp([1, 0, -1.2], tn));
+  const pfa = ves('pfa_l', 'cardio_pfa', 'arteries',
+    [add(c, mul(pl, rf * 0.5)), add(add(c, mul(pl, rf + 0.003)), mul(tn, 0.006)), th(0.17, 0.0140, 0.0270), th(0.21, 0.0235, 0.0110),
+      th(0.25, 0.0245, -0.0045), th(0.32, 0.0230, -0.0070), th(0.40, 0.0200, -0.0090), th(0.48, 0.0145, -0.0110), th(0.58, 0.0080, -0.0125)],
+    [0.0027, 0.0027, 0.0026, 0.0025, 0.0024, 0.0023, 0.0022, 0.0020, 0.0019], ['fem_a_l']);
   // popliteal division below the knee (geom.ts forkArms): the tibioperoneal continuation (posterior
   // tibial artery) goes on almost straight, the anterior tibial artery leaves forwards and outwards
   // at ≈ 50° towards the gap above the interosseous membrane; spur at popBif, no end dome
@@ -357,7 +470,7 @@ function legArteries(): Vessel[] {
   const pta = ves('pta_l', 'cardio_pta', 'arteries_small',
     [fp.pts[fp.pts.length - 1], ptaNext, sh(0.45, -0.0090, -0.0200), sh(0.70, -0.0110, -0.0190), sh(0.90, -0.0150, -0.0180), sh(1.02, -0.0170, -0.0170)],
     [0.0022, 0.0020, 0.0019, 0.0018, 0.0017, 0.0016], ['pop_bif_a_l', 'pop_bif_p_l', 'ata_l']);
-  return [fem, pop, bifA, bifP, ata, pta];
+  return [fem, pfa, pop, bifA, bifP, ata, pta];
 }
 
 function iliacArteries(): Vessel[] {

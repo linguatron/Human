@@ -14,6 +14,7 @@ import { compile } from '../../../sdf/compile';
 import { evalD } from '../../../sdf/evalScalar';
 import { DIGESTIVE } from '../../landmarks';
 import { epiglottisShape, aryepiglotticFoldL } from './larynx';
+import { CHOANA } from './nose';
 
 export const PHARYNX = {
   /**
@@ -42,11 +43,14 @@ export function pharynxLumen(): SdfNode {
   // smallest half-size (oval cross-sections, rounded ends; the oropharynx keeps fuller front corners
   // where the fauces join it) — overlapping by more than the blend radius, so the posterior wall runs
   // down in one curve.
+  // the nasopharynx ends in front at the choanal frame (nose.ts CHOANA): only the two oval choanae of
+  // the nasal cavity pass through it
+  const front = S.plane([0, 0, 1], CHOANA.frontZ, NP);
   const parts: SdfNode[] = [
     // nasopharynx: a dome behind the choanae, its vault under the sphenoid / basiocciput
-    S.ellipsoid([0, 1.5965, 0.0140], [0.0135, 0.0140, 0.0215], NP),
+    S.smoothInter(0.003, S.ellipsoid([0, 1.5965, 0.0140], [0.0135, 0.0140, 0.0215], NP), front),
     // its lower part narrowing towards the isthmus (the old box's lower half, fully rounded)
-    S.box([0, 1.5905, 0.0130], [0.0125, 0.0080, 0.0150], { ...NP, round: 0.0080 }),
+    S.smoothInter(0.003, S.box([0, 1.5905, 0.0130], [0.0125, 0.0080, 0.0150], { ...NP, round: 0.0080 }), front),
     // lateral recesses with the pharyngeal openings of the Eustachian tubes; the tubal torus
     // (tubalTorusL, cut out below) arches over each opening inside the recess
     ...[1, -1].map((s) => S.ellipsoid([s * 0.0112, 1.6010, 0.0108], [0.0052, 0.0058, 0.0068], { t: 'pharynx_mucosa', l: 'resp_tubal_orifice' })),

@@ -10,6 +10,8 @@
  * Stages: duct · neck · axilla · thorax · abdomen · groin · knee · para (parathyroids) · tubes (needs
  * every other stage) · write. Stages other than duct/tubes/write are independent (run them in parallel).
  * GEN_DIR (default: <tmpdir>/lymph-gen) holds one JSON per stage.
+ * Stage 'airway' (alone) refits only the nodes around the trachea and the bronchi in the baked placed.ts
+ * (after the airway moved; see stageAirway).
  *
  * Rules (genlib.ts Room): every surface point of a node, the thymus, a trunk away from its attached ends
  * and the duct wall keeps ≥ CLEARANCE (1.5 mm) from the structures of other modules, the lumens and the
@@ -31,7 +33,7 @@ import { frame } from '../../../sdf/math';
 import { LIMBS, CLEARANCE } from '../../landmarks';
 import { thyroidGland } from '../respiratory/trachea';
 import {
-  buildWorld, Room, worldWithout, bestIn, ellRoom, type World, type Ell, fitNode, ellObstacle, tubeObstacle, snake, resample, routeTube, ellSurface,
+  buildWorld, Room, worldWithout, bestIn, ellRoom, type World, type Ell, fitNode, ellObstacle, tubeObstacle, snake, resample, routeTube, ellSurface, ellDist,
   add, sub, mul, dot, cross, norm, dist, lerp, mx, r4, perpOf, spline, polyLength,
 } from './genlib';
 import type { PlacedNode, PlacedTube, PlacedEll } from './placed';
@@ -208,15 +210,17 @@ function axillaGroups(side: 1 | -1): Group[] {
 
 function thoraxGroups(): Group[] {
   return [
+    // around the airway (AIRWAY: the carina at T4–T5, the main bronchi, the lobar divisions in the hila)
     { l: 'lym_nodes_tracheobronchial', seeds: [
-      S1(0.001, 1.298, 0.000, 0.005, 0.0035, 0.0025, 0.008, [1, 0, 0]),          // inferior (subcarinal)
-      SB([-0.032, 1.322, -0.014, -0.010, 1.362, 0.022], 0.0042),                // right superior
-      SB([0.010, 1.318, -0.022, 0.032, 1.348, 0.012], 0.0038),                  // left superior
-      SB([-0.030, 1.345, -0.010, -0.012, 1.385, 0.025], 0.0035),                // right paratracheal
+      S1(0.001, 1.341, 0.002, 0.005, 0.0035, 0.0025, 0.006, [1, 0, 0]),         // inferior (subcarinal), under the carina
+      S1(-0.013, 1.370, 0.027, 0.0042, 0.00294, 0.0021, 0.003),                // right superior, in front of the lower trachea
+      S1(0.015, 1.359, 0.000, 0.0032, 0.00225, 0.0016, 0.002, [0, 1, 0]),     // left superior: tracheobronchial angle under the arch
+      S1(-0.0180, 1.3813, 0.0246, 0.0035, 0.00245, 0.00175, 0.002),            // right paratracheal
     ] },
     { l: 'lym_nodes_bronchopulmonary', seeds: [
-      S1(-0.046, 1.312, -0.012, 0.0035, 0.0025, 0.0018, 0.009), SB([-0.062, 1.268, -0.012, -0.040, 1.300, 0.022], 0.0032),
-      S1(0.050, 1.316, -0.018, 0.0035, 0.0025, 0.0018, 0.009), S1(0.052, 1.288, 0.004, 0.0032),
+      // hilar: at the divisions of the main bronchi into the lobar bronchi
+      SB([-0.052, 1.322, -0.020, -0.026, 1.346, 0.012], 0.0035), SB([-0.050, 1.290, -0.024, -0.030, 1.322, 0.012], 0.0032),
+      SB([0.034, 1.312, -0.020, 0.058, 1.336, 0.006], 0.0035), SB([0.036, 1.284, -0.012, 0.062, 1.312, 0.012], 0.0032),
     ] },
     { l: 'lym_nodes_mediastinal', seeds: [
       S1(-0.024, 1.378, 0.054, 0.0035, 0.0025, 0.0018, 0.008), // anterior, by the brachiocephalic veins
@@ -596,6 +600,72 @@ async function stageTubes(): Promise<{ tubes: PlacedTube[] }> {
   return { tubes };
 }
 
+// ───────────────────────────── airway nodes (in place) ─────────────────────────────
+
+const AIRWAY_GROUPS = new Set(['lym_nodes_tracheobronchial', 'lym_nodes_bronchopulmonary']);
+
+/**
+ * Stage 'airway' (alone, after the airway was moved): refit only the tracheobronchial and bronchopulmonary
+ * nodes (thoraxGroups) around the current airway, with the rest of the baked geometry (./placed.ts: the
+ * duct, the thymus, every other node) as obstacles; re-route the tubes that hang on them (the right
+ * bronchomediastinal trunk and the chains of these groups, as stageTubes does) and rewrite ./placed.ts
+ * in place: everything else stays as baked, the stage results in GEN_DIR are not needed.
+ */
+async function stageAirway(): Promise<void> {
+  const P = await import('./placed');
+  const duct: DuctOut = { duct: P.DUCT, cisterna: P.CISTERNA, valves: P.VALVES };
+  const W = await world();
+  const R = new Room(W).focus([-0.08, 1.24, -0.08, 0.08, 1.46, 0.10]);
+  R.extra.push(ductObstacle(duct, 0.001)!);
+  for (const e of P.THYMUS) R.extra.push(ellObstacle(e, 0.0012));
+  const keep = P.NODES.filter((n) => !AIRWAY_GROUPS.has(n.l));
+  for (const n of keep) R.extra.push(ellObstacle(n, 0.0006));
+  // 0.6 mm more from the reserved corridors (aorta, airway): the room is sampled on the node's surface
+  // grid, the validator measures the drawn node from the corridor's axis
+  R.extra.push((p) => R.corridor(p) - 0.0006);
+  const fresh: PlacedNode[] = [];
+  for (const g of thoraxGroups().filter((x) => AIRWAY_GROUPS.has(x.l))) fitGroup(R, g, fresh);
+
+  // tubes: every node, the thymus and the duct are obstacles (the tubes attach to them only at their ends)
+  const RT = new Room(W).focus([-0.10, 1.24, -0.08, 0.10, 1.47, 0.10]);
+  for (const n of [...keep, ...fresh]) RT.extra.push(ellObstacle(n, 0.0003));
+  for (const e of P.THYMUS) RT.extra.push(ellObstacle(e, 0.0006));
+  RT.extra.push(ductObstacle(duct, 0.0003)!);
+  RT.extra.push((p) => RT.corridor(p) - 0.0006);
+  const tubes: PlacedTube[] = [];
+  const add1 = (l: string, via: V3[], rMax: number, o: { attachA?: number; attachB?: number; rMin?: number; iters?: number } = {}) => {
+    const t = routeTube(RT, via, rMax, o.rMin ?? 0.00045, { attachA: o.attachA ?? 0.003, attachB: o.attachB ?? 0.003, iters: o.iters ?? 30 });
+    if (t.worst < CLEARANCE * 0.85) { log(`  ✗ ${l}: worst ${mm(t.worst)} mm at ${t.at >= 0 ? t.pts[t.at].map(r4) : '-'} (${t.at >= 0 ? RT.near(t.pts[t.at]) : ''}) — dropped`); return; }
+    tubes.push({ l, pts: t.pts, r: t.r });
+    log(`  ${l}: ${(polyLength(t.pts) * 1000).toFixed(0)} mm, r ${mm(Math.min(...t.r))}–${mm(Math.max(...t.r))}, worst ${mm(t.worst)} mm`);
+  };
+  // right bronchomediastinal trunk (stageTubes): from the highest right tracheobronchial node to the right duct
+  const tbR = fresh.filter((n) => n.l === 'lym_nodes_tracheobronchial' && n.c[0] < 0);
+  if (tbR.length) {
+    const n = tbR.reduce((a, b) => (b.c[1] > a.c[1] ? b : a));
+    const via: V3[] = [[-0.022, 1.398, 0.014], [-0.030, 1.425, -0.004]];
+    add1('lym_bronchomediastinal_trunk', [nodeExit(n, via[0]), ...via, [-0.050, 1.440, 0.000]], 0.0008, { attachB: 0.004, iters: 40 });
+  }
+  // chains inside the groups (the tracheobronchial nodes as one chain, the bronchopulmonary per side)
+  for (const l of AIRWAY_GROUPS) for (const s of [1, -1]) {
+    const ns = fresh.filter((n) => n.l === l && (l === 'lym_nodes_tracheobronchial' ? s === 1 : n.c[0] * s > 0));
+    for (const [a, b] of chainLinks(ns, 0.035)) add1('lym_efferent', [nodeExit(a, b.c), nodeExit(b, a.c)], 0.0006, { attachA: 0.0015, attachB: 0.0015, rMin: 0.0004, iters: 25 });
+  }
+
+  // splice: the new nodes and tubes take the places of the old ones
+  const old = P.NODES.filter((n) => AIRWAY_GROUPS.has(n.l));
+  const onOld = (p: V3) => old.some((n) => ellDist(n, p) < 0.0015);
+  const dropped = (t: PlacedTube) => t.l === 'lym_bronchomediastinal_trunk' || (t.l === 'lym_efferent' && (onOld(t.pts[0]) || onOld(t.pts[t.pts.length - 1])));
+  const i0 = P.NODES.findIndex((n) => AIRWAY_GROUPS.has(n.l));
+  const nodes = [...P.NODES.slice(0, i0).filter((n) => !AIRWAY_GROUPS.has(n.l)), ...fresh, ...P.NODES.slice(i0).filter((n) => !AIRWAY_GROUPS.has(n.l))];
+  const t0 = P.TUBES.findIndex(dropped);
+  const kept = P.TUBES.filter((t) => !dropped(t));
+  const at = t0 < 0 ? kept.length : P.TUBES.slice(0, t0).filter((t) => !dropped(t)).length;
+  const allTubes = [...kept.slice(0, at), ...tubes, ...kept.slice(at)];
+  writeFileSync(join(HERE, 'placed.ts'), placedSource(duct, nodes, allTubes, P.THYMUS));
+  log(`airway: ${old.length} → ${fresh.length} nodes, ${P.TUBES.length - kept.length} → ${tubes.length} tubes; placed.ts rewritten`);
+}
+
 // ───────────────────────────── write ─────────────────────────────
 
 const v3s = (p: V3) => `[${p.map((v) => r4(v)).join(', ')}]`;
@@ -608,6 +678,27 @@ function stageWrite(): void {
   for (const s of ['neck', 'axillaL', 'axillaR', 'thorax', 'abdomen', 'groin', 'knee']) nodes.push(...(load<NodesOut>(s)?.nodes ?? []));
   const thymus = load<{ ells: PlacedEll[] }>('thymus')?.ells ?? [];
   const tubes = load<{ tubes: PlacedTube[] }>('tubes')?.tubes ?? [];
+  writeFileSync(join(HERE, 'placed.ts'), placedSource(d, nodes, tubes, thymus));
+  log(`placed.ts: duct ${d?.duct.pts.length ?? 0} pts, ${nodes.length} nodes, ${tubes.length} tubes, thymus ${thymus.length}`);
+  const para = load<{ glands: PlacedEll[] }>('para');
+  if (para) {
+    writeFileSync(join(HERE, '../endocrine/placed.ts'), `/**
+ * GENERATED by ../lymphatic/gen.ts (stage 'para') — do not edit by hand.
+ * Parathyroid glands on the back of the thyroid lobes (superior and inferior, left and right).
+ */
+import type { V3 } from '../../../sdf/types';
+
+export interface PlacedGland { c: V3; r: V3; a: V3; b: V3 }
+export const PARATHYROIDS: PlacedGland[] = [
+${para.glands.map((e) => `  { ${ellS(e)} },`).join('\n')}
+];
+`);
+    log(`endocrine/placed.ts: ${para.glands.length} parathyroids`);
+  }
+}
+
+/** Source text of ./placed.ts. */
+function placedSource(d: DuctOut | null, nodes: PlacedNode[], tubes: PlacedTube[], thymus: PlacedEll[]): string {
   const L: string[] = [];
   L.push(`/**
  * GENERATED by ./gen.ts (npx tsx src/anatomy/modules/lymphatic/gen.ts …) — do not edit by hand.
@@ -629,23 +720,7 @@ export interface PlacedTube { l: string; pts: V3[]; r: number[]; carve?: boolean
   L.push(`export const NODES: PlacedNode[] = [\n${nodes.map((n) => `  { l: '${n.l}', ${ellS(n)} },`).join('\n')}\n];`);
   L.push(`export const TUBES: PlacedTube[] = [\n${tubes.map((t) => `  { l: '${t.l}', pts: [${t.pts.map(v3s).join(', ')}], r: ${arr(t.r)}${t.carve ? ', carve: true' : ''}${t.beads ? `, beads: ${t.beads}` : ''} },`).join('\n')}\n];`);
   L.push(`export const THYMUS: PlacedEll[] = [\n${thymus.map((e) => `  { ${ellS(e)} },`).join('\n')}\n];\n`);
-  writeFileSync(join(HERE, 'placed.ts'), L.join('\n'));
-  log(`placed.ts: duct ${d?.duct.pts.length ?? 0} pts, ${nodes.length} nodes, ${tubes.length} tubes, thymus ${thymus.length}`);
-  const para = load<{ glands: PlacedEll[] }>('para');
-  if (para) {
-    writeFileSync(join(HERE, '../endocrine/placed.ts'), `/**
- * GENERATED by ../lymphatic/gen.ts (stage 'para') — do not edit by hand.
- * Parathyroid glands on the back of the thyroid lobes (superior and inferior, left and right).
- */
-import type { V3 } from '../../../sdf/types';
-
-export interface PlacedGland { c: V3; r: V3; a: V3; b: V3 }
-export const PARATHYROIDS: PlacedGland[] = [
-${para.glands.map((e) => `  { ${ellS(e)} },`).join('\n')}
-];
-`);
-    log(`endocrine/placed.ts: ${para.glands.length} parathyroids`);
-  }
+  return L.join('\n');
 }
 
 // ───────────────────────────── main ─────────────────────────────
@@ -658,6 +733,7 @@ for (const st of stages) {
   else if (st === 'para') save('para', await stagePara());
   else if (st === 'tubes') save('tubes', await stageTubes());
   else if (st === 'write') stageWrite();
+  else if (st === 'airway') await stageAirway();
   else if (REGIONS[st]) save(st, await stageNodes(st));
   else throw new Error(`unknown stage ${st}`);
   log(`stage ${st}: ${((Date.now() - t0) / 1000).toFixed(0)} s`);
