@@ -21,7 +21,8 @@ import { TOURS } from '../../src/data/tours';
 import { cardSpeech, poiSpeech } from '../../src/tours/narration';
 import { voiceKey } from '../../src/tours/voicekey';
 
-export type PhraseKind = 'intro' | 'stop' | 'card' | 'poi';
+/** intro: «title. intro» (videos of tours without a hook); hook / outro: the video's opening and closing lines. */
+export type PhraseKind = 'intro' | 'hook' | 'outro' | 'stop' | 'card' | 'poi';
 
 export interface Phrase {
   /** Stable id: `stop:breath#3`, `card:resp_trachea`, `poi:overview`, `intro:breath`. */
@@ -40,11 +41,13 @@ export function collectPhrases(): Phrase[] {
   const add = (kind: PhraseKind, id: string, text: string) => out.push({ id: `${kind}:${id}`, kind, text, key: voiceKey(text) });
   for (const t of TOURS) {
     add('intro', t.id, `${t.title}. ${t.intro}`);
+    if (t.hook) add('hook', t.id, t.hook);
     let n = 0;
     for (const seg of t.segments) {
       const stops = seg.kind === 'path' ? seg.stops : seg.stop ? [seg.stop] : [];
       for (const st of stops) add('stop', `${t.id}#${++n}`, `${byKey.get(st.label)?.name ?? st.label}. ${st.text}`);
     }
+    if (t.outro) add('outro', t.id, t.outro);
   }
   for (const l of A.labels) if (l.key !== 'none' && (l.desc || l.facts?.length)) add('card', l.key, cardSpeech(l));
   for (const p of [...BUILTIN_POIS, ...A.pois]) add('poi', p.id, poiSpeech(p));

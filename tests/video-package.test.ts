@@ -51,6 +51,17 @@ describe('chapters', () => {
     expect(ch2).toHaveLength(5);
     expect(checkChapters(ch2, DUR)).toEqual([]);
   });
+  it('name the chapters of a new recording from its events: hook, stop titles, the closing line', () => {
+    const v2: Clip[] = [
+      { k: 0, t: 0, dur: 8.9, text: 'Куда попадает воздух после вдоха? Пролетим с ним.', kind: 'hook' },
+      ...clips.slice(1).map((c, i) => ({ ...c, kind: 'stop', stop: i + 1, title: `Остановка ${i + 1}` })),
+      { k: 6, t: last.t + last.dur * 1000 + 2200, dur: 10.9, text: 'Вот и весь путь.', kind: 'outro' },
+    ];
+    const end = v2[6].t / 1000 + 10.9 + 0.6 + 12;
+    const ch = chapters(v2, end, {});
+    expect(ch.map((c) => c.title)).toEqual(['Вступление', 'Остановка 1', 'Остановка 2', 'Остановка 3', 'Остановка 4', 'Остановка 5', 'Итог']);
+    expect(checkChapters(ch, end)).toEqual([]);
+  });
   it('write times as YouTube does', () => {
     expect([formatTime(0), formatTime(59.9), formatTime(61), formatTime(3725)]).toEqual(['00:00', '00:59', '01:01', '1:02:05']);
   });

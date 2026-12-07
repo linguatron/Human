@@ -16,9 +16,10 @@ For every tour, from the recorder's work folder WORK/<id> (video.mp4 without sou
   python3 tools/video/remaster.py [ids|all] [--profile yt-v1-720p30] [--upscale 2560x1440]
                                   [--work out/video-work] [--out out/youtube] [--voice public/voice] [--no-package]
 """
-import argparse, json, os, re, shutil, subprocess, sys
+import argparse, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 ROOT = os.path.dirname(os.path.dirname(HERE))
 LIST = json.load(open(os.path.join(HERE, 'tours.json')))
 NAMES = {t['id']: t['file'] for t in LIST}
@@ -40,81 +41,13 @@ for t in only:
     if t not in NAMES: sys.exit(f'unknown tour {t!r} (tools/video/tours.json)')
 
 
-def run(cmd, **kw):
-    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
-    if r.returncode:
-        raise RuntimeError(f"{' '.join(cmd[:6])}… failed:\n{r.stderr[-2000:]}")
-    return r
-
-
-def duration(f):
-    return float(run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).stdout)
-
-
-def snapshot_clip(name, want, dst_dir):
-    """The recording of `name` whose length is `want` s: the working copy or a version from git history."""
-    dst = os.path.join(dst_dir, name)
-    if os.path.exists(dst) and abs(duration(dst) - want) < 0.03:
-        return dst
-    os.makedirs(dst_dir, exist_ok=True)
-    cur = os.path.join(VOICE, name)
-    if os.path.exists(cur) and abs(duration(cur) - want) < 0.03:
-        shutil.copy(cur, dst)
-        return dst
-    rel = os.path.relpath(os.path.join(VOICE, name), ROOT)
-    revs = run(['git', 'rev-list', '--all', '--', rel], cwd=ROOT).stdout.split()
-    for rev in revs:
-        blob = subprocess.run(['git', 'show', f'{rev}:{rel}'], cwd=ROOT, capture_output=True)
-        if blob.returncode:
-            continue
-        with open(dst, 'wb') as f:
-            f.write(blob.stdout)
-        if abs(duration(dst) - want) < 0.03:
-            return dst
-    os.remove(dst) if os.path.exists(dst) else None
-    raise RuntimeError(f'no version of {name} lasts {want:.2f} s (working copy or git history)')
-
-
-def loudnorm_stats(f, extra=''):
-    r = run(['ffmpeg', '-hide_banner', '-nostats', '-i', f, '-af',
-             f"loudnorm=I={P['lufs']}:TP={P['tp']}:LRA={P['lra']}{extra}:print_format=json", '-f', 'null', '-'])
-    return json.loads(r.stderr[r.stderr.rindex('{'):r.stderr.rindex('}') + 1])
-
-
-def master_audio(events, clips, E, yt):
-    """Voice stem → pre-gain under a limiter → linear two-pass loudnorm. Returns the normalised wav and stats."""
-    voice = os.path.join(yt, 'voice.wav')
-    inputs, filt, labels = [], [], []
-    for i, (e, c) in enumerate(zip(events, clips)):
-        inputs += ['-i', c]
-        ms = max(0, int(round(e['t'])))
-        filt.append(f'[{i}:a]aresample=48000,aformat=channel_layouts=stereo,adelay={ms}|{ms},apad[a{i}]')
-        labels.append(f'[a{i}]')
-    filt.append(f"{''.join(labels)}amix=inputs={len(events)}:normalize=0:duration=longest,atrim=0:{E:.3f}[aout]")
-    run(['ffmpeg', '-y', '-v', 'error', *inputs, '-filter_complex', ';'.join(filt), '-map', '[aout]',
-         '-c:a', 'pcm_s24le', '-ar', '48000', '-ac', '2', voice])
-    gain = P['lufs'] - float(loudnorm_stats(voice)['input_i']) + 0.35
-    pre, norm = os.path.join(yt, 'pre.wav'), os.path.join(yt, 'voice_norm.wav')
-    for attempt in range(4):
-        run(['ffmpeg', '-y', '-v', 'error', '-i', voice, '-af',
-             f"volume={gain:.2f}dB,alimiter=limit={P['limiter']}:attack=5:release=60:level=false",
-             '-c:a', 'pcm_s24le', '-ar', '48000', pre])
-        m = loudnorm_stats(pre)
-        r = run(['ffmpeg', '-y', '-hide_banner', '-nostats', '-i', pre, '-af',
-                 f"loudnorm=I={P['lufs']}:TP={P['tp']}:LRA={P['lra']}:measured_I={m['input_i']}:measured_TP={m['input_tp']}"
-                 f":measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}"
-                 ':linear=true:print_format=summary', '-c:a', 'pcm_s24le', '-ar', '48000', norm])
-        kind = re.search(r'Normalization Type:\s*(\w+)', r.stderr)
-        if kind and kind.group(1) == 'Linear':
-            return norm, {'gain_db': round(gain, 2), 'pre': m, 'type': 'Linear', 'attempts': attempt + 1}
-        gain += P['lufs'] - float(m['input_i'])  # louder pre-gain: the limiter takes the peaks
-    raise RuntimeError('loudnorm stays dynamic')
+from master import COLOR_TAGS, duration, master_audio, run, snapshot_clip, x264  # noqa: E402
 
 
 def master_video(src, audio, T, E, out):
     W, H = (int(x) for x in (args.upscale or f"{P['width']}x{P['height']}").split('x'))
     fps, tail, fo, dim = P['fps'], P['tailS'], P['fadeOutS'], P['endDim']
-    tags = 'setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709'
+    tags = COLOR_TAGS
     filt = (f'[0:v]trim=0:{T:.3f},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={tail},'
             f'scale={W}:{H}:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt601:in_range=pc'
             f':out_color_matrix=bt709:out_range=tv,format=yuv420p[v0];'
@@ -124,8 +57,7 @@ def master_video(src, audio, T, E, out):
             f'[1:a]atrim=0:{E:.3f},afade=t=out:st={E - fo:.3f}:d={fo}[a]')
     part = out + '.part.mp4'
     run(['ffmpeg', '-y', '-v', 'error', '-i', src, '-i', audio, '-filter_complex', filt, '-map', '[v]', '-map', '[a]',
-         '-r', str(fps), '-c:v', 'libx264', '-preset', P['preset'], '-crf', str(P['crf']), '-profile:v', 'high',
-         '-x264-params', f"keyint={P['keyint']}:min-keyint={P['keyint']}:scenecut=0:open-gop=0:bframes=2",
+         '-r', str(fps), *x264(P),
          '-c:a', 'aac', '-b:a', P['audioBitrate'], '-ar', '48000', '-ac', '2',
          '-use_editlist', '0', '-movflags', '+faststart', part])
     os.replace(part, out)
@@ -140,7 +72,7 @@ for tour in only:
         src = os.path.join(d, 'video.mp4')
         if not events or not os.path.exists(src):
             raise RuntimeError(f'no events.json or video.mp4 in {d}')
-        clips = [snapshot_clip(os.path.basename(e['wav']), e['dur'], os.path.join(d, 'clips')) for e in events]
+        clips = [snapshot_clip(os.path.basename(e['wav']), e['dur'], os.path.join(d, 'clips'), VOICE) for e in events]
         last = events[-1]
         T = last['t'] / 1000 + last['dur'] + LEAVE_AFTER_S
         vd = duration(src)
@@ -149,7 +81,7 @@ for tour in only:
         E = T + P['tailS']
         yt = os.path.join(d, 'yt')
         os.makedirs(yt, exist_ok=True)
-        audio, stats = master_audio(events, clips, E, yt)
+        audio, stats = master_audio(events, clips, E, P, yt)
         os.makedirs(os.path.join(OUT, name), exist_ok=True)
         out = os.path.join(OUT, name, f'{name}.mp4')
         master_video(src, audio, T, E, out)

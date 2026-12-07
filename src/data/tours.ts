@@ -71,6 +71,13 @@ export interface TourDef {
   short: string;
   /** 2–3 sentences shown before the start. */
   intro: string;
+  /**
+   * Videos only (tools/video): the opening line over the first flight, ≤ 10 s of speech — a question or a concrete
+   * promise of the route, read instead of «title. intro» (the title is on screen). Without it the video reads that.
+   */
+  hook?: string;
+  /** Videos only: the closing line after the last stop, ≤ 12 s — the answer to the hook and the next tour. */
+  outro?: string;
   /** Organ system (accent colour). */
   system: SystemId;
   segments: TourSegment[];
@@ -83,6 +90,9 @@ export const TOURS: TourDef[] = [
     short: 'Нос, глотка, гортань, трахея и бронхи — путь вдоха',
     intro: 'Проделаем путь, который за сутки проходят 10–12 тысяч литров воздуха: через левую ноздрю в носовую полость, '
       + 'глотку и гортань, по трахее и правому бронху — до альвеол, где кислород переходит в кровь. Маршрут длиной около 57 см.',
+    hook: 'Куда попадает воздух после вдоха? Пролетим с ним около 57 см дыхательных путей — от ноздри до альвеол, где кислород уходит в кровь.',
+    outro: 'Вот и весь путь: нос очищает и согревает воздух, гортань охраняет вход, бронхи разводят его по лёгким, '
+      + 'а в альвеолах кислород уходит в кровь. В следующей экскурсии — путь пищи.',
     system: 'respiratory',
     segments: [
       {
@@ -93,19 +103,19 @@ export const TOURS: TourDef[] = [
         stops: [
           // look: the internal nasal valve (NOSE.valve) in the middle of the frame
           { at: { label: 'resp_nasal_vestibule', offset: 0.008 }, look: { point: [0.0072, 1.6005, 0.0955] }, label: 'resp_nasal_vestibule',
-            text: 'Мы в левой ноздре — в преддверии носа. Оно выстлано кожей, и в живом носу на ней растут жёсткие волоски-вибриссы — первый фильтр от крупной пыли. Впереди носовой клапан — самое узкое место носовых путей.' },
+            text: 'Мы в левой ноздре. Оно выстлано кожей, и в живом носу на ней растут жёсткие волоски-вибриссы — первый фильтр от крупной пыли. Впереди носовой клапан — самое узкое место носовых путей.' },
           // just past the valve, looking back and up along the lateral wall: the front ends of the inferior,
           // middle and superior conchae stacked above the floor, the septum on the left
           { at: { label: 'resp_nasal_cavity', offset: 0.004 }, look: { point: [0.0100, 1.6095, 0.0700] }, label: 'resp_concha_inf',
-            text: 'Носовая полость. Сбоку нависают носовые раковины — костные выступы, покрытые слизистой. Они закручивают поток, а густая сеть сосудов слизистой согревает и увлажняет воздух, прежде чем он попадёт в лёгкие.' },
+            text: 'Это самая крупная из трёх носовых раковин — костных выступов, покрытых слизистой. Раковины закручивают поток, а густая сеть сосудов слизистой согревает и увлажняет воздух, прежде чем он попадёт в лёгкие.' },
           // at the front of the nasopharynx, just behind the choanal frame (nose.ts CHOANA); look: between the two
           // tubal orifices (≈ AIRWAY.nasopharynx, shifted towards the camera's side of the midline): both
           // orifices with their tori and the pharyngeal tonsil
           { at: { label: 'resp_nasopharynx', offset: 0.0 }, look: { point: [0.003, 1.598, 0.010] }, label: 'resp_nasopharynx',
-            text: 'Носоглотка: здесь воздух поворачивает вниз. На её боковых стенках открываются слуховые трубы, соединяющие глотку со средним ухом, — поэтому насморк нередко «отдаётся» в уши.' },
+            text: 'Здесь воздух поворачивает вниз. На её боковых стенках открываются слуховые трубы, соединяющие глотку со средним ухом, — поэтому насморк нередко «отдаётся» в уши.' },
           // look forward through the fauces into the mouth (uvula, tonsils, tongue, teeth)
           { at: 'end', look: { poi: 'resp_tour_oropharynx' }, label: 'resp_oropharynx',
-            text: 'Ротоглотка — перекрёсток дыхательного и пищеварительного путей: спереди открывается рот. Ниже пути расходятся: воздух идёт вперёд, в гортань, а пища — назад, в пищевод.' },
+            text: 'Это перекрёсток дыхательного и пищеварительного путей: спереди открывается рот. Ниже пути расходятся: воздух идёт вперёд, в гортань, а пища — назад, в пищевод.' },
         ],
       },
       {
@@ -122,16 +132,16 @@ export const TOURS: TourDef[] = [
         stops: [
           // in the vestibule ≈ 2 cm above the rima: both vocal folds and the glottis whole
           { at: { label: 'resp_subglottis', offset: -0.022 }, look: { poi: 'resp_larynx' }, label: 'resp_vocal_folds',
-            text: 'Внизу — голосовые складки; щель между ними — самое узкое место гортани. При дыхании складки разведены, а при речи смыкаются и колеблются выдыхаемым воздухом, рождая голос.' },
+            text: 'Они внизу, а щель между ними — самое узкое место гортани. При дыхании складки разведены, а при речи смыкаются и колеблются выдыхаемым воздухом, рождая голос.' },
           { at: { label: 'resp_trachea', offset: 0.02 }, label: 'resp_trachea',
-            text: 'Трахея — прямая трубка длиной 10–12 см. Кольцевые выступы стенки — хрящевые полукольца: они держат просвет открытым при любом движении шеи. Сзади, где хряща нет, к трахее прилежит пищевод.' },
+            text: 'Это прямая трубка длиной 10–12 см. Кольцевые выступы стенки — хрящевые полукольца: они держат просвет открытым при любом движении шеи. Сзади, где хряща нет, к трахее прилежит пищевод.' },
           { at: { label: 'resp_carina' }, label: 'resp_carina',
             text: 'Развилка трахеи на уровне IV–V грудных позвонков: впереди острый гребень — киль, по сторонам устья главных бронхов. Мы свернём направо: правый бронх короче, шире и идёт круче, поэтому вдохнутые предметы чаще попадают именно в него.' },
           // end of the intermediate bronchus: the fork into the middle- and lower-lobe bronchi
           { at: { label: 'resp_bronchus_lobar', offset: -0.010 }, look: { ahead: 0.0075 }, label: 'resp_bronchus_lobar',
             text: 'Бронхиальное дерево ветвится: главный бронх, долевые — по одному на каждую долю лёгкого, сегментарные и всё более мелкие. От трахеи до альвеол — около 23 поколений ветвлений.' },
           { at: { label: 'resp_bronchiole', offset: 0.002 }, label: 'resp_bronchiole',
-            text: 'Бронхиолы: хряща в стенке уже нет, просвет регулирует кольцевая гладкая мышца — её спазм вызывает приступ астмы. Воздух здесь почти останавливается, и дальше кислород движется в основном диффузией.' },
+            text: 'Хряща в их стенке уже нет, просвет регулирует кольцевая гладкая мышца — её спазм вызывает приступ астмы. Воздух здесь почти останавливается, и дальше кислород движется в основном диффузией.' },
         ],
       },
       {

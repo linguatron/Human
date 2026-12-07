@@ -4,16 +4,22 @@
  * the recorder saved (WORK/<id>/events.json). remaster.py puts the video itself there.
  *
  *   npx tsx tools/video/package.ts [ids|all] [--work out/video-work] [--out out/youtube] [--profile yt-v1-720p30]
+ *                                  [--video out/videos-new]
+ *
+ * --video: a folder with finished videos (a new recording, recserver.py): <NN_name>.mp4 is linked into the package
+ * and a thumbnail <NN_name>.thumb.png (rec.js R.thumb) becomes thumbnail.png (3840×2160) and thumbnail.jpg
+ * (1920×1080, ≤ 2 MB).
  *
  * Exit code 1 when a chapter list, subtitle file, title or description breaks the rules (package-lib.ts).
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   LEAVE_AFTER_S, SILENCE, afterTitle, chapters, chaptersText, checkChapters, checkCues, checkDescription, checkTitle, cues,
   description, srt, tags, videoTitle, vtt, type Clip, type Pauses, type Series,
 } from './package-lib';
+import { TOURS } from '../../src/data/tours';
 
 const HERE = import.meta.dirname;
 const ROOT = resolve(HERE, '..', '..');
@@ -27,6 +33,7 @@ const opt = (name: string, def: string) => {
 const WORK = resolve(opt('work', join(ROOT, 'out', 'video-work')));
 const OUT = resolve(opt('out', join(ROOT, 'out', 'youtube')));
 const PROFILE_NAME = opt('profile', 'yt-v1-720p30');
+const VIDEO_DIR = opt('video', '');
 const LIST = read<{ id: string; file: string }[]>(join(HERE, 'tours.json'));
 const PROFILE = read<Record<string, { tailS?: number; width: number; height: number; fps: number }>>(join(HERE, 'profile.json'))[PROFILE_NAME];
 if (!PROFILE) throw new Error(`no profile ${PROFILE_NAME} in tools/video/profile.json`);
@@ -75,6 +82,13 @@ for (const id of want) {
   const dir = join(OUT, name);
   mkdirSync(dir, { recursive: true });
   const video = join(dir, `${name}.mp4`);
+  if (VIDEO_DIR) {
+    const src = resolve(VIDEO_DIR, `${name}.mp4`);
+    if (!existsSync(src)) { console.log(`${id}: no ${src}`); bad++; continue; }
+    place(src, video);
+    const th = resolve(VIDEO_DIR, `${name}.thumb.png`);
+    if (existsSync(th)) thumbnails(th, dir);
+  }
   const last = clips[clips.length - 1];
   const dur = existsSync(video) ? duration(video) : last.t / 1000 + last.dur + LEAVE_AFTER_S + (PROFILE.tailS ?? 0);
 
@@ -87,7 +101,7 @@ for (const id of want) {
   const next = { id: nextT.id, n: ((i + 1) % LIST.length) + 1, title: existsSync(nextMeta) ? read<{ title: string }>(nextMeta).title : nextT.id };
   const title = videoTitle(meta.title, n, SERIES.tours[id]?.title);
   const src = [...((SOURCES.common as string[]) ?? []), ...((SOURCES[id] as string[]) ?? [])];
-  const desc = description({ id, n, total: LIST.length, tourTitle: meta.title, intro: afterTitle(clips[0].text), chapters: ch, next, sources: src, series: SERIES });
+  const desc = description({ id, n, total: LIST.length, tourTitle: meta.title, intro: clips[0].kind === 'hook' ? `${clips[0].text} ${TOURS.find((t) => t.id === id)?.intro ?? ''}` : afterTitle(clips[0].text), chapters: ch, next, sources: src, series: SERIES });
   const tg = tags(meta.title, ch, SERIES);
 
   writeFileSync(join(dir, 'chapters.txt'), chaptersText(ch) + '\n');
@@ -130,8 +144,29 @@ ${sourcesFinal ? '' : '- [ ] Источники в описании — черн
 - [ ] «Статистика для сисадминов»: content loudness около 0 dB.
 - [ ] Вписать адрес ролика в \`tools/video/youtube.json\` (\`tours.<id>.url\`) и пересобрать пакет: появятся ссылки «Следующая экскурсия».
 
-## Известные недостатки v1 (исправляются перезаписью)
+${PROFILE_NAME.startsWith('yt-v1') ? `## Известные недостатки v1 (исправляются перезаписью)
 - Неподвижная заставка с абзацем текста в начале.
 - Нижняя подпись повторяет диктора; в стоп-кадре хвоста видна плашка экскурсии.
-`;
+` : `## Обложка
+- [ ] \`thumbnail.jpg\` (1920×1080, до 2 МБ) или \`thumbnail.png\` (3840×2160): «Своя обложка» в Studio.
+`}`;
+}
+
+/** The video into the package without a copy (a hard link when on the same disk). */
+function place(src: string, dst: string): void {
+  if (existsSync(dst)) {
+    if (statSync(dst).ino === statSync(src).ino) return;
+    unlinkSync(dst);
+  }
+  try { linkSync(src, dst); } catch { copyFileSync(src, dst); }
+}
+
+/** thumbnail.png (the 3840×2160 render) and thumbnail.jpg: 1920×1080 JPEG, quality lowered until ≤ 2 MB. */
+function thumbnails(png: string, dir: string): void {
+  copyFileSync(png, join(dir, 'thumbnail.png'));
+  const jpg = join(dir, 'thumbnail.jpg');
+  for (const q of [2, 3, 4, 5, 6, 8]) {
+    spawnSync('ffmpeg', ['-y', '-v', 'error', '-i', png, '-vf', 'scale=1920:1080:flags=lanczos', '-q:v', String(q), jpg]);
+    if (existsSync(jpg) && statSync(jpg).size <= 2e6) return;
+  }
 }

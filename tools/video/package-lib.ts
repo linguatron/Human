@@ -5,8 +5,13 @@
  * Rules: docs in reports/«Видео экскурсий для YouTube».md, R-27…R-30.
  */
 
-/** One narration clip: `t` — start in the video, ms; `dur` — length, s; `text` — «Заголовок. Текст…». */
-export interface Clip { k: number; t: number; dur: number; text: string; wav?: string }
+/**
+ * One narration clip: `t` — start in the video, ms; `dur` — length, s; `text` — «Заголовок. Текст…» for a stop.
+ * Recordings since the hook/outro change also carry `kind` (hook | intro | stop | outro), the stop number and its
+ * title; older ones are intro + stops in order.
+ */
+export interface Clip { k: number; t: number; dur: number; text: string; wav?: string; kind?: string; stop?: number; title?: string }
+export const OUTRO_CHAPTER = 'Итог';
 export interface Chapter { start: number; title: string; stops: number[] }
 export interface Cue { start: number; end: number; text: string }
 /** Pauses inside a clip [from, to], s from the clip start (silencedetect), including leading/trailing silence. */
@@ -83,9 +88,18 @@ export function chapters(clips: Clip[], duration: number, overrides: Record<numb
   for (let i = 1; i < clips.length; i++) {
     const prev = clips[i - 1], c = clips[i];
     const start = Math.floor(Math.min(c.t / 1000, prev.t / 1000 + prev.dur + LEAVE_AFTER_S));
-    list.push({ start, title: overrides[i] ?? stopTitle(c.text), stops: [i] });
+    const n = c.stop ?? i;
+    const title = c.kind === 'outro' ? OUTRO_CHAPTER : overrides[n] ?? c.title ?? stopTitle(c.text);
+    list.push({ start, title, stops: [n] });
   }
   const min = Math.max(CHAPTER_MIN_S, CHAPTER_MIN_FRAC * duration);
+  // a chapter that would leave the one before it too short starts a little later (≤ a few seconds after its
+  // narration began) when it stays long enough itself: a short opening line (≈ 9 s) keeps its own chapter
+  for (let i = 1; i < list.length; i++) {
+    const want = list[i - 1].start + Math.ceil(min);
+    const end = i + 1 < list.length ? list[i + 1].start : duration;
+    if (list[i].start < want && end - want >= min) list[i].start = want;
+  }
   const out: Chapter[] = [];
   for (let i = 0; i < list.length; i++) {
     const c = list[i];

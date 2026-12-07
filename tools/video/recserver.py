@@ -9,19 +9,26 @@ clips are encoded into OUT/<file>.mp4 (H.264 CRF 20 + AAC 160k, ≈ −17 LUFS) 
 
 GET  /rec.js                   the recorder (with this server's address)
 GET  /tours.json               tour id → video file name
+GET  /profile?name=P           a format profile of tools/video/profile.json (rec.js takes size, rate, frames from it)
 GET  /status                   JSON with the state of every tour: recording / encoding / done / error
 POST /begin?tour=ID            start a recording (a previous WORK/ID moves to WORK/_archive/ID-<time>/)
-POST /frame?tour=ID&n=N        body: JPEG frame N (raw or a data: URL)
-POST /tts?tour=ID&t=MS&file=F  body: UTF-8 text; F = the recording in VOICE -> {"dur": seconds, "k": clip index}
+POST /frame?tour=ID&n=N[&ext=png]  body: frame N, JPEG (default) or PNG (raw or a data: URL)
+POST /tts?tour=ID&t=MS&file=F[&kind=K&stop=N&title=T]  body: UTF-8 text; F = the recording in VOICE
+                               -> {"dur": seconds, "k": clip index}; K = hook / intro / stop / outro
+POST /thumb?tour=ID&file=NAME  body: PNG (data: URL) of a thumbnail -> OUT/NAME.thumb.png
 POST /sleep?ms=N               replies after N ms (≤ 2 s): the page idles meanwhile (garbage collection)
 POST /log                      body: one line appended to WORK/trace.log
-POST /end?tour=ID&fps=F        body: JSON meta ({file, title, frames, ...}); encodes in a thread
+POST /end?tour=ID&fps=F        body: JSON meta ({file, title, frames, profile, ...}); encodes in a thread. With a
+                               YouTube profile (yt-v2-1440p60): frames by the profile's recipe and the sound
+                               mastered by master.py (−14 LUFS, music from youtube.json), else as above
 """
-import argparse, base64, json, os, shutil, subprocess, threading, time, urllib.parse
+import argparse, base64, json, os, re, shutil, subprocess, sys, threading, time, urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import master  # noqa: E402  (tools/video/master.py: YouTube encoding and sound)
 
 ap = argparse.ArgumentParser(description='Recording server for the tour videos')
 ap.add_argument('--out', default=os.path.join(ROOT, 'out', 'videos-new'), help='where the finished .mp4 files go')
@@ -70,6 +77,9 @@ def encode(tour, fps, meta):
     with lock:
         state[safe] = {'state': 'encoding'}
     try:
+        prof = master.PROFILES.get(meta.get('profile') or 'rec-720p30')
+        if prof and prof.get('youtube'):
+            return encode_youtube(tour, d, safe, prof, meta)
         events = json.load(open(os.path.join(d, 'events.json'))) if os.path.exists(os.path.join(d, 'events.json')) else []
         frames = sorted(f for f in os.listdir(os.path.join(d, 'frames')) if f.endswith('.jpg'))
         n = len(frames)
@@ -103,6 +113,27 @@ def encode(tour, fps, meta):
     except Exception as ex:  # keep the frames for a retry
         with lock:
             state[safe] = {'state': 'error', 'error': str(ex)}
+
+
+def encode_youtube(tour, d, safe, prof, meta):
+    """A recording in a YouTube profile (rec.js drew the cold open, labels and the end-screen tail): frames →
+    H.264 by the profile, sound mastered (master.py), final file in OUT. The picture without sound stays in
+    WORK/<id>/video.mp4 for a later re-master of the sound (master.py <id> --music …)."""
+    fdir = os.path.join(d, 'frames')
+    exts = {f.rsplit('.', 1)[-1] for f in os.listdir(fdir) if '.' in f}
+    if len(exts) != 1:
+        raise RuntimeError(f'frames of mixed or no type in {fdir}: {exts}')
+    ext = exts.pop()
+    n = len(os.listdir(fdir))
+    video_only = master.encode_frames(fdir, ext, prof, os.path.join(d, 'video.mp4'))
+    name = os.path.basename(str(meta.get('file') or safe))
+    out = os.path.join(OUT, f'{name}.mp4')
+    rep = master.finish(tour, d, out, prof, VOICE, master.music_for(tour))
+    shutil.rmtree(fdir, ignore_errors=True)
+    with lock:
+        state[safe] = {'state': 'done', 'file': out, 'frames': n, 'seconds': round(n / prof['fps'], 1),
+                       'clips': len(json.load(open(os.path.join(d, 'events.json')))), 'profile': meta.get('profile'),
+                       'loudnorm': rep.get('type'), 'music': rep.get('music')}
 
 
 class H(BaseHTTPRequestHandler):
@@ -142,11 +173,18 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         if path == '/rec.js':
-            # the recorder posts back to this server
+            # the recorder posts back to this server; the overlay layout (layout.js, a module) is inlined
+            layout = re.sub(rb'^export ', b'', open(os.path.join(HERE, 'layout.js'), 'rb').read(), flags=re.M)
             return self.file(os.path.join(HERE, 'rec.js'), 'text/javascript; charset=utf-8',
-                             lambda b: b.replace(b'http://127.0.0.1:5810', f'http://127.0.0.1:{PORT}'.encode()))
+                             lambda b: b.replace(b'http://127.0.0.1:5810', f'http://127.0.0.1:{PORT}'.encode())
+                             .replace(b'/*LAYOUT*/', layout))
         if path == '/tours.json':
             return self.file(os.path.join(HERE, 'tours.json'), 'application/json')
+        if path == '/profile':
+            name = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query)).get('name', 'rec-720p30')
+            if name not in master.PROFILES:
+                return self.reply({'error': f'no profile {name}'}, 404)
+            return self.reply({'name': name, **master.PROFILES[name]})
         with lock:
             self.reply(state)
 
@@ -166,9 +204,19 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/frame':
             if body.startswith(b'data:'):
                 body = base64.b64decode(body.split(b',', 1)[1])
-            with open(os.path.join(d, 'frames', f"{int(q['n']):06d}.jpg"), 'wb') as f:
+            ext = 'png' if q.get('ext') == 'png' else 'jpg'
+            with open(os.path.join(d, 'frames', f"{int(q['n']):06d}.{ext}"), 'wb') as f:
                 f.write(body)
             return self.reply({'ok': True})
+        if u.path == '/thumb':
+            # a thumbnail rendered by rec.js (R.thumb): OUT/<file>.thumb.png
+            if body.startswith(b'data:'):
+                body = base64.b64decode(body.split(b',', 1)[1])
+            name = os.path.basename(q.get('file') or safe)
+            out = os.path.join(OUT, f'{name}.thumb.png')
+            with open(out, 'wb') as f:
+                f.write(body)
+            return self.reply({'ok': True, 'file': out, 'bytes': len(body)})
         if u.path == '/tts':
             text = body.decode('utf-8')
             ev = json.load(open(os.path.join(d, 'events.json')))
@@ -178,7 +226,12 @@ class H(BaseHTTPRequestHandler):
             if not name or not os.path.isfile(clip):
                 return self.reply({'error': f'no recording {name}'}, 404)
             dur = duration(clip)
-            ev.append({'k': k, 't': float(q.get('t', '0')), 'text': text, 'dur': dur, 'wav': clip})
+            e = {'k': k, 't': float(q.get('t', '0')), 'text': text, 'dur': dur, 'wav': clip}
+            # hook | intro | stop | outro, the stop's number and title (package.ts: chapters)
+            for key in ('kind', 'title'):
+                if q.get(key): e[key] = q[key]
+            if q.get('stop'): e['stop'] = int(q['stop'])
+            ev.append(e)
             json.dump(ev, open(os.path.join(d, 'events.json'), 'w'), ensure_ascii=False, indent=1)
             return self.reply({'dur': dur, 'k': k})
         if u.path == '/sleep':

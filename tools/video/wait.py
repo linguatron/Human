@@ -43,7 +43,8 @@ while True:
         if os.path.isdir(f):
             n += len(os.listdir(f))
     sig = (json.dumps(states), n)
-    if sig != last:
+    # an encode in progress is progress (1440p60 with preset slow takes ≈ 1 min per 1000 frames)
+    if sig != last or 'encoding' in states.values():
         last, since = sig, time.time()
     if time.time() - since > args.stall:
         print('STALLED', states, f'{n} frames')

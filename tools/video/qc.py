@@ -152,6 +152,49 @@ def check_srt(path, dur):
     return p
 
 
+def check_v2(f, ev, wdir, warns):
+    """A new recording (cold open, labels, end-screen tail): R-01, R-02, R-05, R-08, R-12, R-31."""
+    p = []
+    r = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', '-t', '30', '-i', f, '-an', '-vf',
+                        'freezedetect=n=0.003:d=1', '-f', 'null', '-'], capture_output=True, text=True).stderr
+    frozen = re.findall(r'freeze_start: ([\d.]+)', r)
+    if frozen:
+        p.append(f"the first 30 s freeze at {', '.join(frozen)} s (cold open)")
+    first, last = ev[0], ev[-1]
+    if first.get('kind') == 'hook' and first['dur'] > 10.05:
+        p.append(f"the opening line lasts {first['dur']:.1f} s (want ≤ 10)")
+    if first.get('kind') != 'hook':
+        warns.append('no hook: the video opens with «title. intro»')
+    if last.get('kind') == 'outro' and last['dur'] > 12.05:
+        p.append(f"the closing line lasts {last['dur']:.1f} s (want ≤ 12)")
+    if last.get('kind') != 'outro':
+        warns.append('no closing line (outro)')
+    gaps = [b['t'] / 1000 - (a['t'] / 1000 + a['dur']) for a, b in zip(ev, ev[1:])]
+    rep = os.path.join(wdir, 'yt', 'master.json')
+    music = os.path.exists(rep) and 'music' in json.load(open(rep))
+    if gaps and max(gaps) > 20 and not music:
+        warns.append(f'{max(gaps):.0f} s without narration and no music (R-08)')
+    meta_f = os.path.join(wdir, 'meta.json')
+    meta = json.load(open(meta_f)) if os.path.exists(meta_f) else {}
+    ext = meta.get('textExtent')
+    if ext:
+        W, H = meta.get('width', P['width']), meta.get('height', P['height'])
+        if ext[0] < 0.05 * W - 1 or ext[1] < 0.05 * H - 1 or ext[2] > 0.95 * W + 1 or ext[3] > 0.85 * H + 1:
+            p.append(f'text outside the safe area: {ext} (want within {0.05 * W:.0f},{0.05 * H:.0f}–{0.95 * W:.0f},{0.85 * H:.0f})')
+    else:
+        warns.append('no textExtent in meta.json (safe area unchecked)')
+    d = os.path.dirname(f)
+    png, jpg = os.path.join(d, 'thumbnail.png'), os.path.join(d, 'thumbnail.jpg')
+    if not os.path.exists(png) or not os.path.exists(jpg):
+        warns.append('no thumbnail (rec.js R.thumb, then package.ts --video)')
+    else:
+        for path, size, limit in ((png, (3840, 2160), 50e6), (jpg, (1920, 1080), 2e6)):
+            s = probe(path).get('streams', [{}])[0]
+            if (s.get('width'), s.get('height')) != size or os.path.getsize(path) > limit:
+                p.append(f"{os.path.basename(path)} {s.get('width')}×{s.get('height')} {os.path.getsize(path) / 1e6:.1f} MB")
+    return p
+
+
 ok_all = True
 say(f'QC {time.strftime("%Y-%m-%d %H:%M")}  profile {args.profile}  out {args.out}')
 for tour in only:
@@ -227,6 +270,8 @@ for tour in only:
             y = intro_shake(f, min(15, ev[0]['dur'] + 0.9 - 0.5))
             if y is not None and y > SHAKE_YDIF:
                 warns.append(f'the still intro shakes (mean frame difference {y:.2f} > {SHAKE_YDIF})')
+        if ev and not args.profile.startswith('yt-v1'):
+            probs += check_v2(f, ev, os.path.join(args.work, tour), warns)
         d = os.path.dirname(f)
         probs += check_chapters(os.path.join(d, 'chapters.txt'), dur)
         probs += check_srt(os.path.join(d, f'{name}.ru.srt'), dur)

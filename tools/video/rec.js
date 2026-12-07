@@ -1,10 +1,17 @@
-// Tour video recorder (tools/video/README.md): renders the app in simulated time at 30 fps, 1280×720, with the
-// app's recorded narration (public/voice via src/data/voice.json) and burned-in title card, captions and badge;
-// every frame goes to the recording server (recserver.py), which encodes the video.
+// Tour video recorder (tools/video/README.md): renders the app in simulated time at the size and frame rate of a
+// format profile (tools/video/profile.json, default rec-720p30) with the app's recorded narration (public/voice
+// via src/data/voice.json) and burned-in overlays (tools/video/layout.js, inlined by recserver.py); every frame
+// goes to the recording server (recserver.py), which encodes the video.
+//
+// The video: a cold open — the tour runs from the first frame, its title over the flight for a few seconds, the
+// opening line (the tour's hook) read meanwhile; at every stop a short label of the structure while the narrator
+// speaks and a slow zoom while the camera holds; «N / M» progress; after the last stop the closing line (outro)
+// and a darkened end-screen tail of profile.tailS seconds without text, fading to black.
 //
 // In a FRESH tab of the dev page (http://localhost:5173), once the app has loaded:
 //   (new Function(await (await fetch('http://127.0.0.1:5810/rec.js')).text()))();
-//   __rec.run('all');                     // or __rec.run(['eye', 'coronary']) — not awaited
+//   __rec.run(['breath'], { profile: 'yt-v2-1440p60' });   // not awaited; or __rec.run('all')
+//   __rec.thumb('breath', 8, { text: 'Путь\nвдоха' });      // a 3840×2160 thumbnail at stop 8 (after run)
 // Progress: __rec.status / __rec.running / __rec.error / __rec.done; the server's GET /status.
 // The page is taken over for good (own frame loop, narrator replaced): reload it to use the app again.
 (() => {
@@ -12,15 +19,17 @@
   if (!app || !app.lod || !app.tours) throw new Error('the app has not loaded yet');
   const S = 'http://127.0.0.1:5810'; // recserver.py substitutes its own address when it serves this file
   const R = window.__rec = window.__rec || {};
-  const FPS = 30, DT = 1000 / FPS, W = 1280, H = 720;
+  /*LAYOUT*/
+  let FPS = 30, DT = 1000 / FPS, W = 1280, H = 720, L = layout(W, H);
   R.FPS = FPS;
   const P = app.tours.player;
 
   if (!R.installed) {
     R.installed = true;
     // recording settings: «Среднее» quality; no physiology animation, headlamp on (the app's defaults, as
-    // in the published videos — the browser may have others saved); the full LOD walk (the incremental one
-    // was not used for the published videos); a fixed 1280×720 drawing buffer at pixel ratio 1
+    // in the published videos — the browser may have others saved); the full LOD walk; a fixed drawing buffer of
+    // the profile's size at pixel ratio 1; the LOD sees the profile's lodHeight (720: the geometry of the 720p
+    // recordings, only sharper)
     app.setQuality('medium');
     app.state.set('physio', false);
     app.state.set('physioSpeed', 1);
@@ -29,9 +38,8 @@
     app.resize = () => {
       const r = app.renderer, c = app.camera;
       r.setPixelRatio(1); r.setSize(W, H, false);
-      c.userData.viewportHeight = H; c.aspect = W / H; c.updateProjectionMatrix();
+      c.userData.viewportHeight = R.lodH || H; c.aspect = W / H; c.updateProjectionMatrix();
     };
-    app.resize();
     document.querySelector('.hv-hint')?.style.setProperty('display', 'none');
     app.renderer.setAnimationLoop(null);
     R.simNow = performance.now();
@@ -54,12 +62,27 @@
     Object.defineProperty(N, 'speaking', { get: () => !!R.speech, configurable: true });
     app.state.set('narration', true);
     if (!P.voice) P.setVoice(true);
-    R.base = document.createElement('canvas'); R.base.width = W; R.base.height = H;
-    R.cv = document.createElement('canvas'); R.cv.width = W; R.cv.height = H;
+    R.base = document.createElement('canvas');
+    R.cv = document.createElement('canvas');
     R.g = R.cv.getContext('2d');
     R.bg = R.base.getContext('2d');
     R.fadeEl = document.querySelector('.hv-fade');
   }
+
+  // the size, rate and frames of a format profile (GET /profile)
+  function setFormat(p, w = p.width, h = p.height, lodH = p.lodHeight || h) {
+    W = w; H = h; FPS = p.fps; DT = 1000 / FPS; L = layout(W, H);
+    R.FPS = FPS; R.prof = p; R.lodH = lodH;
+    for (const c of [R.base, R.cv]) { c.width = W; c.height = H; }
+    R.g.imageSmoothingEnabled = true; R.g.imageSmoothingQuality = 'high';
+    app.resize();
+  }
+  const profile = async (name) => {
+    const p = await (await fetch(`${S}/profile?name=${encodeURIComponent(name)}`, { cache: 'no-store' })).json();
+    if (p.error) throw new Error(p.error);
+    return p;
+  };
+  if (!R.prof) setFormat({ name: 'rec-720p30', width: 1280, height: 720, fps: 30 });
 
   const post = async (path, body) => {
     for (let i = 0; i < 5; i++) {
@@ -75,8 +98,8 @@
   };
   const tick = () => new Promise((res) => { const c = new MessageChannel(); c.port1.onmessage = () => res(); c.port2.postMessage(0); });
 
-  // ── drawing helpers ──
-  const FONT = '-apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif';
+  // ── drawing helpers (sizes: layout.js, shares of H) ──
+  const font = (w, px) => `${w} ${Math.round(px)}px ${L.font}`;
   function wrap(g, text, maxW) {
     const words = text.split(/\s+/); const lines = []; let line = '';
     for (const w of words) {
@@ -90,43 +113,60 @@
     g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
     g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
   }
-  function caption(g, kicker, title, text, a) {
+  // a dark rounded plate under text; its box widens R.extent (checked against the safe area in qc.py)
+  function plate(g, x, y, w, h, r, alpha) {
+    roundRect(g, x, y, w, h, r); g.fillStyle = `rgba(14,17,23,${alpha})`; g.fill();
+    const e = R.extent;
+    if (e) { e.x0 = Math.min(e.x0, x); e.y0 = Math.min(e.y0, y); e.x1 = Math.max(e.x1, x + w); e.y1 = Math.max(e.y1, y + h); }
+  }
+  // cold open: kicker + the tour's title, top third, a plate under the text only
+  function titleOverlay(g, kicker, title, a) {
     if (a <= 0.01) return;
-    g.save(); g.globalAlpha = a;
-    const maxW = W - 220, pad = 22;
-    g.font = `400 23px ${FONT}`;
-    let lines = wrap(g, text, maxW - 2 * pad);
-    if (lines.length > 5) { lines = lines.slice(0, 5); lines[4] = lines[4].replace(/\s*\S*$/, '') + ' …'; }
-    const h = pad * 2 + 22 + 34 + lines.length * 31;
-    const x = (W - maxW) / 2, y = H - h - 30;
-    roundRect(g, x, y, maxW, h, 16); g.fillStyle = 'rgba(14,17,23,0.78)'; g.fill();
-    g.fillStyle = '#ff8a7a'; g.font = `600 15px ${FONT}`; g.fillText(kicker.toUpperCase(), x + pad, y + pad + 14);
-    g.fillStyle = '#ffffff'; g.font = `700 27px ${FONT}`; g.fillText(title, x + pad, y + pad + 22 + 28);
-    g.fillStyle = 'rgba(255,255,255,0.92)'; g.font = `400 23px ${FONT}`;
-    lines.forEach((l, i) => g.fillText(l, x + pad, y + pad + 22 + 34 + 24 + i * 31));
+    const T = L.title;
+    g.save(); g.globalAlpha = a; g.textAlign = 'center';
+    g.font = font(700, T.size);
+    const lines = wrap(g, title, T.maxW - 2 * T.pad);
+    let tw = Math.max(...lines.map((l) => g.measureText(l).width));
+    g.font = font(700, T.kicker); tw = Math.max(tw, g.measureText(kicker).width);
+    const lh = T.size * 1.15, w = tw + 2 * T.pad, h = 2 * T.pad + T.kicker + T.gap + lines.length * lh, x = (W - w) / 2, y = T.top;
+    plate(g, x, y, w, h, T.radius, 0.55);
+    g.fillStyle = '#ff8a7a'; g.fillText(kicker, W / 2, y + T.pad + T.kicker * 0.85);
+    g.fillStyle = '#ffffff'; g.font = font(700, T.size);
+    lines.forEach((l, i) => g.fillText(l, W / 2, y + T.pad + T.kicker + T.gap + T.size * 0.88 + i * lh));
     g.restore();
   }
-  function badge(g, text, sub) {
-    g.save();
-    g.font = `600 17px ${FONT}`;
-    const w = Math.max(g.measureText(text).width, (g.font = `400 14px ${FONT}`, g.measureText(sub).width)) + 32;
-    roundRect(g, 24, 22, w, 58, 12); g.fillStyle = 'rgba(14,17,23,0.62)'; g.fill();
-    g.fillStyle = '#ffffff'; g.font = `600 17px ${FONT}`; g.fillText(text, 40, 46);
-    g.fillStyle = 'rgba(255,255,255,0.7)'; g.font = `400 14px ${FONT}`; g.fillText(sub, 40, 68);
+  // the structure the narrator is on: one short label
+  function label(g, text, a) {
+    if (a <= 0.01 || !text) return;
+    const T = L.label;
+    const s = text.length > T.maxChars ? text.slice(0, T.maxChars - 1).trimEnd() + '…' : text;
+    g.save(); g.globalAlpha = a; g.textAlign = 'left'; g.font = font(700, T.size);
+    const w = Math.min(T.maxW, g.measureText(s).width + 2 * T.pad), h = T.size * 1.2 + 2 * T.pad, x = T.x, y = T.top;
+    plate(g, x, y, w, h, T.radius, 0.62);
+    g.fillStyle = '#ffffff'; g.fillText(s, x + T.pad, y + T.pad + T.size * 0.95, T.maxW - 2 * T.pad);
     g.restore();
   }
-  function titleCard(g, tour, a) {
-    if (a <= 0.01) return;
-    g.save(); g.globalAlpha = a;
-    g.fillStyle = 'rgba(10,12,16,0.55)'; g.fillRect(0, 0, W, H);
-    g.textAlign = 'center';
-    g.fillStyle = '#ff8a7a'; g.font = `600 18px ${FONT}`; g.fillText('ПУТЕШЕСТВИЕ ПО ТЕЛУ ЧЕЛОВЕКА · ЭКСКУРСИЯ', W / 2, H / 2 - 120);
-    g.fillStyle = '#ffffff'; g.font = `700 46px ${FONT}`;
-    const tl = wrap(g, tour.title, W - 200);
-    tl.forEach((l, i) => g.fillText(l, W / 2, H / 2 - 60 + i * 54));
-    g.font = `400 24px ${FONT}`; g.fillStyle = 'rgba(255,255,255,0.9)';
-    const il = wrap(g, tour.intro, W - 320);
-    il.forEach((l, i) => g.fillText(l, W / 2, H / 2 + 10 + tl.length * 54 - 54 + 34 + i * 33));
+  // «N / M»
+  function progress(g, n, m, a) {
+    if (a <= 0.01 || !m) return;
+    const T = L.progress, s = `${n} / ${m}`;
+    g.save(); g.globalAlpha = a; g.textAlign = 'left'; g.font = font(700, T.size);
+    const w = g.measureText(s).width + 2 * T.pad, h = T.size * 1.15 + 2 * T.pad;
+    plate(g, T.x, T.y, w, h, T.radius, 0.55);
+    g.fillStyle = '#ffffff'; g.fillText(s, T.x + T.pad, T.y + T.pad + T.size * 0.92);
+    g.restore();
+  }
+  // thumbnail art: a dark gradient on the left, «ЭКСКУРСИЯ N» and 1–3 big words (top left: YouTube puts the
+  // duration in the bottom right corner)
+  function thumbArt(g, text, num) {
+    const grd = g.createLinearGradient(0, 0, 0.7 * W, 0);
+    grd.addColorStop(0, 'rgba(8,10,14,0.82)'); grd.addColorStop(0.6, 'rgba(8,10,14,0.35)'); grd.addColorStop(1, 'rgba(8,10,14,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, W, H);
+    const x = 0.06 * W;
+    g.save(); g.textAlign = 'left'; g.shadowColor = 'rgba(0,0,0,0.6)'; g.shadowBlur = 0.02 * H;
+    g.fillStyle = '#ff8a7a'; g.font = font(700, 0.065 * H); g.fillText(`ЭКСКУРСИЯ ${num}`, x, 0.24 * H);
+    g.fillStyle = '#ffffff'; g.font = font(700, 0.17 * H);
+    String(text).split('\n').forEach((l, i) => g.fillText(l, x, 0.24 * H + 0.04 * H + (i + 1) * 0.18 * H));
     g.restore();
   }
 
@@ -143,38 +183,53 @@
     app['frame'](R.simNow);
     // copy the WebGL image now (the drawing buffer is not preserved across tasks)
     R.bg.drawImage(app.renderer.domElement, 0, 0, W, H);
-    // narration requested this frame: synthesise it (blocks the sim clock, not the video timeline)
-    if (R.speech && R.speech.pending && R.v0 !== undefined) {
+    // narration requested by a stop: synthesise it (blocks the sim clock, not the video timeline); held while the
+    // opening line plays (the tour may reach its first stop before that line ends)
+    if (R.speech && R.speech.pending && R.v0 !== undefined && R.simNow >= (R.holdSpeechUntil || 0)) {
       const sp = R.speech; sp.pending = false;
-      const j = await post(`/tts?tour=${R.id}&t=${(sp.t0 - R.v0).toFixed(1)}&file=${clip(sp.text)}`, sp.text);
+      if (sp.t0 < (R.holdSpeechUntil || 0)) sp.t0 = R.simNow;
+      const v = P.view(), st = v && v.stop;
+      const q = st ? `&kind=stop&stop=${v.stopNumber + R.off}&title=${encodeURIComponent(st.title)}` : '';
+      const j = await post(`/tts?tour=${R.id}&t=${(sp.t0 - R.v0).toFixed(1)}&file=${clip(sp.text)}${q}`, sp.text);
       if (!(j.dur > 0)) throw new Error('tts: ' + JSON.stringify(j));
       sp.dur = j.dur; sp.endAt = sp.t0 + j.dur * 1000 + 300;
-      const v = P.view();
-      R.cap = { kicker: v && v.stop ? `Остановка ${v.stopNumber + R.off} из ${R.total || v.stopCount}` : 'Экскурсия', title: v && v.stop ? v.stop.title : '', text: v && v.stop ? v.stop.text : sp.text, from: sp.t0, to: sp.endAt + 1200 };
+      R.cap = { title: st ? st.title : '', from: sp.t0, to: sp.endAt + 1200 };
     }
-    if (R.speech && R.simNow >= R.speech.endAt) { const sp = R.speech; R.speech = null; sp.onEnd?.(); }
+    if (R.speech && !R.speech.pending && R.simNow >= R.speech.endAt) { const sp = R.speech; R.speech = null; sp.onEnd?.(); }
   }
 
-  async function emit(extra) {
-    const g = R.g;
-    g.drawImage(R.base, 0, 0);
+  async function emit() {
+    const g = R.g, t = R.simNow, v = P.view();
+    // slow zoom while the camera holds (a stop, the closing line, the tail): eased both ways
+    const dt = DT / 1000, Z = L.hold;
+    const holding = !!R.tail || R.outroOn || (v && v.phase === 'stop');
+    R.zoomT = holding ? Math.min(Z.zoom, R.zoomT + (Z.zoom / Z.zoomS) * dt) : 0;
+    R.zoom += (R.zoomT - R.zoom) * (1 - Math.exp(-dt / Z.easeS));
+    const z = 1 + R.zoom, sw = W / z, sh = H / z;
+    g.drawImage(R.base, (W - sw) / 2, (H - sh) / 2, sw, sh, 0, 0, W, H);
     // the app's fade overlay (DOM) — reproduce it on the frame
     const fa = R.fadeEl ? parseFloat(R.fadeEl.style.opacity || '0') || 0 : 0;
     if (fa > 0.001) { g.fillStyle = `rgba(0,0,0,${Math.min(1, fa)})`; g.fillRect(0, 0, W, H); }
-    const v = P.view();
-    if (R.tour && !R.intro) badge(g, R.tour.title, v ? (v.phase === 'stop' ? `Остановка ${v.stopNumber + R.off} из ${R.total || v.stopCount}` : v.next ? `Далее: ${v.next.title}` : v.legTitle || '') : '');
-    if (R.cap) {
-      const t = R.simNow, a = Math.min(1, (t - R.cap.from) / 300, (R.cap.to - t) / 400);
-      if (t > R.cap.to) R.cap = null; else caption(g, R.cap.kicker, R.cap.title, R.cap.text, a);
+    if (R.tail) {
+      const a = Math.min(L.tail.dim, (L.tail.dim * (t - R.tail.from)) / 800);
+      const f = Math.max(0, 1 - (R.tail.to - t) / ((R.prof.fadeOutS ?? 1.5) * 1000));
+      g.fillStyle = `rgba(0,0,0,${Math.min(1, a + f * (1 - a))})`; g.fillRect(0, 0, W, H);
+    } else {
+      const [w0, w1] = R.titleWin;
+      if (t > w1 && !R.outroOn && v) progress(g, v.stopNumber + R.off, R.total || v.stopCount, Math.min(1, (t - w1) / 400));
+      if (R.cap) {
+        const a = Math.min(1, (t - R.cap.from) / 300, (R.cap.to - t) / 400);
+        if (t > R.cap.to) R.cap = null; else label(g, R.cap.title, a);
+      }
+      if (t < w1 + 1) titleOverlay(g, R.kicker, R.tour.title, Math.min(1, (t - w0) / 400, (w1 - t) / 500));
     }
-    if (R.intro) titleCard(g, R.tour, Math.min(1, (R.simNow - R.intro.from) / 400, (R.intro.to - R.simNow) / 500));
-    if (extra) extra(g);
     if (R.n % 30 === 0) {
       const st = app.lod.stats(), p = app.camera.position, mi = app.renderer.info.memory;
       fetch(S + '/log', { method: 'POST', body: `${R.id} n=${R.n} t=${((R.simNow - (R.v0 ?? R.simNow)) / 1000).toFixed(1)} #${v?.stopNumber} ${v?.phase} heap=${(performance.memory?.usedJSHeapSize / 1e6) | 0} tris=${st.triangles} meshes=${st.meshes} pend=${st.pending} geoms=${mi.geometries} tex=${mi.textures} pos=${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)} scale=${app.state.effectiveScale}` }).catch(() => {});
     }
-    // toBlob is throttled to ≈1 s in a background pane; toDataURL is synchronous (≈8 ms)
-    await post(`/frame?tour=${R.id}&n=${R.n++}`, R.cv.toDataURL('image/jpeg', 0.9));
+    // toBlob is throttled to ≈1 s in a background pane; toDataURL is synchronous
+    const png = R.prof.frameFormat === 'png';
+    await post(`/frame?tour=${R.id}&n=${R.n++}&ext=${png ? 'png' : 'jpg'}`, R.cv.toDataURL(png ? 'image/png' : 'image/jpeg', R.prof.jpegQuality ?? 0.9));
   }
 
   // let the workers deliver for up to `ms` of real time (no sim time passes)
@@ -183,90 +238,111 @@
     while (performance.now() - t0 < ms && app.lod.stats().pending > below) await tick();
   }
 
-  async function recordTour(id, file, opts) {
-    const tour = opts.def || (await import('/src/data/tours.ts')).TOURS.find((t) => t.id === id);
-    if (!tour) throw new Error(`no tour «${id}» in src/data/tours.ts`);
-    R.off = opts.stopOffset || 0; R.total = opts.stopTotal || 0;
-    R.tour = tour; R.id = opts.key ?? id; R.n = 0; R.cap = null; R.intro = null; R.speech = null; R.v0 = undefined;
-    await post(`/begin?tour=${R.id}`, '');
+  // start a tour off the record: the opening teleport, then (fromStop > 1) a jump to that stop
+  async function startTour(id, tour, opts, fromStop) {
     P.setSpeed(opts.speed ?? 1);
     P.dwellScale = 1;
     if (opts.def) { app.controls.unlock(); P.start(opts.def); } else app.ui.actions.startTour(id);
-    // run the opening teleport off the record, then let the first view mesh fully
-    R.status = `${id}: warm-up`;
     let guard = 0;
     while (P.view() && P.view().phase === 'teleport' && guard++ < 3000) { if (R.abort) throw new Error('aborted'); await frame(); await settle(30); }
-    const fromStop = opts.fromStop ?? 1, toStop = opts.toStop ?? Infinity;
-    // segment: jump (teleport) to the first stop of this segment off the record
+    // skip stops: at a stop leave it at once; while flying jump (teleport) to the next stop, then let the pilot
+    // arrive there (≈ 1 s) before the next jump — jumping again at once teleports to the same stop for ever
     guard = 0;
+    let lastJump = -Infinity;
     while (fromStop > 1 && guard++ < 20000) {
       const v = P.view();
       if (!v) break;
       if (v.phase === 'stop' && v.stopNumber >= fromStop) break;
-      if (!app.controls.teleporter.busy && (v.phase === 'fly' || v.phase === 'stop') && v.stopNumber < fromStop) P.next();
+      if (!app.controls.teleporter.busy && v.stopNumber < fromStop) {
+        if (v.phase === 'stop') P.next();
+        else if (v.phase === 'fly' && R.k - lastJump > 3 * FPS) { P.next(); lastJump = R.k; }
+      }
+      if (R.abort) throw new Error('aborted');
       await frame(); await settle(20);
     }
+  }
+
+  async function recordTour(id, file, opts) {
+    const tour = opts.def || (await import('/src/data/tours.ts')).TOURS.find((t) => t.id === id);
+    if (!tour) throw new Error(`no tour «${id}» in src/data/tours.ts`);
+    R.off = opts.stopOffset || 0; R.total = opts.stopTotal || 0;
+    R.tour = tour; R.id = opts.key ?? id; R.n = 0; R.cap = null; R.speech = null; R.v0 = undefined;
+    R.tail = null; R.outroOn = false; R.zoom = 0; R.zoomT = 0; R.holdSpeechUntil = 0; R.titleWin = [-1, -1]; R.restoreSpeed = undefined;
+    R.extent = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    R.kicker = `ПУТЕШЕСТВИЕ ПО ТЕЛУ ЧЕЛОВЕКА · ЭКСКУРСИЯ ${R.num?.[id] ?? ''}`.trim();
+    await post(`/begin?tour=${R.id}`, '');
+    R.status = `${id}: warm-up`;
+    const fromStop = opts.fromStop ?? 1, toStop = opts.toStop ?? Infinity;
+    await startTour(id, tour, opts, fromStop);
+    // pause and let the first view mesh fully
     P.togglePause();
     R.speech = null;
     for (let i = 0; i < 400; i++) { await frame(); await settle(60); if (i > 15 && app.lod.stats().pending < 40) break; }
     R.v0 = R.simNow + DT;
-    const withIntro = fromStop <= 1 && !opts.noIntro;
-    if (!withIntro) {
-      // no title card: resume at the stop and read it again
-      P.togglePause();
-      if (P.view() && P.view().phase === 'stop') P.setVoice(true);
-    }
-    // intro: title card + narrated intro over the still first view
-    if (withIntro) {
-    const introText = `${tour.title}. ${tour.intro}`;
-    R.intro = { from: R.v0, to: Infinity };
-    const j = await post(`/tts?tour=${R.id}&t=0&file=${clip(introText)}`, introText);
-    if (!(j.dur > 0)) throw new Error('tts: ' + JSON.stringify(j));
-    R.intro.to = R.v0 + j.dur * 1000 + 900;
-    while (R.simNow < R.intro.to) { if (R.abort) throw new Error('aborted'); await frame(); await settle(R.settleMs ?? 60); await emit(); R.status = `${id}: intro ${R.n}`; }
-    R.intro = null;
+    // cold open: the tour runs from the first frame; a stop the tour starts at is read again (pausing cancelled it)
     P.togglePause();
-    // pausing cancelled the narration of a stop the tour starts at: read it again
     if (P.view() && P.view().phase === 'stop') P.setVoice(true);
+    if (fromStop <= 1 && !opts.noIntro) {
+      const text = tour.hook || `${tour.title}. ${tour.intro}`;
+      const j = await post(`/tts?tour=${R.id}&t=0&kind=${tour.hook ? 'hook' : 'intro'}&file=${clip(text)}`, text);
+      if (!(j.dur > 0)) throw new Error('tts: ' + JSON.stringify(j));
+      R.holdSpeechUntil = R.v0 + j.dur * 1000 + 400;
+      const [a, b] = R.prof.titleOverlay || [1.0, 4.0];
+      R.titleWin = [R.v0 + a * 1000, R.v0 + b * 1000];
+      // fly slower under the opening line, so that it plays over the flight rather than over a stop
+      P.setSpeed((opts.speed ?? 1) * (opts.hookSpeed ?? 0.5));
+      R.restoreSpeed = opts.speed ?? 1;
     }
     // the tour itself
     let n = 0;
-    while (P.active && P.view() && P.view().phase !== 'done' && n++ < (opts.maxFrames ?? 30 * 60 * 12)) {
+    while (P.active && P.view() && P.view().phase !== 'done' && n++ < (opts.maxFrames ?? R.FPS * 60 * 12)) {
       const vv = P.view();
       if (vv.stopNumber > toStop && vv.phase === 'fly') { if (!R.segEnd) R.segEnd = R.simNow + 1500; if (R.simNow >= R.segEnd) break; }
       if (R.abort) throw new Error('aborted');
+      if (R.restoreSpeed !== undefined && R.simNow >= R.holdSpeechUntil) { P.setSpeed(R.restoreSpeed); R.restoreSpeed = undefined; }
       await frame(); await settle(R.settleMs ?? 60); await emit();
       R.status = `${id}: frame ${R.n}, phase ${P.view()?.phase}, stop ${P.view()?.stopNumber}/${P.view()?.stopCount}`;
     }
     R.segEnd = 0;
     const last = !opts.noOutro && !(P.view() && P.view().phase !== 'done' && P.view().stopNumber > toStop);
-    // outro: hold, then fade to black with the tour title (only at the real end of the tour)
-    const end = last ? R.simNow + 2500 : R.simNow;
-    while (R.simNow < end) {
-      await frame();
-      const a = Math.max(0, 1 - (end - R.simNow) / 1500);
-      await emit((g) => {
-        g.fillStyle = `rgba(0,0,0,${a})`; g.fillRect(0, 0, W, H);
-        g.save(); g.globalAlpha = a; g.textAlign = 'center'; g.fillStyle = '#fff'; g.font = `600 30px ${FONT}`;
-        g.fillText(`Конец экскурсии «${tour.title}»`, W / 2, H / 2); g.restore();
-      });
+    if (last) {
+      // the closing line over the held last view, then the end-screen tail (no text, darkened, fade to black)
+      R.cap = null; R.outroOn = true;
+      const run = async (until, what) => {
+        while (R.simNow < until) { if (R.abort) throw new Error('aborted'); await frame(); await settle(R.settleMs ?? 60); await emit(); R.status = `${id}: ${what} ${R.n}`; }
+      };
+      if (tour.outro) {
+        await run(R.simNow + 400, 'outro');
+        const j = await post(`/tts?tour=${R.id}&t=${(R.simNow - R.v0).toFixed(1)}&kind=outro&file=${clip(tour.outro)}`, tour.outro);
+        if (!(j.dur > 0)) throw new Error('tts: ' + JSON.stringify(j));
+        await run(R.simNow + j.dur * 1000 + 600, 'outro');
+      }
+      R.tail = { from: R.simNow, to: R.simNow + (R.prof.tailS ?? 2.5) * 1000 };
+      await run(R.tail.to, 'tail');
     }
     P.stopTour();
     const st = P.stats || {};
-    await post(`/end?tour=${R.id}&fps=${FPS}`, JSON.stringify({ file, title: tour.title, frames: R.n, stops: `${st.stopsReached}`, rescues: st.rescues }));
+    const e = R.extent;
+    await post(`/end?tour=${R.id}&fps=${FPS}`, JSON.stringify({
+      file, title: tour.title, frames: R.n, stops: `${st.stopsReached}`, rescues: st.rescues, profile: R.prof.name,
+      width: W, height: H, textExtent: Number.isFinite(e.x0) ? [e.x0, e.y0, e.x1, e.y1].map((x) => Math.round(x)) : null,
+    }));
     return R.n;
   }
 
   // record tours one after another. list: 'all' (tools/video/tours.json, in order), tour ids ['eye', 'coronary'],
   // or jobs [id, file?, opts?] (file: the .mp4 name, default from tours.json). Options: opts for every job, then
-  // opts.per[id], opts.per[file], then the job's own (README: speed, noIntro, segments …). A segment (opts.key)
-  // without its own file name is written as <file>_<key>.mp4, so it never replaces the whole tour's video.
+  // opts.per[id], opts.per[file], then the job's own (README: profile, speed, noIntro, segments …). A segment
+  // (opts.key) without its own file name is written as <file>_<key>.mp4, so it never replaces the whole video.
   R.run = async (list = 'all', opts = {}) => {
     if (R.running) return 'already running';
     R.done = []; R.error = null; R.abort = false; R.running = true; R.status = 'starting';
     try {
       const names = await (await fetch(S + '/tours.json', { cache: 'no-store' })).json();
       const fileOf = Object.fromEntries(names.map((t) => [t.id, t.file]));
+      R.num = Object.fromEntries(names.map((t, i) => [t.id, i + 1]));
+      setFormat(await profile(opts.profile || 'rec-720p30'));
+      await document.fonts.load(font(700, 0.05 * H)).catch(() => {});
       const jobs = (list === 'all' ? names.map((t) => t.id) : list).map((x) => {
         const [id, ownFile, own] = Array.isArray(x) ? x : [x];
         const file = ownFile || fileOf[id];
@@ -284,6 +360,42 @@
     } catch (e) { R.error = String(e && e.stack || e); }
     R.running = false;
     R.status = R.error ? 'failed' : 'finished';
+  };
+
+  // a thumbnail: the view at `stop` of tour `id`, rendered at w×h (default 3840×2160), without the video overlays,
+  // with thumbArt (opts.text: 1–3 words, '\n' between lines) → POST /thumb → OUT/<file>.thumb.png
+  R.thumb = async (id, stop = 1, opts = {}) => {
+    if (R.running) return 'already running';
+    R.running = true; R.error = null; R.abort = false; R.status = `${id}: thumbnail`;
+    const prev = R.prof;
+    let out = null;
+    try {
+      const names = await (await fetch(S + '/tours.json', { cache: 'no-store' })).json();
+      const t = names.findIndex((x) => x.id === id);
+      if (t < 0) throw new Error(`unknown tour «${id}»`);
+      const tour = (await import('/src/data/tours.ts')).TOURS.find((x) => x.id === id);
+      const p = await profile(opts.profile || 'yt-v2-1440p60');
+      // reach the stop at a small size (a 4K frame takes ≈ 0.5 s), then render w×h with the LOD at the profile's
+      // height (the video's geometry, only sharper)
+      const tw = opts.w || 3840, th = opts.h || 2160, lodH = opts.lodH || p.lodHeight || th;
+      setFormat(p, 1280, 720, lodH);
+      R.v0 = undefined; R.speech = null;
+      await startTour(id, tour, {}, stop);
+      P.togglePause();
+      setFormat(p, tw, th, lodH);
+      await document.fonts.load(font(700, 0.1 * H)).catch(() => {});
+      for (let i = 0; i < 900; i++) { await frame(); await settle(80); if (i > 30 && app.lod.stats().pending < 3) break; }
+      for (let i = 0; i < 3; i++) await frame();
+      const g = R.g;
+      g.drawImage(R.base, 0, 0);
+      if (opts.text !== '') thumbArt(g, opts.text ?? tour.title, t + 1);
+      out = await post(`/thumb?tour=${id}&file=${names[t].file}`, R.cv.toDataURL('image/png'));
+      P.stopTour();
+    } catch (e) { R.error = String(e && e.stack || e); }
+    if (prev) setFormat(prev);
+    R.running = false;
+    R.status = R.error ? 'failed' : 'thumbnail done';
+    return out;
   };
   return 'rec ok';
 })();
