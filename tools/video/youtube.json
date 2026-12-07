@@ -1,0 +1,22 @@
+{
+ "about": "YouTube metadata of the series (package.ts). Fill the URLs after uploading and rerun package.ts: lines whose URL is empty are left out of the descriptions.",
+ "series": "Путешествие по телу человека",
+ "hashtags": ["#ПутешествиеПоТелу", "#анатомия"],
+ "tags": ["анатомия человека", "3D анатомия", "тело человека изнутри"],
+ "playlistUrl": "",
+ "appUrl": "",
+ "voice": "Озвучка: синтез речи Yandex SpeechKit; сценарий и 3D-модель — авторские.",
+ "disclaimer": "Образовательный материал, не медицинская консультация.",
+ "corrections": "Заметили неточность? Напишите в комментариях — исправления собраны в закреплённом комментарии.",
+ "tours": {
+  "breath": { "hashtag": "#дыхание", "url": "" },
+  "food": { "hashtag": "#пищеварение", "url": "" },
+  "hearing": { "hashtag": "#слух", "url": "" },
+  "heart_small": { "hashtag": "#сердце", "url": "" },
+  "systemic": { "hashtag": "#кровообращение", "url": "" },
+  "csf": { "hashtag": "#мозг", "url": "" },
+  "eye": { "hashtag": "#глаз", "url": "" },
+  "intestine": { "hashtag": "#кишечник", "url": "" },
+  "coronary": { "hashtag": "#сердце", "url": "" }
+ }
+}

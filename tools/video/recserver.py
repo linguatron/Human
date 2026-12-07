@@ -10,7 +10,7 @@ clips are encoded into OUT/<file>.mp4 (H.264 CRF 20 + AAC 160k, ≈ −17 LUFS) 
 GET  /rec.js                   the recorder (with this server's address)
 GET  /tours.json               tour id → video file name
 GET  /status                   JSON with the state of every tour: recording / encoding / done / error
-POST /begin?tour=ID            start a recording (clears WORK/ID)
+POST /begin?tour=ID            start a recording (a previous WORK/ID moves to WORK/_archive/ID-<time>/)
 POST /frame?tour=ID&n=N        body: JPEG frame N (raw or a data: URL)
 POST /tts?tour=ID&t=MS&file=F  body: UTF-8 text; F = the recording in VOICE -> {"dur": seconds, "k": clip index}
 POST /sleep?ms=N               replies after N ms (≤ 2 s): the page idles meanwhile (garbage collection)
@@ -39,6 +39,24 @@ lock = threading.Lock()
 def tdir(tour):
     safe = ''.join(c for c in tour if c.isalnum() or c in '_-')
     return os.path.join(WORK, safe), safe
+
+
+def archive(d, safe):
+    """Move the previous recording of a tour (events.json, meta.json, video.mp4, clips/) to
+    WORK/_archive/<id>-<time>/ instead of deleting it: it is the only source for remastering, chapters and
+    subtitles (remaster.py, package.ts). Frames of an unfinished recording are dropped (≈1 GB)."""
+    if not os.path.isdir(d):
+        return None
+    shutil.rmtree(os.path.join(d, 'frames'), ignore_errors=True)
+    if not os.listdir(d):
+        os.rmdir(d)
+        return None
+    dst = os.path.join(WORK, '_archive', f"{safe}-{time.strftime('%Y%m%d-%H%M%S')}")
+    while os.path.exists(dst):
+        dst += '_'
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.move(d, dst)
+    return dst
 
 
 def duration(path):
@@ -139,7 +157,7 @@ class H(BaseHTTPRequestHandler):
         tour = q.get('tour', 'x')
         d, safe = tdir(tour)
         if u.path == '/begin':
-            shutil.rmtree(d, ignore_errors=True)
+            archive(d, safe)
             os.makedirs(os.path.join(d, 'frames'), exist_ok=True)
             json.dump([], open(os.path.join(d, 'events.json'), 'w'))
             with lock:

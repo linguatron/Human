@@ -1,0 +1,17 @@
+{
+ "draft": true,
+ "about": "Sources listed in every video description (decision D-09). 'common' goes into all of them, '<tour id>' only into that tour. The owner checks the editions and adds the rest, then sets draft to false (qc.py warns while it is true).",
+ "common": [
+  "Сапин М. Р. (ред.) Анатомия человека",
+  "Привес М. Г., Лысенков Н. К., Бушкович В. И. Анатомия человека"
+ ],
+ "breath": [],
+ "food": [],
+ "hearing": [],
+ "heart_small": [],
+ "systemic": [],
+ "csf": [],
+ "eye": [],
+ "intestine": [],
+ "coronary": []
+}

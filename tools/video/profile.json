@@ -1,0 +1,25 @@
+{
+ "rec-720p30": {
+  "about": "what recserver.py writes today (out/videos-new): the recorder's own output, before any YouTube mastering",
+  "width": 1280, "height": 720, "fps": 30,
+  "lufsRange": [-19.5, -15], "tp": -1.0,
+  "youtube": false
+ },
+ "yt-v1-720p30": {
+  "about": "v1: the published 720p30 recordings remastered for YouTube without re-recording (remaster.py → out/youtube)",
+  "width": 1280, "height": 720, "fps": 30,
+  "keyint": 15, "crf": 16, "preset": "slow",
+  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 11, "limiter": 0.63,
+  "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
+  "youtube": true
+ },
+ "yt-v2-1440p60": {
+  "about": "v2: native 1440p60 re-recording (decision D-06); used once rec.js and recserver.py read profiles (plan stage 5)",
+  "width": 2560, "height": 1440, "fps": 60,
+  "keyint": 30, "crf": 15, "preset": "slow",
+  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 11, "limiter": 0.63,
+  "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
+  "titleOverlay": [1.0, 4.0], "frameFormat": "png", "jpegQuality": 0.95, "lodHeight": 720,
+  "youtube": true
+ }
+}
