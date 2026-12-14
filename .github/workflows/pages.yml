@@ -1,0 +1,48 @@
+# Publishes the app to GitHub Pages on every push to main (and on a manual run).
+# One-time setup in the repository: Settings → Pages → Build and deployment → Source: "GitHub Actions".
+#
+# The site lives at https://<owner>.github.io/<repo>/, so the build gets that sub-path as its base.
+# It is passed on the command line, not in vite.config.ts, so the local dev server and the tools that
+# drive it (tools/views, tools/video) keep serving from "/". Source maps are left out of the public site.
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vite build --base=/${{ github.event.repository.name }}/ --sourcemap false
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
