@@ -180,8 +180,8 @@ export const AIRWAY = {
   intermediusEnd: [-0.0250, 1.3260, -0.0030] as V3,
   leftMainEnd: [0.0310, 1.3300, -0.0010] as V3,
   /** Lung hila (roots: the bronchi and pulmonary vessels enter the lungs here, ≈ T5–T7). */
-  hilumR: [-0.042, 1.316, 0.004] as V3,
-  hilumL: [0.046, 1.322, -0.004] as V3,
+  hilumR: [-0.040, 1.322, 0.004] as V3,
+  hilumL: [0.046, 1.324, -0.002] as V3,
   tracheaRadius: 0.0085,
   tracheaWall: 0.002,
 };
@@ -284,10 +284,18 @@ export const VESSELS = {
   /**
    * Canonical aorta centreline: root → ascending → arch → descending → abdominal → bifurcation. lumen r ≈ 11.5 mm, wall 2 mm.
    * The first point is 9 mm above the aortic valve (cardio/heart.ts AV + 9 mm · AVn).
+   * The arch (from [3], the sternal-angle level) rises up, back and to the left in front of and then to
+   * the left of the trachea (its top, [4]–[5], ≈ 2.5 cm below the jugular notch: mid-manubrium) over the
+   * left main bronchus and the left pulmonary artery, and ends at the left side of the T4–T5 disc ([6]),
+   * where the descending aorta begins against the left anterolateral surface of the vertebral bodies
+   * (wall ≈ 6–9 mm off the bone, room for the posterior intercostal arteries); it descends on the left of
+   * T5–T11 and turns towards the midline in front of T12 (aortic hiatus).
+   * Indices are shared: [0]–[1] root (heart.ts), [3]/[5]/[6] arch and descending (cardio/vessels.ts,
+   * physio, the trachea's and the lungs' keep-outs), [6] on the descending aorta (diaphragm openings).
    */
   aorta: [
     [-0.0015, 1.2625, 0.0445], [-0.0065, 1.2985, 0.0485], [-0.006, 1.335, 0.048], [0.010, 1.360, 0.040],
-    [0.030, 1.372, 0.012], [0.036, 1.358, -0.018], [0.032, 1.330, -0.040], [0.030, 1.260, -0.046],
+    [0.032, 1.376, 0.006], [0.032, 1.375, -0.017], [0.025, 1.356, -0.042], [0.024, 1.280, -0.048],
     [0.026, 1.180, -0.042], [0.018, 1.130, -0.036], [0.012, 1.060, -0.023], [0.006, 1.000, -0.017],
   ] as V3[],
   aortaRadius: 0.0115,
@@ -355,9 +363,14 @@ export function spinalCordPath(): V3[] {
 
 // ───────────────────────────── TORSO ─────────────────────────────
 export const TORSO = {
-  sternalNotch: [0, 1.430, 0.058] as V3,
-  /** Sternum from manubrium top to xiphoid tip (front surface ≈ 8 mm under skin). */
-  sternumTop: [0, 1.425, 0.072] as V3,
+  /** Jugular (suprasternal) notch: midline of the superior border of the manubrium, at the T2/T3 disc. */
+  sternalNotch: [0, 1.4155, 0.059] as V3,
+  /**
+   * Sternum from manubrium top to xiphoid tip (front surface ≈ 8 mm under skin). The top is the superior
+   * border beside the jugular notch (the notch dips ≈ 4.5 mm into it); skeleton/thorax.ts puts the sternal
+   * angle at the T4/T5 disc and the xiphisternal joint at T9.
+   */
+  sternumTop: [0, 1.4205, 0.0726] as V3,
   sternumBottom: [0, 1.205, 0.100] as V3,
   nippleL: [0.095, 1.272, 0.112] as V3,
   nippleR: [-0.095, 1.272, 0.112] as V3,

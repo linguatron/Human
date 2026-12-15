@@ -15,6 +15,7 @@
  * Micro structures keep a uniform branch (uPhB.w = 0: nothing evaluated; a few thousand instances).
  */
 import type { V3 } from '../sdf/types';
+import { TISSUES } from '../anatomy/tissues';
 import { A, ANCHORS, COMPONENTS, F, LINE_TAU, STO_LEN } from './field';
 
 const n = (x: number): string => {
@@ -27,6 +28,16 @@ const scaled = (v: V3, k: number): V3 => [v[0] * k, v[1] * k, v[2] * k];
 /** Number of anchors / support boxes (uniform array sizes). */
 export const PH_ANCHORS = ANCHORS.length;
 export const PH_BOXES = (COMPONENTS.length + 1) * 2;
+
+/**
+ * The chordae's vertices in the solid layer: aMat (meshing/chunkMesh.ts: roughness, wetness, bump,
+ * pattern id of the vertex's tissue) of `tendon` — in the heart only the chordae tendineae are tendon
+ * (the mesher gives their surface exactly these values; no other tissue lies within the tolerance,
+ * tests/physio-valves.test.ts) — within CHORDAE_TOL per channel.
+ */
+const TENDON = TISSUES.find((t) => t.key === 'tendon')!;
+export const CHORDAE_MAT: readonly [number, number, number, number] = [TENDON.rough, TENDON.wet, TENDON.bump, TENDON.pattern];
+export const CHORDAE_TOL: readonly [number, number, number, number] = [0.01, 0.01, 0.01, 0.5];
 
 function lineFn(name: string, i0: number, count: number, cum: readonly number[] | null, radii: readonly number[] | null): string {
   const m = count - 1;
@@ -64,17 +75,56 @@ vec4 ${name}( vec3 p, out float r, out float R ) {
 }`;
 }
 
-function avValve(name: string, idx: number, V: { U: V3; Ra: number; depth: number; Rf: number }): string {
+/**
+ * Mitral / tricuspid closure (field.ts avClosure): the fraction of the way to the valve axis times the
+ * radial vector — of every layer (glass false) or of the leaflets (glass true, in rest space).
+ */
+function avValve(name: string, j: 0 | 1): string {
+  const V = j === 0 ? F.mv : F.tv, idx = j === 0 ? A.mv : A.tv;
+  const lb = F.tvLobe, sa = F.tvSaddle;
+  const tv = j === 1 ? /* glsl */ `
+  vec3 q = e - ${v3(sa.o)};
+  hs = ${n(sa.rc)} - length( q - dot( q, ${v3(sa.w)} ) * ${v3(sa.w)} );
+  vec3 l = e - ${v3(lb.o)};
+  vec3 la = vec3( dot( l, ${v3(lb.ax[0])} ), dot( l, ${v3(lb.ax[1])} ), dot( l, ${v3(lb.ax[2])} ) );
+  float k0 = length( la * ${v3(lb.r.map((r) => 1 / r))} ), k1 = length( la * ${v3(lb.r.map((r) => 1 / (r * r)))} );
+  sd = phSmin( sd, k1 > 1e-12 ? k0 * ( k0 - 1.0 ) / k1 : ${n(-lb.r[2])}, ${n(lb.k)} );` : '';
   return /* glsl */ `
-  {
-    vec3 e = p - uPhP[ ${idx} ];
-    float h = dot( e, ${v3(V.U)} );
-    vec3 rv = e - h * ${v3(V.U)};
-    float cone = ${n(V.Ra)} + ${n(V.Rf - V.Ra)} * clamp( h * ${n(1 / V.depth)}, 0.0, 1.0 );
-    float w = phS( 0.0, ${n(V.depth)}, h ) * ( 1.0 - phS( ${n(V.depth)}, ${n(V.depth + F.avcH)}, h ) )
-      * ( 1.0 - phS( ${n(F.avcW0)}, ${n(F.avcW1)}, length( rv ) - cone ) );
-    d += ( - uPhB.y * ${n(F.avcF)} * w ) * rv; // ${name}
-  }`;
+vec3 ${name}( vec3 p, bool glass ) {
+  vec3 e = p - uPhP[ ${idx} ];
+  float h = dot( e, ${v3(V.U)} );
+  float bot = 1.0 - phS( ${n(V.depth)}, ${n(V.depth + F.avcB)}, h );
+  if ( bot <= 0.0 || h <= -0.002 ) return vec3( 0.0 );
+  vec3 rv = e - h * ${v3(V.U)};
+  float rho = length( rv );
+  if ( rho >= ${n(V.reach)} ) return vec3( 0.0 );
+  float hs = h, sd = phRoundCone( rho, h, ${n(V.Ra)}, ${n(V.Rf)}, ${n(V.depth)} );${tv}
+  if ( hs <= 0.0 ) return vec3( 0.0 );
+  float c = glass
+    ? ${n(F.avcMax)} * bot * phS( 0.0, ${n(V.z1)}, hs ) * ( 1.0 - phS( ${n(F.avcW0)}, ${n(F.avcW1)}, sd ) )
+    : ${n(F.avcC)} * bot * phS( ${n(F.avcC0)}, ${n(F.avcC1)}, hs ) * ( 1.0 - phS( ${n(F.avcCW0)}, ${n(F.avcCW1)}, sd ) );
+  return c * rv;
+}`;
+}
+
+/** Chordae of the mitral / tricuspid valve (field.ts chordClosure): the fraction of the way to the axis times the radial vector. */
+function chordFn(name: string, j: 0 | 1): string {
+  const V = j === 0 ? F.mv : F.tv, idx = j === 0 ? A.mv : A.tv, sa = F.tvSaddle;
+  const tv = j === 1 ? /* glsl */ `
+  vec3 q = e - ${v3(sa.o)};
+  hs = ${n(sa.rc)} - length( q - dot( q, ${v3(sa.w)} ) * ${v3(sa.w)} );` : '';
+  return /* glsl */ `
+vec3 ${name}( vec3 p ) {
+  vec3 e = p - uPhP[ ${idx} ];
+  float h = dot( e, ${v3(V.U)} );
+  if ( h <= 0.0 || h >= ${n(V.chH1)} ) return vec3( 0.0 );
+  vec3 rv = e - h * ${v3(V.U)};
+  float rho = length( rv );
+  if ( rho >= ${n(F.chR1)} ) return vec3( 0.0 );
+  float hs = h;${tv}
+  if ( hs <= 0.0 ) return vec3( 0.0 );
+  return ( ${n(F.avcMax)} * phS( 0.0, ${n(V.z1)}, hs ) * ( 1.0 - phS( ${n(V.chH0)}, ${n(V.chH1)}, h ) ) * ( 1.0 - phS( ${n(F.chR0)}, ${n(F.chR1)}, rho ) ) ) * rv;
+}`;
 }
 
 function atrium(idx: number, ax: [V3, V3, V3], R: V3): string {
@@ -86,26 +136,25 @@ function atrium(idx: number, ax: [V3, V3, V3], R: V3): string {
   }`;
 }
 
-function semilunar(idx: number, fr: readonly [V3, V3, V3], R: number): string {
-  const hf = R * F.slH;
+function semilunar(idx: number, fr: readonly [V3, V3, V3], R: number, open: number): string {
   return /* glsl */ `
   {
     vec3 e = p - uPhP[ ${idx} ];
     float h = dot( e, ${v3(fr[0])} );
     vec3 rv = e - h * ${v3(fr[0])};
     float rho = length( rv );
-    float w = ( 1.0 - phS( ${n(R)}, ${n(R * 1.18)}, rho ) ) * phS( -0.004, -0.0025, h ) * ( 1.0 - phS( ${n(hf + 0.001)}, ${n(hf + 0.003)}, h ) );
+    float w = ( 1.0 - phS( ${n(R)}, ${n(R * 1.18)}, rho ) ) * phS( -0.004, -0.0025, h ) * ( 1.0 - phS( ${n(R * F.slTop0)}, ${n(R * F.slTop1)}, h ) );
     if ( w > 0.0 ) {
       vec3 nr = rv / max( rho, 1e-5 );
       float az = atan( dot( nr, ${v3(fr[2])} ), dot( nr, ${v3(fr[1])} ) );
-      float k = w * ( 1.0 + ( abs( sin( 1.5 * az ) ) - 1.0 ) * phS( ${n(0.55 * R)}, ${n(0.95 * R)}, rho ) );
-      float q0 = rho - ${n(R)}, q1 = h;
+      float sm = abs( sin( 1.5 * az ) );
+      float q0 = rho - ${n(R + F.slHinge[0])}, q1 = h + ${n(-F.slHinge[1])};
       float be = atan( q1, q0 );
       if ( be < ${n(-Math.PI / 2)} ) be += ${n(2 * Math.PI)};
       float ql = sqrt( q0 * q0 + q1 * q1 );
-      float b2 = be + uPhB.z * ${n(F.slMix)} * ( ${n(F.slOpen)} - be );
+      float b2 = be + uPhB.z * ${n(1 - F.slKeep)} * ( ${n(F.slOpenC)} + ${n(open - F.slOpenC)} * sm - be );
       float d0 = ql * cos( b2 ) - q0, d1 = ql * sin( b2 ) - q1;
-      d += k * ( d0 * nr + d1 * ${v3(fr[0])} );
+      d += w * ( d0 * nr + d1 * ${v3(fr[0])} );
     }
   }`;
 }
@@ -121,6 +170,19 @@ uniform vec3 uPhBox[ ${PH_BOXES} ];
 
 float phS( float e0, float e1, float x ) { float t = clamp( ( x - e0 ) / ( e1 - e0 ), 0.0, 1.0 ); return t * t * ( 3.0 - 2.0 * t ); }
 bool phIn( vec3 p, int i ) { return all( greaterThanEqual( p, uPhBox[ i ] ) ) && all( lessThanEqual( p, uPhBox[ i + 1 ] ) ); }
+// round cone about an axis in its (rho, h) half-plane; polynomial smooth minimum (field.ts)
+float phRoundCone( float rho, float h, float r1, float r2, float len ) {
+  float b = ( r1 - r2 ) / len, a = sqrt( 1.0 - b * b );
+  float k = a * h - b * rho;
+  if ( k < 0.0 ) return length( vec2( rho, h ) ) - r1;
+  if ( k > a * len ) return length( vec2( rho, h - len ) ) - r2;
+  return a * rho + b * h - r1;
+}
+float phSmin( float a, float b, float k ) { float h = clamp( 0.5 + 0.5 * ( b - a ) / k, 0.0, 1.0 ); return b + ( a - b ) * h - k * h * ( 1.0 - h ); }
+${avValve('phMitral', 0)}
+${avValve('phTricuspid', 1)}
+${chordFn('phMitralCh', 0)}
+${chordFn('phTricuspidCh', 1)}
 ${lineFn('phAorta', A.aorta, F.aoN, null, null)}
 ${lineFn('phPt', A.pt, F.ptN, null, null)}
 ${lineFn('phEso', A.eso, F.esoN, F.esoCum, null)}
@@ -147,8 +209,7 @@ vec3 phHeart( vec3 p ) {
   }
   if ( uPhA.y != 0.0 ) {${atrium(A.ra, F.raAx, F.raR)}${atrium(A.la, F.laAx, F.laR)}
   }
-  if ( uPhB.y != 0.0 ) {${avValve('mitral', A.mv, F.mv)}${avValve('tricuspid', A.tv, F.tv)}
-  }
+  if ( uPhB.y != 0.0 ) d -= uPhB.y * ( phMitral( p, false ) + phTricuspid( p, false ) );
   // the sternocostal surface slides along the back of the sternum
   float delta = dot( uPhP[ ${A.chest} ] - p, ${v3(F.chestN)} );
   float dn = dot( d, ${v3(F.chestN)} );
@@ -198,12 +259,14 @@ vec3 phStomach( vec3 p ) {
 
 vec3 phValves( vec3 p ) {
   vec3 d = vec3( 0.0 );
-${semilunar(A.av, F.avF, F.avR)}${semilunar(A.pv, F.pvF, F.pvR)}
+  if ( uPhB.z != 0.0 ) {${semilunar(A.av, F.avF, F.avR, F.slOpen[0])}${semilunar(A.pv, F.pvF, F.pvR, F.slOpen[1])}
+  }
+  if ( uPhB.y != 0.0 ) d -= uPhB.y * ( phMitral( p, true ) + phTricuspid( p, true ) );
   return d;
 }
 
-// d(p) at rest point p (relative to uPhRef); glass: + the semilunar cusps
-vec3 physioDisp( vec3 p, bool glass ) {
+// every layer's displacement at rest point p (relative to uPhRef)
+vec3 physioLayers( vec3 p ) {
   vec3 d = vec3( 0.0 );
   if ( ! phIn( p, 0 ) ) return d;
   if ( phIn( p, 2 ) ) d += phHeart( p );
@@ -211,23 +274,46 @@ vec3 physioDisp( vec3 p, bool glass ) {
   if ( uPhA.w != 0.0 && phIn( p, 6 ) ) d += phArteries( p );
   if ( uPhW.y != 0.0 && phIn( p, 8 ) ) d += phEsophagus( p );
   if ( uPhW.w != 0.0 && phIn( p, 10 ) ) d += phStomach( p );
-  if ( glass && uPhB.z != 0.0 && phIn( p, 12 ) ) d += phValves( p );
   return d;
+}
+
+// d(p) at rest point p; glass: the valves (AV leaflets, semilunar cusps) move in rest space first,
+// then with every layer at the moved point (field.ts displace: d = v + d_all(p + v))
+vec3 physioDisp( vec3 p, bool glass ) {
+  if ( glass && ( uPhB.y != 0.0 || uPhB.z != 0.0 ) && phIn( p, 0 ) && phIn( p, 12 ) ) {
+    vec3 v = phValves( p );
+    return v + physioLayers( p + v );
+  }
+  return physioLayers( p );
+}
+
+// d(p) of the chordae tendineae (field.ts displaceChordae): they close with the leaflets they hold in
+// rest space, then move with every layer at the moved point
+vec3 physioChordae( vec3 p ) {
+  if ( uPhB.y != 0.0 && phIn( p, 0 ) && phIn( p, 12 ) ) {
+    vec3 w = - uPhB.y * ( phMitralCh( p ) + phTricuspidCh( p ) );
+    return w + physioLayers( p + w );
+  }
+  return physioLayers( p );
 }
 `;
 
 /**
  * Tissue chunks, after <begin_vertex>: rest position = chunk origin (modelMatrix translation; the
- * subtraction of two nearby float32 values is exact) + local position. Leaves `tsPhD`.
+ * subtraction of two nearby float32 values is exact) + local position. Leaves `tsPhD`. The tendon
+ * vertices of the solid layers (aMat ≈ CHORDAE_MAT; within the valves' box only the chordae) take the
+ * chordae's own motion, every other vertex the space field.
  */
 export const PHYSIO_VERT_BEGIN = /* glsl */ `
 vec3 tsPhD = vec3( 0.0 );
 #ifdef PHYSIO
 if ( uPhB.w > 0.5 ) {
+  vec3 tsPhP = ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed;
 #ifdef TISSUE_GLASS
-  tsPhD = physioDisp( ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed, true );
+  tsPhD = physioDisp( tsPhP, true );
 #else
-  tsPhD = physioDisp( ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed, false );
+  if ( all( lessThan( abs( aMat - vec4( ${CHORDAE_MAT.map(n).join(', ')} ) ), vec4( ${CHORDAE_TOL.map(n).join(', ')} ) ) ) ) tsPhD = physioChordae( tsPhP );
+  else tsPhD = physioDisp( tsPhP, false );
 #endif
   transformed += tsPhD;
 }

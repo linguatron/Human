@@ -23,33 +23,29 @@
  *   --mark "x,y,z;..." draw red markers at world points
  *   --grid G           (ortho/slice) draw grid lines every G metres
  *   --out FILE         output PNG (default out/render.png)
+ *   --workers N        worker threads (default: cores − 1, at most 12; fewer use less memory)
+ *   --full             evaluate the whole trees at every point (the old, slow path; same image)
+ *   --verify           compare every fast value with the whole trees (slow; prints mismatches)
+ *
+ * Speed: the anatomy is built once (main thread) and sent to the workers; tiles of 16×16 pixels are
+ * handed out on demand (no idle cores on uneven images); rays that provably miss are not marched;
+ * distances come from the trees pruned to the cell of each point, exact within the prune margin
+ * (tools/lib/renderCore.ts). Same image as --full, 2–10× faster. Use --modules for the modules you
+ * need: the build dominates small images.
+ * Memory: about as much as the original renderer or less (whole body with 11 workers: 2.6 GB peak,
+ * the original 2.4 GB; other views below the original, see tools/PROBE.md); --workers N lowers it.
  */
-import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { Worker } from 'node:worker_threads';
 import { cpus } from 'node:os';
+import { serialize } from 'node:v8';
 import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
 import { loadModules } from './lib/loadModules';
-import { buildAnatomy, type Anatomy } from '../src/anatomy/registry';
-import { evalD, evalInfo } from '../src/sdf/evalScalar';
+import { buildAnatomy } from '../src/anatomy/registry';
 import type { CNode, V3 } from '../src/sdf/types';
 import type { LayerId } from '../src/anatomy/types';
 import { writePNG } from './lib/png';
-
-interface Opts {
-  modules?: string[];
-  layers: LayerId[];
-  view: string;
-  target: V3;
-  span: number;
-  eye?: V3;
-  fov?: number;
-  clips: { axis: number; gt: boolean; v: number }[];
-  slice?: { axis: number; v: number };
-  w: number;
-  h: number;
-  marks: V3[];
-  grid?: number;
-  out: string;
-}
+import { camera, type Opts, type SceneData, type VerifyStats } from './lib/renderCore';
 
 function parseArgs(argv: string[]): Opts {
   const a: Record<string, string> = {};
@@ -77,7 +73,11 @@ function parseArgs(argv: string[]): Opts {
     marks: a.mark ? a.mark.split(';').filter(Boolean).map(v3) : [],
     grid: a.grid ? Number(a.grid) : undefined,
     out: a.out ?? 'out/render.png',
+    workers: a.workers !== undefined ? Number(a.workers) : undefined,
+    verify: a.verify === 'true',
+    full: a.full === 'true',
   };
+  if (o.workers !== undefined && !(Number.isInteger(o.workers) && o.workers >= 1)) throw new Error(`bad --workers ${a.workers} (a whole number ≥ 1)`);
   if (a.clip) for (const c of a.clip.split(';')) {
     const m = c.trim().match(/^([xyz])\s*([<>])\s*(-?[\d.]+)$/);
     if (!m) throw new Error(`bad --clip ${c}`);
@@ -89,186 +89,6 @@ function parseArgs(argv: string[]): Opts {
     o.slice = { axis: axisOf(m[1]), v: Number(m[2]) };
   }
   return o;
-}
-
-const VIEWS: Record<string, { dir: V3; up: V3 }> = {
-  front: { dir: [0, 0, 1], up: [0, 1, 0] },
-  back: { dir: [0, 0, -1], up: [0, 1, 0] },
-  left: { dir: [1, 0, 0], up: [0, 1, 0] },
-  right: { dir: [-1, 0, 0], up: [0, 1, 0] },
-  top: { dir: [0, 1, 0], up: [0, 0, -1] },
-  bottom: { dir: [0, -1, 0], up: [0, 0, 1] },
-  iso: { dir: [0.55, 0.35, 0.76], up: [0, 1, 0] },
-  iso2: { dir: [-0.55, 0.35, 0.76], up: [0, 1, 0] },
-};
-
-const nrm = (v: V3): V3 => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
-const crs = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-
-function camera(o: Opts) {
-  let fwd: V3, up: V3, eye: V3;
-  if (o.eye) {
-    eye = o.eye;
-    fwd = nrm([o.target[0] - eye[0], o.target[1] - eye[1], o.target[2] - eye[2]]);
-    up = Math.abs(fwd[1]) > 0.95 ? [0, 0, -1] : [0, 1, 0];
-  } else if (o.slice) {
-    const ax = o.slice.axis;
-    fwd = ax === 0 ? [-1, 0, 0] : ax === 1 ? [0, -1, 0] : [0, 0, -1];
-    up = ax === 1 ? [0, 0, -1] : [0, 1, 0];
-    eye = [...o.target] as V3;
-    eye[ax] = o.slice.v;
-  } else {
-    const v = VIEWS[o.view] ?? VIEWS.front;
-    fwd = nrm([-v.dir[0], -v.dir[1], -v.dir[2]]);
-    up = v.up;
-    eye = [o.target[0] + v.dir[0] * 4, o.target[1] + v.dir[1] * 4, o.target[2] + v.dir[2] * 4];
-  }
-  const right = nrm(crs(fwd, up));
-  const up2 = crs(right, fwd);
-  return { eye, fwd, right, up: up2 };
-}
-
-function hexRGB(hex: string): V3 {
-  const v = parseInt(hex.replace('#', ''), 16);
-  return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
-}
-
-function renderRows(o: Opts, A: Anatomy, y0: number, y1: number): Uint8Array {
-  const cam = camera(o);
-  // ray marching / normals / AO through the geometry-only trees (label-only copies skipped), tissues
-  // and labels from the full trees
-  const layers: { id: LayerId; root: CNode; geo: CNode }[] = o.layers
-    .map((id) => ({ id, root: A.layers[id]?.root as CNode, geo: (A.layers[id]?.geo ?? A.layers[id]?.root) as CNode }))
-    .filter((l) => l.root && l.geo);
-  const hullGeo = A.hullGeo ?? A.hull;
-  const tcol = A.tissues.map((t) => hexRGB(t.color));
-  const W = o.w, H = o.h;
-  const out = new Uint8Array(W * (y1 - y0) * 3);
-  const aspect = W / H;
-  const pix = o.span / H;
-
-  const clipD = (x: number, y: number, z: number) => {
-    let d = -Infinity;
-    for (const c of o.clips) {
-      const v = c.axis === 0 ? x : c.axis === 1 ? y : z;
-      d = Math.max(d, c.gt ? v - c.v : c.v - v); // remove where (v > c) → keep v <= c
-    }
-    return d;
-  };
-  const scene = (x: number, y: number, z: number) => {
-    let d = Infinity;
-    for (const l of layers) { const v = evalD(l.geo, x, y, z); if (v < d) d = v; }
-    if (o.clips.length) d = Math.max(d, clipD(x, y, z));
-    return d;
-  };
-
-  const info = { d: 0, tid: 0, lid: 0 };
-  for (let py = y0; py < y1; py++) {
-    for (let px = 0; px < W; px++) {
-      const u = ((px + 0.5) / W - 0.5) * aspect, v = 0.5 - (py + 0.5) / H;
-      let col: V3 = [0.09 + 0.05 * (1 - (py / H)), 0.1 + 0.05 * (1 - py / H), 0.12 + 0.06 * (1 - py / H)];
-      if (o.slice) {
-        const p: V3 = [
-          cam.eye[0] + cam.right[0] * u * o.span + cam.up[0] * v * o.span,
-          cam.eye[1] + cam.right[1] * u * o.span + cam.up[1] * v * o.span,
-          cam.eye[2] + cam.right[2] * u * o.span + cam.up[2] * v * o.span,
-        ];
-        let best = Infinity, bt = -1, edge = false;
-        for (const l of layers) {
-          evalInfo(l.root, p[0], p[1], p[2], info);
-          if (Math.abs(info.d) < pix * 0.7) edge = true;
-          if (info.d < 0 && info.d < best) { best = info.d; bt = info.tid; }
-        }
-        if (bt >= 0) col = tcol[bt];
-        else if (A.lumens && evalD(A.lumens, p[0], p[1], p[2]) < 0) col = [0.16, 0.22, 0.38];
-        else if (hullGeo && evalD(hullGeo, p[0], p[1], p[2]) < 0) col = [0.2, 0.17, 0.16];
-        else col = [0.04, 0.04, 0.05];
-        if (edge) col = [col[0] * 0.35, col[1] * 0.35, col[2] * 0.35];
-      } else {
-        let ro: V3, rd: V3, tMax: number;
-        if (o.fov) {
-          const th = Math.tan((o.fov * Math.PI) / 360);
-          rd = nrm([
-            cam.fwd[0] + cam.right[0] * u * 2 * th + cam.up[0] * v * 2 * th,
-            cam.fwd[1] + cam.right[1] * u * 2 * th + cam.up[1] * v * 2 * th,
-            cam.fwd[2] + cam.right[2] * u * 2 * th + cam.up[2] * v * 2 * th,
-          ]);
-          ro = cam.eye;
-          tMax = 4;
-        } else {
-          ro = [
-            cam.eye[0] + cam.right[0] * u * o.span + cam.up[0] * v * o.span,
-            cam.eye[1] + cam.right[1] * u * o.span + cam.up[1] * v * o.span,
-            cam.eye[2] + cam.right[2] * u * o.span + cam.up[2] * v * o.span,
-          ];
-          rd = cam.fwd;
-          tMax = 8;
-        }
-        const pixAng = o.fov ? (2 * Math.tan((o.fov * Math.PI) / 360)) / H : 0;
-        let t = 0, hit = false;
-        for (let i = 0; i < 400 && t < tMax; i++) {
-          const x = ro[0] + rd[0] * t, y = ro[1] + rd[1] * t, z = ro[2] + rd[2] * t;
-          const d = scene(x, y, z);
-          const eps = o.fov ? Math.max(t * pixAng * 0.5, 2e-6) : pix * 0.5;
-          if (d < eps) { hit = true; break; }
-          t += Math.max(d * 0.85, eps * 0.5);
-        }
-        if (hit) {
-          const x = ro[0] + rd[0] * t, y = ro[1] + rd[1] * t, z = ro[2] + rd[2] * t;
-          const e = o.fov ? Math.max(t * pixAng, 2e-6) : pix * 0.5;
-          const nx = scene(x + e, y, z) - scene(x - e, y, z);
-          const ny = scene(x, y + e, z) - scene(x, y - e, z);
-          const nz = scene(x, y, z + e) - scene(x, y, z - e);
-          const n = nrm([nx, ny, nz]);
-          // which layer / tissue
-          let best = Infinity, tid = 0;
-          for (const l of layers) {
-            evalInfo(l.root, x, y, z, info);
-            if (Math.abs(info.d) < best) { best = Math.abs(info.d); tid = info.tid; }
-          }
-          const cut = o.clips.length > 0 && Math.abs(clipD(x, y, z)) < e * 2;
-          const base = tcol[tid];
-          const L1 = nrm([-0.4, 0.7, 0.6]);
-          const L2: V3 = [-rd[0], -rd[1], -rd[2]];
-          const dif = Math.max(0, n[0] * L1[0] + n[1] * L1[1] + n[2] * L1[2]) * 0.6 +
-            Math.max(0, n[0] * L2[0] + n[1] * L2[1] + n[2] * L2[2]) * 0.45;
-          // cheap AO
-          let ao = 0;
-          const aoStep = o.fov ? Math.max(t * 0.02, 1e-5) : o.span * 0.006;
-          for (let k = 1; k <= 4; k++) {
-            const s = aoStep * k;
-            ao += Math.max(0, s - scene(x + n[0] * s, y + n[1] * s, z + n[2] * s)) / s;
-          }
-          const occ = Math.max(0.35, 1 - ao * 0.22);
-          const amb = 0.18;
-          const k = (amb + dif) * occ * (cut ? 0.8 : 1);
-          col = [base[0] * k, base[1] * k, base[2] * k];
-          if (cut) col = [col[0] * 0.9 + 0.05, col[1] * 0.9 + 0.05, col[2] * 0.9 + 0.08];
-          if (o.fov) { // depth fog for inside views
-            const f = Math.exp(-t / 0.25);
-            col = [col[0] * f + 0.02 * (1 - f), col[1] * f, col[2] * f];
-          }
-        }
-      }
-      // grid
-      if (o.grid && !o.fov) {
-        const p: V3 = [
-          cam.eye[0] + cam.right[0] * u * o.span + cam.up[0] * v * o.span,
-          cam.eye[1] + cam.right[1] * u * o.span + cam.up[1] * v * o.span,
-          cam.eye[2] + cam.right[2] * u * o.span + cam.up[2] * v * o.span,
-        ];
-        const ga = (val: number) => Math.abs(val / o.grid! - Math.round(val / o.grid!)) * o.grid! < pix * 0.5;
-        let g = false;
-        for (let k = 0; k < 3; k++) if (Math.abs(cam.fwd[k]) < 0.5 && ga(p[k])) g = true;
-        if (g) col = [col[0] * 0.6 + 0.12, col[1] * 0.6 + 0.14, col[2] * 0.6 + 0.16];
-      }
-      const j = ((py - y0) * W + px) * 3;
-      out[j] = Math.min(255, Math.max(0, Math.round(Math.pow(col[0], 1 / 1.0) * 255)));
-      out[j + 1] = Math.min(255, Math.max(0, Math.round(col[1] * 255)));
-      out[j + 2] = Math.min(255, Math.max(0, Math.round(col[2] * 255)));
-    }
-  }
-  return out;
 }
 
 function drawMarks(o: Opts, rgb: Uint8Array) {
@@ -297,34 +117,89 @@ function drawMarks(o: Opts, rgb: Uint8Array) {
   }
 }
 
-if (isMainThread) {
-  const o = parseArgs(process.argv.slice(2));
-  const t0 = Date.now();
-  const A = buildAnatomy(await loadModules(o.modules));
-  for (const w of A.warnings) console.warn('warning:', w);
-  const nW = Math.max(1, Math.min(cpus().length - 1, 12));
-  const rows = Math.ceil(o.h / nW);
-  const parts: Promise<{ y0: number; data: Uint8Array }>[] = [];
-  for (let i = 0; i < nW; i++) {
-    const y0 = i * rows, y1 = Math.min(o.h, y0 + rows);
-    if (y0 >= y1) break;
-    parts.push(new Promise((res, rej) => {
-      const w = new Worker(fileURLToPath(import.meta.url), { workerData: { o, y0, y1 }, execArgv: process.execArgv });
-      w.once('message', (data: Uint8Array) => res({ y0, data }));
-      w.once('error', rej);
-    }));
+const TILE = 16;
+/** Young-generation cap of each worker (MB), see below. */
+const YOUNG_MB = 16;
+
+const o = parseArgs(process.argv.slice(2));
+const t0 = Date.now();
+// tiles (row-major), handed out on demand (see give())
+const tiles: [number, number, number, number][] = [];
+for (let y = 0; y < o.h; y += TILE) for (let x = 0; x < o.w; x += TILE) tiles.push([x, y, Math.min(o.w, x + TILE), Math.min(o.h, y + TILE)]);
+const nW = Math.max(1, Math.min(o.workers ?? Math.min(cpus().length - 1, 12), tiles.length));
+// start the workers first: their module loading overlaps the anatomy build
+const workerFile = join(dirname(fileURLToPath(import.meta.url)), 'lib/renderWorker.ts');
+// a small young generation: the workers allocate fast (pixels, pruned cells) and V8 would otherwise
+// grow each one's to ~64 MB (+0.5 GB on 11 workers); measured CPU cost within the noise
+const workers = Array.from({ length: nW }, () => new Worker(workerFile, {
+  workerData: { o }, execArgv: process.execArgv, resourceLimits: { maxYoungGenerationSizeMb: YOUNG_MB },
+}));
+const rgb = new Uint8Array(o.w * o.h * 3);
+let left = tiles.length;
+const stats: VerifyStats = { calls: 0, fast: 0, mismatch: 0, maxDiff: 0, signFlips: 0 };
+let statsLeft = nW;
+let finish: () => void, fail: (e: unknown) => void;
+const done = new Promise<void>((res, rej) => { finish = res; fail = rej; });
+// Each worker renders its own contiguous range of tiles (a band of the image): its cell memo then
+// holds the cells of one region, not of the whole image (less memory). A worker whose range is done
+// takes the second half of the largest range left (no idle cores at the end). Every pixel is the same
+// whichever worker renders it.
+const lo = new Int32Array(nW), hi = new Int32Array(nW);
+for (let k = 0; k < nW; k++) { lo[k] = Math.floor((k * tiles.length) / nW); hi[k] = Math.floor(((k + 1) * tiles.length) / nW); }
+const give = (w: Worker) => {
+  const k = workers.indexOf(w);
+  if (lo[k] >= hi[k]) {
+    let v = -1, most = 0;
+    for (let u = 0; u < nW; u++) if (hi[u] - lo[u] > most) { most = hi[u] - lo[u]; v = u; }
+    if (v < 0) return; // nothing left
+    const mid = lo[v] + (most >> 1);
+    lo[k] = mid; hi[k] = hi[v]; hi[v] = mid;
   }
-  Promise.all(parts).then((res) => {
-    const rgb = new Uint8Array(o.w * o.h * 3);
-    for (const r of res) rgb.set(r.data, r.y0 * o.w * 3);
-    drawMarks(o, rgb);
-    writePNG(o.out, o.w, o.h, rgb);
-    const layerInfo = o.layers.map((l) => `${l}:${A.layers[l]?.leaves ?? 0}`).join(' ');
-    console.log(`wrote ${o.out} (${o.w}x${o.h}) in ${((Date.now() - t0) / 1000).toFixed(1)}s  leaves[${layerInfo}]`);
-  }).catch((e) => { console.error(e); process.exit(1); });
-} else {
-  const { o, y0, y1 } = workerData as { o: Opts; y0: number; y1: number };
-  const A = buildAnatomy(await loadModules(o.modules));
-  const data = renderRows(o, A, y0, y1);
-  parentPort!.postMessage(data, [data.buffer as ArrayBuffer]);
+  w.postMessage({ tile: tiles[lo[k]++] });
+};
+type Msg = { ready?: boolean; tile?: [number, number, number, number]; data?: Uint8Array; stats?: VerifyStats | null };
+for (const w of workers) {
+  w.on('error', (e) => fail(e));
+  w.on('message', (msg: Msg) => {
+    if (msg.ready) { give(w); give(w); return; } // two in flight: no idle gap between tiles
+    if (msg.tile && msg.data) {
+      const [x0, y0, x1] = msg.tile, TW = x1 - x0;
+      for (let r = 0; r * TW * 3 < msg.data.length; r++)
+        rgb.set(msg.data.subarray(r * TW * 3, (r + 1) * TW * 3), ((y0 + r) * o.w + x0) * 3);
+      give(w);
+      if (--left === 0) {
+        if (!o.verify) finish();
+        else for (const v of workers) v.postMessage({ done: true });
+      }
+      return;
+    }
+    if ('stats' in msg) {
+      const s = msg.stats;
+      if (s) { stats.calls += s.calls; stats.mismatch += s.mismatch; stats.signFlips += s.signFlips; stats.maxDiff = Math.max(stats.maxDiff, s.maxDiff); }
+      if (--statsLeft === 0) finish();
+    }
+  });
 }
+
+const A = buildAnatomy(await loadModules(o.modules));
+for (const w of A.warnings) console.warn('warning:', w);
+const scene: SceneData = {
+  layers: o.layers
+    .map((id) => ({ id, root: A.layers[id]?.root as CNode, geo: (A.layers[id]?.geo ?? A.layers[id]?.root) as CNode }))
+    .filter((l) => l.root && l.geo),
+  hullGeo: o.slice ? (A.hullGeo ?? A.hull) : null,
+  lumens: o.slice ? A.lumens : null,
+  colors: A.tissues.map((t) => t.color),
+};
+// one serialisation, shared by every worker
+const ser = serialize(scene);
+const sab = new SharedArrayBuffer(ser.length);
+new Uint8Array(sab).set(ser);
+for (const w of workers) w.postMessage({ scene: sab });
+await done;
+if (o.verify) console.log(`verify: ${stats.calls} values checked, ${stats.mismatch} differ from the full trees (max |Δ| ${stats.maxDiff.toExponential(2)} m, ${stats.signFlips} sign / edge / tissue changes)`);
+for (const w of workers) void w.terminate();
+drawMarks(o, rgb);
+writePNG(o.out, o.w, o.h, rgb);
+const layerInfo = o.layers.map((l) => `${l}:${A.layers[l]?.leaves ?? 0}`).join(' ');
+console.log(`wrote ${o.out} (${o.w}x${o.h}) in ${((Date.now() - t0) / 1000).toFixed(1)}s  leaves[${layerInfo}]`);

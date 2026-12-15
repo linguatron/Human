@@ -224,12 +224,95 @@ export const SCC_DEF = (() => {
 })();
 export const SCC = { r: mm(0.62), rAmp: mm(1.05) };
 
-/** Internal acoustic meatus: from the fundus (medial to vestibule/cochlea) towards the brainstem. */
+/**
+ * Internal acoustic meatus: from the fundus (medial to vestibule/cochlea) to the porus on the posterior face
+ * of the petrous bone, about level (the porus 0.1 mm lower), medially and back.
+ */
 export const IAM = {
   fundus: rel(EAR.vestibule, -3.0, -4.6, 2.8),
-  porus: rel(EAR.vestibule, -10.5, -7.2, -1.0),
-  end: rel(EAR.vestibule, -16.5, -9.6, -4.2),
+  porus: rel(EAR.vestibule, -10.5, -4.7, -1.0),
 };
+
+/** Points every ≤ `step` (equal arc lengths) along the straight segment a → b, both ends included. */
+function segment(a: V3, b: V3, step = mm(1.0)): V3[] {
+  const n = Math.max(1, Math.ceil(len(sub(b, a)) / step));
+  return Array.from({ length: n + 1 }, (_, i) => lerp3(a, b, i / n));
+}
+
+/** Points every ≤ `step` (equal arc lengths) along the cubic Bézier curve p0 (p1, p2) p3, both ends included. */
+function bezier(p0: V3, p1: V3, p2: V3, p3: V3, step = mm(1.0)): V3[] {
+  const N = 512;
+  const d = Array.from({ length: N + 1 }, (_, i) => {
+    const t = i / N, u = 1 - t;
+    return add(add(mul(p0, u * u * u), mul(p1, 3 * u * u * t)), add(mul(p2, 3 * u * t * t), mul(p3, t * t * t)));
+  });
+  const s = [0];
+  for (let i = 1; i <= N; i++) s.push(s[i - 1] + len(sub(d[i], d[i - 1])));
+  const n = Math.ceil(s[N] / step);
+  let j = 0;
+  return Array.from({ length: n + 1 }, (_, k) => {
+    const sk = (s[N] * k) / n;
+    while (j < N - 1 && s[j + 1] < sk) j++;
+    return lerp3(d[j], d[j + 1], Math.min(1, (sk - s[j]) / (s[j + 1] - s[j])));
+  });
+}
+
+/**
+ * Cerebellopontine angle (left; the right side is the mirror copy, ear.ts): the vestibulocochlear (VIII)
+ * and facial (VII) nerves leave the porus and cross the cistern medially, back and up to their root zones
+ * at the lateral end of the pontomedullary junction (nervous/brain.ts): VIII in the corner under the lower
+ * border of the pons, in front of the lateral recess of the fourth ventricle and the flocculus; VII ≈ 3 mm
+ * in front of and medial to it, at the lower border of the pons. The brainstem lies ≈ 9 mm higher than the
+ * porus in this model (real: about level), so the nerves also rise, ≈ 25° (straight line porus → root:
+ * 22°). In the meatus VII lies in the anterosuperior quadrant (`o7`), in a shallow groove of the VIII trunk
+ * (cochlear part in front, vestibular parts behind: one trunk here); it stays anterosuperior to VIII across
+ * the cistern and parts from it towards the brainstem, ≈ 1 mm in front of VIII at the root.
+ *
+ * VIII: straight through the meatus; from the porus a cubic Bézier curve (tangent-continuous) bends most
+ * just past the porus (≤ 3.4° per mm, radius ≥ 17 mm; ≈ 27° over the first 10 mm), then runs on almost
+ * straight (≤ 1.2° per mm) to its root zone, which it enters ≈ 8° from the surface normal (`n8`, measured:
+ * the surface there faces down, out and forward), and on 1.4 mm under the surface, so that the root
+ * merges into the brainstem without an end cap; it never sags below the porus. VII: the
+ * cisternal VIII course shifted by an offset that turns smoothly from the groove at the porus (`o7`) to its
+ * own root zone (rez7 − rez8), then 1.8 mm under the surface of the pons; straight in the meatus. The root
+ * zones were measured on the brainstem (stemPoint(0.0200, 0.0065, 0.0120) and stemPoint(0.0190, 0.0090,
+ * 0.0100)) and are kept as numbers: this file must not import the nervous module.
+ */
+export const CPA = (() => {
+  /** meatus axis, pointing medially (out of the porus) */
+  const axis = norm(sub(IAM.porus, IAM.fundus));
+  const sup = norm(sub(Y, mul(axis, dot(Y, axis))));
+  const ant = norm(sub(sub(Z, mul(axis, dot(Z, axis))), mul(sup, dot(Z, sup))));
+  /** direction from the VIII trunk to the facial nerve in the meatus (anterosuperior quadrant) */
+  const o7 = norm(add(sup, ant));
+  const porus7 = off(IAM.porus, [o7, 1.6]);
+  const fundus7 = off(IAM.fundus, [o7, 1.45]);
+  /** VII in the meatus, 0.6 of the way to the fundus (then the labyrinthine segment, inner.ts FACIAL) */
+  const lab7 = lerp3(porus7, fundus7, 0.6);
+  const rez8: V3 = [0.0120, 1.6231, -0.0206];
+  const rez7: V3 = [0.0100, 1.6230, -0.0179];
+  /** outward normal of the brainstem surface at rez8 (measured) */
+  const n8 = norm([0.48, -0.45, 0.75]);
+  const sstep = (x: number) => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t); };
+  // VIII: fundus → porus → root zone → 1.4 mm under the surface; 2.1 → 2.4 mm thick in the meatus, 2.8 mm at the root
+  const L = len(sub(IAM.porus, rez8));
+  /** direction from the root zone out into the cistern: between the surface normal and the line to the porus */
+  const e8 = norm(add(norm(sub(IAM.porus, rez8)), n8));
+  const meatus8 = segment(IAM.fundus, IAM.porus);
+  const cist8 = bezier(IAM.porus, off(IAM.porus, [axis, L * 350]), off(rez8, [e8, L * 350]), rez8);
+  const p8 = [...meatus8, ...cist8.slice(1), ...segment(rez8, off(rez8, [e8, -1.4])).slice(1)];
+  const iPorus8 = meatus8.length - 1, iRoot8 = iPorus8 + cist8.length - 1;
+  const r8 = p8.map((_, i) => (i <= iPorus8 ? mm(1.05) + mm(0.15) * sstep(i / iPorus8) : mm(1.2) + mm(0.2) * sstep((i - iPorus8) / (iRoot8 - iPorus8))));
+  // VII: 1.8 mm under its root zone → porus → lab7; 1.5 mm thick at the root, 1.4 at the porus, 1.25 in the meatus
+  const n = cist8.length - 1, o0 = sub(porus7, IAM.porus), o1 = sub(rez7, rez8);
+  const cist7 = cist8.map((p, k) => add(p, lerp3(o0, o1, sstep(k / n)))).reverse();
+  const t7 = norm(sub(cist7[0], cist7[1]));
+  const root7 = segment(add(rez7, mul(t7, mm(1.8))), rez7);
+  const p7 = [...root7, ...cist7.slice(1), ...segment(porus7, lab7).slice(1)];
+  const iR = root7.length - 1, iP = iR + cist7.length - 1, n7 = p7.length - 1;
+  const r7 = p7.map((_, i) => (i <= iP ? mm(0.75) - mm(0.05) * sstep((i - iR) / (iP - iR)) : mm(0.7) - mm(0.08) * sstep((i - iP) / (n7 - iP))));
+  return { axis, o7, porus7, fundus7, lab7, rez8, rez7, n8, p8, r8, iPorus8, iRoot8, p7, r7 };
+})();
 
 /** Unit vector helpers re-exported for builders. */
 export { add, sub, mul, norm, cross, dot, len };

@@ -319,7 +319,12 @@ export interface Series {
   voice: string;
   disclaimer: string;
   corrections: string;
-  tours: Record<string, { hashtag?: string; url?: string; title?: string }>;
+  /**
+   * Per tour: `title` — the video title instead of «<tour title> | 3D-экскурсия №N»; `lead` — the first line of the
+   * description (≤ 150 characters: a question and the key terms people search for), then the whole narrated intro
+   * (or `about` instead of it); `tags` — search phrases that go before the structure names.
+   */
+  tours: Record<string, { hashtag?: string; url?: string; title?: string; lead?: string; about?: string; tags?: string[] }>;
 }
 
 export interface DescriptionInput {
@@ -338,10 +343,11 @@ const cut = (s: string, max: number) => (s.length <= max ? s : s.slice(0, s.last
 
 /** The video description (R-30): the point first, links, chapters, structures, sources, voice and disclaimer. */
 export function description(d: DescriptionInput): string {
-  const S = d.series;
-  const intro = splitSentences(d.intro);
-  const first = cut(intro[0] ?? d.tourTitle, FIRST_LINE_MAX);
-  const rest = intro.slice(1).join(' ');
+  const S = d.series, T = S.tours[d.id] ?? {};
+  const intro = splitSentences(T.about ?? d.intro);
+  // a written lead keeps the whole intro below it; without one the intro's first sentence leads
+  const first = T.lead ? T.lead : cut(intro[0] ?? d.tourTitle, FIRST_LINE_MAX);
+  const rest = (T.lead ? intro : intro.slice(1)).join(' ');
   const nextUrl = S.tours[d.next.id]?.url;
   const lines = [
     first,
@@ -380,13 +386,14 @@ export function checkDescription(text: string): string[] {
   return p;
 }
 
-/** 5–10 tags, ≤ 500 characters in all: the series, the tour and its structures. */
-export function tags(tourTitle: string, ch: Chapter[], S: Series): string[] {
+/** 5–10 tags, ≤ 500 characters in all: the tour's search phrases, the series, the tour and its structures. */
+export function tags(tourTitle: string, ch: Chapter[], S: Series, id = ''): string[] {
   const out: string[] = [];
   const add = (t: string) => {
     const s = t.replace(/[<>,]/g, '').trim();
-    if (s && !out.includes(s) && out.join(',').length + s.length + 1 <= TAGS_MAX_CHARS && out.length < 10) out.push(s);
+    if (s && !out.some((o) => o.toLowerCase() === s.toLowerCase()) && out.join(',').length + s.length + 1 <= TAGS_MAX_CHARS && out.length < 10) out.push(s);
   };
+  (S.tours[id]?.tags ?? []).forEach(add);
   add(S.series);
   S.tags.forEach(add);
   add(tourTitle.split(':')[0]);

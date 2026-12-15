@@ -125,8 +125,8 @@ function primSlope(p: CPrim): number {
   return s > 0 ? s : 0;
 }
 
-/** Cached slope of a primitive (non-enumerable, see cache()). */
-function slopeOf(p: CPrim): number {
+/** Cached slope of a primitive (non-enumerable, see cache()); lowerBound() of a primitive uses it. */
+export function slopeOf(p: CPrim): number {
   let s = p.cs;
   if (s === undefined) { s = primSlope(p); cache(p, 'cs', s); }
   return s;

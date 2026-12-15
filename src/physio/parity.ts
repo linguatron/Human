@@ -4,11 +4,12 @@
  *
  *   const { physioParity } = await import('/src/physio/parity.ts');
  *   await physioParity(app.renderer, app.physio)   // → { n, maxErr, rmsErr, maxD } (metres)
+ *   await physioParity(app.renderer, app.physio, 4096, false, true)   // the chordae: physioChordae / displaceChordae
  *
  * Each sample is one point primitive in a float render target; the fragment writes d(p) in µm.
  */
 import * as THREE from 'three';
-import { COMPONENTS, displace, SUPPORT } from './field';
+import { CHORDAE_BOX, COMPONENTS, displace, displaceChordae, SUPPORT } from './field';
 import { PHYSIO_VERT_PARS } from './glsl';
 import type { Physio } from './index';
 
@@ -23,14 +24,14 @@ export interface ParityResult {
   per: Record<string, number>;
 }
 
-export async function physioParity(renderer: THREE.WebGLRenderer, physio: Physio, perComponent = 4096, glass = true): Promise<ParityResult> {
+export async function physioParity(renderer: THREE.WebGLRenderer, physio: Physio, perComponent = 4096, glass = true, chordae = false): Promise<ParityResult> {
   const W = 256;
   const pts: number[] = [];
   const comp: string[] = [];
   let seed = 12345;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  for (const c of COMPONENTS) {
-    const b = SUPPORT[c];
+  for (const c of chordae ? ['chordae' as const, ...COMPONENTS] : COMPONENTS) {
+    const b = c === 'chordae' ? CHORDAE_BOX : SUPPORT[c];
     for (let i = 0; i < perComponent; i++) {
       pts.push(b[0] + (b[3] - b[0]) * rnd(), b[1] + (b[4] - b[1]) * rnd(), b[2] + (b[5] - b[2]) * rnd());
       comp.push(c);
@@ -62,7 +63,7 @@ export async function physioParity(renderer: THREE.WebGLRenderer, physio: Physio
       out vec3 vD;
       ${PHYSIO_VERT_PARS}
       void main() {
-        vD = physioDisp( position, ${glass ? 'true' : 'false'} ) * 1e6;
+        vD = ${chordae ? 'physioChordae( position )' : `physioDisp( position, ${glass ? 'true' : 'false'} )`} * 1e6;
         gl_Position = vec4( aPix, 0.0, 1.0 );
         gl_PointSize = 1.0;
       }`,
@@ -93,7 +94,8 @@ export async function physioParity(renderer: THREE.WebGLRenderer, physio: Physio
   let maxErr = 0, sum = 0, maxD = 0;
   const per: Record<string, number> = {};
   for (let i = 0; i < n; i++) {
-    displace(physio.drive, P64[3 * i], P64[3 * i + 1], P64[3 * i + 2], out, glass);
+    if (chordae) displaceChordae(physio.drive, P64[3 * i], P64[3 * i + 1], P64[3 * i + 2], out);
+    else displace(physio.drive, P64[3 * i], P64[3 * i + 1], P64[3 * i + 2], out, glass);
     const o = 4 * i;
     const e = Math.hypot(buf[o] * 1e-6 - out[0], buf[o + 1] * 1e-6 - out[1], buf[o + 2] * 1e-6 - out[2]);
     maxErr = Math.max(maxErr, e);

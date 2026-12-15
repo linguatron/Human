@@ -538,6 +538,8 @@ function makeHost(field: { free(x: number, y: number, z: number): number }, path
     state,
     resolver: new RouteResolver({ paths, pois, labels: [null as unknown as LabelDef, ...labels], lumenLabel: lumen, free: field.free }),
     free: field.free,
+    // one solid «layer» here: the free space with every layer shown is the same field
+    freeAll: field.free,
     teleport: (t) => {
       teleports.push(t.pos);
       busyFrames = 12;

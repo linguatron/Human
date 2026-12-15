@@ -18,7 +18,7 @@ import { brainEnvelope, HEAD, FORAMEN_MAGNUM, CORRIDORS, CLEARANCE, mx } from '.
 import { BONE, halfBox, plate, corridorKeepout, add, norm, polyAt } from './util';
 import { UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS, LOWER_CREST_LINE, LOWER_CREST_RS } from '../digestive/layout';
 import { frontalSinusShape } from '../respiratory/frontalSinus';
-import { OLFACTORY_CLEFT } from '../respiratory/nose';
+import { OLFACTORY_CLEFT, POSTERIOR_ROOF } from '../respiratory/nose';
 
 // ───────────────────────── shared skull-base geometry ─────────────────────────
 
@@ -208,6 +208,15 @@ function faceHalf(): SdfNode {
     ),
     // pterygoid process of the sphenoid
     plate([0.0195, 1.5965, 0.0305], [1, 0, 0.25], [0, 1, 0.15], 0.0105, 0.0068, 0.0025, T('skel_sphenoid')),
+    // medial pterygoid plate: the lateral border of the choana (respiratory nose.ts CHOANA reaches
+    // x 14.2 mm), a 2.8 mm sagittal plate from the body of the sphenoid down to the hamulus level with
+    // the posterior edge of the hard palate, its free posterior border ≈ 9 mm behind the choanal frame
+    // (in front of the tubal torus); its root fills in up to the body of the sphenoid (whose box ends
+    // ≈ 1.8 mm medial to the plate), leaving the vault of the nasopharynx to shape the bone between them
+    S.smooth(0.0015,
+      S.box([0.0157, 1.6010, 0.0250], [0.0014, 0.0140, 0.0065], { round: 0.0010, ...T('skel_sphenoid') }),
+      S.box([0.0137, 1.6095, 0.0235], [0.0017, 0.0040, 0.0050], { round: 0.0010, ...T('skel_sphenoid') }),
+    ),
     // temporal bone: zygomatic process root above the jaw joint
     S.ellipsoid([0.0598, 1.6212, 0.0055], [0.0062, 0.0058, 0.0092], T('skel_temporal')),
     // squamous part of the temporal bone: lateral wall below the temporal lobe, down to the ear canal
@@ -223,8 +232,16 @@ function faceHalf(): SdfNode {
 function faceMid(): SdfNode {
   const T = (l: string) => ({ t: BONE, l });
   return S.union(
-    // hard palate (palatine processes of the maxillae + palatine bones), front inside the set-back arch
-    S.ellipsoid([0, 1.5735 + ORAL_LIFT, 0.0555], [0.0205, 0.0036, 0.0250], T('skel_palate')),
+    // hard palate (palatine processes of the maxillae + palatine bones), front inside the set-back arch,
+    // and the horizontal plates of the palatine bones: the back of the palate ends in a blunt 2.6 mm edge
+    // under the choanae (their lower border, 1 mm under the airway's nasal floor); the soft palate hangs
+    // from it. The plates blend into the thinning back of the palate (a hard union left a crevice
+    // between them and the palate's tapering tip), the blend clipped at their upper surface.
+    ...((): SdfNode[] => {
+      const pal = S.ellipsoid([0, 1.5735 + ORAL_LIFT, 0.0555], [0.0205, 0.0036, 0.0250], T('skel_palate'));
+      const plates = S.box([0, 1.5877, 0.0380], [0.0150, 0.0013, 0.0085], { round: 0.0012, ...T('skel_palate') });
+      return [pal, S.inter(S.smooth(0.003, pal, plates), S.plane([0, 1, 0], 1.5890, T('skel_palate')))];
+    })(),
     // ethmoid (between the orbits, under the anterior cranial fossa) — carved by the nasal cavity
     // (front ≈ 3 mm behind the frontal processes: keeps the medial canthus soft tissue ≥ 3 mm)
     S.box([0, 1.6220, 0.0510], [0.0182, 0.0280, 0.0225], { round: 0.004, ...T('skel_ethmoid') }),
@@ -243,6 +260,41 @@ function condyles(): SdfNode {
   return S.bilateral(S.ellipsoid([0.0160, 1.5960, -0.0310], [0.0046, 0.0036, 0.0085], { t: BONE, l: 'skel_occipital' }));
 }
 
+/**
+ * Posterior part of the vomer: a 2 mm midline plate from the horizontal plates of the palatine bones up
+ * to the body of the sphenoid, ending behind in the free edge between the choanae (in the choanal frame,
+ * respiratory nose.ts CHOANA: the choanae leave ≥ 1.2 mm of it on each side of the midline). Added after
+ * carving, since the bony nasal cavity is carved across the midline; inside the mucosa of the septum
+ * (respiratory nose.ts septumHalf 1.2 mm), so it shows with the soft tissue hidden. It ends in front
+ * where the olfactory clefts (OLFACTORY_CLEFT, carved across the midline) rise above the posterior roof.
+ * (Named as part of the bony nasal cavity: the skeleton has no label of its own for the vomer.)
+ */
+function vomer(): SdfNode {
+  return S.box([0, 1.6037, 0.0333], [0.0010, 0.0157, 0.0048], { round: 0.0008, t: BONE, l: 'skel_nasal_cavity' });
+}
+
+/**
+ * Lower part of the choanal frame (respiratory nose.ts CHOANA: z ≈ 27.5–31 mm): the posterior border of
+ * the palatine bones and the lower end of the vomer's free edge, from the horizontal plates up into
+ * the body of the sphenoid above (y ≥ 1.6005). The respiratory lumens carve both choanae out of it,
+ * so each bony choana keeps the oval of the soft one down to its lower border and the vomer's edge
+ * between them runs on to the palate (without it the lower corners of each bony choana stood open
+ * under the airway wall, and the bottom of the mass above stuck out beside the vomer). Added after
+ * carving, inside the airway wall (soft tissue hides it in the full view).
+ */
+function choanalSill(): SdfNode {
+  // its back face, like the rest of the frame, keeps clear of the pharynx corridor (pharynxKeepout)
+  return S.subtract(
+    S.box([0, 1.5947, 0.0292], [0.0150, 0.0083, 0.0019], { round: 0.0006, t: BONE, l: 'skel_palate' }),
+    S.tag(pharynxKeepout(), BONE, 'skel_palate'),
+  );
+}
+
+/** Keep-out of the pharynx corridor (landmarks CORRIDORS) near the skull base, carved out of the skull. */
+function pharynxKeepout(): SdfNode {
+  return corridorKeepout(CORRIDORS.filter((c) => c.name === 'pharynx'), CLEARANCE + 0.0008);
+}
+
 function carve(): SdfNode {
   // the cranial cavity reaches down to the orbital roofs and the cribriform plate (base envelope)
   const env = brainEnvelope({ base: true });
@@ -258,11 +310,13 @@ function carve(): SdfNode {
     S.ellipsoid([0, 1.6005, 0.0960], [0.0118, 0.0088, 0.0240]),
   ), BONE, 'skel_nasal_aperture');
   // bony nasal cavity (inside AIRWAY.nasalCavity; the respiratory lumen and its wall sit inside it),
-  // under a roof ≈ 2.5 mm above the airway's (flat under the sphenoid, rising towards the cribriform
-  // plate): the ethmoid above it is solid, without an empty gap over the olfactory region. The
+  // under a roof ≈ 2.5 mm above the airway's (respiratory nose.ts POSTERIOR_ROOF: flat under the
+  // sphenoid, ≈ 25 mm above the nasal floor back to the choanae, rising towards the cribriform plate):
+  // the ethmoid above it is solid, without an empty gap over the olfactory region. The
   // olfactory clefts beside the septum (the slits of respiratory nose.ts OLFACTORY_CLEFT, 1.5 mm wider
   // and higher for the mucosa) reach up to the cribriform plate: 1.5 mm of bone under CRIBRIFORM_Y.
   const roofN = norm([0, 1, -0.917]);
+  const PR = POSTERIOR_ROOF, prN = norm([0, 1, -PR.rise]);
   const cl = OLFACTORY_CLEFT;
   const clN = norm([0, 1, -cl.backSlope]), clL = norm([1, cl.taper, 0]), clR = norm([-1, cl.taper, 0]);
   const cleft = S.inter(
@@ -276,7 +330,10 @@ function carve(): SdfNode {
       S.box([0, 1.6065, 0.0520], [0.0150, 0.0160, 0.0220], { round: 0.005 }),
       S.box([0, 1.6310, 0.0600], [0.0085, 0.0135, 0.0200], { round: 0.003 }),
     ),
-    S.union(S.plane([0, 1, 0], 1.6120), S.plane(roofN, roofN[1] * 1.6120 + roofN[2] * 0.045), cleft),
+    S.union(
+      S.plane([0, 1, 0], PR.y + 0.0025), S.plane(prN, prN[1] * (PR.y + 0.0025) + prN[2] * PR.z0),
+      S.plane(roofN, roofN[1] * 1.6120 + roofN[2] * 0.045), cleft,
+    ),
   ), BONE, 'skel_nasal_cavity');
   // foramen magnum + removal of the envelope's brainstem "collar" below the skull base
   const fm = FORAMEN_MAGNUM;
@@ -302,8 +359,7 @@ function carve(): SdfNode {
   // jaw joint sockets (mandibular fossae)
   const fossae = S.tag(S.bilateral(S.sphere([0.058, 1.6095, 0.008], 0.0068)), BONE, 'skel_temporal');
   // corridors of other modules near the skull base (pharynx)
-  const near = CORRIDORS.filter((c) => c.name === 'pharynx');
-  const corr = S.tag(corridorKeepout(near, CLEARANCE + 0.0008), BONE, 'skel_sphenoid');
+  const corr = S.tag(pharynxKeepout(), BONE, 'skel_sphenoid');
   return S.union(cavity, orbits, optic, aperture, nasal, foramen, jug, sella, chiasm, vagal, fossae, corr);
 }
 
@@ -311,7 +367,7 @@ export function skull(): SdfNode {
   const mass = S.union(
     S.smooth(0.0035, vault(), S.bilateral(faceHalf()), faceMid()),
   );
-  return S.union(S.subtract(mass, carve()), condyles());
+  return S.union(S.subtract(mass, carve()), condyles(), vomer(), choanalSill());
 }
 
 // ───────────────────────── mandible ─────────────────────────

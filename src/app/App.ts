@@ -15,7 +15,7 @@ import { createRenderer, getActiveOutput, pixelRatioFor } from '../render/render
 import { TissueMaterials } from '../render/materials';
 import { Lighting } from '../render/lighting';
 import { LodManager } from '../meshing/LodManager';
-import { FlyControls } from '../controls/FlyControls';
+import { FlyControls, type Pose } from '../controls/FlyControls';
 import { MicroSystem } from '../micro/MicroSystem';
 import { UI, type UIActions } from '../ui/UI';
 import { assignHotkeys, BUILTIN_POIS } from '../data/pois';
@@ -225,17 +225,18 @@ export class App {
    * would give the answer away).
    */
   teleport(poi: Poi, quiet = false): void {
-    // layer / x-ray changes are applied at full black (onJump) so nothing pops in visibly
+    // the point's layers / x-ray travel with the pose: FlyControls.setPose applies them at the jump (full
+    // black, nothing pops in visibly) before it places the observer — they are the collision field the
+    // observer is sized in (a tour leg that starts after a view hiding the skin and the bones)
     const onJump = () => {
-      if (poi.layers) for (const [l, on] of Object.entries(poi.layers)) this.state.setLayer(l as LayerId, !!on);
-      if (poi.xray !== undefined) this.state.set('xray', poi.xray);
       // a cut: the TAA history of the old view must not bleed into the new one
       getActiveOutput()?.resetHistory();
     };
     // «Озвучка»: a new teleport silences the last description; the new one is read on arrival
     this.narration.stop();
     const seq = ++this.teleportSeq;
-    void this.controls.teleport({ pos: poi.pos, look: poi.look, scale: poi.scale }, (a, p) => this.ui.setFade(a, p), onJump)
+    const pose: Pose = { pos: poi.pos, look: poi.look, scale: poi.scale, layers: poi.layers, xray: poi.xray };
+    void this.controls.teleport(pose, (a, p) => this.ui.setFade(a, p), onJump)
       .then(() => {
         if (quiet) return;
         this.ui.toast(poi.name);

@@ -110,7 +110,9 @@ describe('title, description and tags', () => {
   });
   it('description: the point first, chapters, sources, the synthetic voice, 2–3 hashtags', () => {
     expect(checkDescription(desc)).toEqual([]);
-    expect(desc.split('\n')[0]).toBe(splitSentences(afterTitle(clips[0].text))[0]);
+    // a written lead first, then the whole narrated intro
+    expect(desc.split('\n')[0]).toBe(SERIES.tours.coronary.lead);
+    expect(desc).toContain(splitSentences(afterTitle(clips[0].text)).join(' '));
     expect(desc).toContain(chaptersText(ch));
     expect(desc).toContain('Yandex SpeechKit');
     expect(desc).toContain('не медицинская консультация');
@@ -118,10 +120,11 @@ describe('title, description and tags', () => {
     expect(desc).not.toMatch(/https?:\/\/\s|undefined/);
   });
   it('tags: 5–10, ≤ 500 characters', () => {
-    const tg = tags(FIX.meta.title, ch, SERIES);
+    const tg = tags(FIX.meta.title, ch, SERIES, 'coronary');
     expect(tg.length).toBeGreaterThanOrEqual(5);
     expect(tg.length).toBeLessThanOrEqual(10);
     expect(tg.join(',').length).toBeLessThanOrEqual(500);
+    expect(tg[0]).toBe(SERIES.tours.coronary.tags![0]);
   });
   it('stop titles are the first sentence of each clip', () => {
     expect(stopTitle(clips[2].text)).toBe('Луковица аорты (синусы Вальсальвы)');

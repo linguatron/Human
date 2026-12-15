@@ -141,10 +141,13 @@ function lowerLimbNerves(): Seg[] {
   ];
 }
 
-/** Intercostal nerves (nervous/nerves.ts intercostals(): along the lower border of each rib). */
-function intercostalNerves(): Seg[] {
+/**
+ * Control points of the intercostal nerves T1–T12 (left; nervous/nerves.ts intercostals(): from the
+ * spinal nerve, then from the tubercle of the rib on along its lower border, in the costal groove).
+ */
+export function intercostalNervePaths(): V3[][] {
   const ex = nerveExits();
-  const out: Seg[] = [];
+  const out: V3[][] = [];
   for (let n = 1; n <= 12; n++) {
     const e = ex.find((x) => x.name === `T${n}`)!.end;
     const P = ribPath(n, 1);
@@ -157,9 +160,14 @@ function intercostalNerves(): Seg[] {
       const inward = norm([-p[0], 0, -(p[2] + 0.012)]);
       pts.push(add(add(p, [0, drop, 0]), mul(inward, -outward)));
     }
-    out.push(...segsAlong(pts, 0.0011 + CLEARANCE + MARGIN, 0.0018));
+    out.push(pts);
   }
   return out;
+}
+
+/** Intercostal nerves (nervous/nerves.ts intercostals(): along the lower border of each rib). */
+function intercostalNerves(): Seg[] {
+  return intercostalNervePaths().flatMap((pts) => segsAlong(pts, 0.0011 + CLEARANCE + MARGIN, 0.0018));
 }
 
 /**

@@ -161,8 +161,15 @@ function browsAndLidsL(): SdfNode[] {
     S.ellipsoid([0.0135, E[1] + 0.0010, 0.0770], [0.0050, 0.0110, 0.0060], { l: 'body_eyelids' }),
     // brow ridge (superciliary arch), receding laterally
     ellRot([0.0280, E[1] + 0.0232, 0.0748], [0.0205, 0.0070, 0.0088], 0, 0.42, -0.10, { l: 'body_brow' }),
-    // eyelids: a ball slightly larger than the eyeball; the fissure is carved later
-    S.ellipsoid(add(E, [0.0005, 0.0004, 0.0008]), [0.0158, 0.0152, 0.0137], { l: 'body_eyelids' }),
+    // eyelids: a ball slightly larger than the eyeball; the fissure is carved later. Raised 2 mm and 1 mm
+    // shorter below, narrower laterally (r 15.55 mm, 0.4 mm off-centre): with the face's 9 mm blend the lid
+    // margins are ≈ 2 mm thick (radially, 0.5 mm from their edge: lower lid 2.0–2.2 mm from below the pupil
+    // to its middle, 2.7 mm in its lateral third, 3.3–4.5 mm in the last 5 mm before the lateral canthus;
+    // upper lid 1.5–2 mm, 2.7 mm laterally). The ball centred 0.4 mm up, r 15.2 mm below and 15.8 mm
+    // laterally swelled the lower lid into a 3.5–5 mm thick shelf in front of the globe (the cheek mass
+    // reaches up to it). The lacrimal gland (eye/orbit.ts) stays 0.44 mm under the skin of the lateral upper
+    // lid (0.39 mm before); a narrower ball lets it bulge through.
+    S.ellipsoid(add(E, [0.0004, 0.0020, 0.0005]), [0.01555, 0.0142, 0.0135], { l: 'body_eyelids' }),
   ];
 }
 
@@ -249,6 +256,23 @@ function lip(upper: boolean): SdfNode {
   return S.tube(pts, rs, { t: 'lip', l: 'body_lips', smooth: 3 });
 }
 
+/**
+ * Circular cone with its apex at `apex` whose surface passes through the three unit directions `p1…p3`
+ * from the apex (a lid margin runs along it on the globe), solid on the side of the direction `inside`.
+ * A round cone from the apex to a sphere 12 cm away: an exact distance field.
+ */
+function marginCone(apex: V3, p1: V3, p2: V3, p3: V3, inside: V3): SdfNode {
+  const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const a = sub3(p2, p1), b = sub3(p3, p1);
+  let n: V3 = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const ln = Math.hypot(n[0], n[1], n[2]);
+  n = [n[0] / ln, n[1] / ln, n[2] / ln];
+  let c = n[0] * p1[0] + n[1] * p1[1] + n[2] * p1[2]; // cosine of the half-angle
+  if (n[0] * inside[0] + n[1] * inside[1] + n[2] * inside[2] < c) { n = [-n[0], -n[1], -n[2]]; c = -c; }
+  const L = 0.12;
+  return S.cone(apex, add(apex, [n[0] * L, n[1] * L, n[2] * L]), 0, L * Math.sqrt(1 - c * c));
+}
+
 /** Almond palpebral fissure + eyeball pocket for the LEFT eye. */
 function eyeCarveL(): SdfNode {
   const E = HEAD.eyeL;
@@ -260,22 +284,43 @@ function eyeCarveL(): SdfNode {
   const gap = EYE_POCKET_R - HEAD.eyeRadius;
   const globe = S.smooth(0.0015, S.sphere(E, EYE_POCKET_R), S.sphere([E[0], E[1], E[2] + 0.0057], 0.0078 + gap));
   const pocket = S.tag(S.inter(globe, half([0, 0, -1], [0, 0, E[2] - POCKET_BACK])), 'middle_ear_mucosa', 'body_conjunctiva');
-  // fissure = intersection of two cylinders along +Z (upper and lower lid margins), tilted so the
-  // lateral canthus is ~2 mm higher than the medial one. Opening ≈ 29 × 9.4 mm (the rounded margins
-  // sit ≈ 0.3 mm further out on the globe): the upper lid covers ≈ 1.4 mm of the iris (no white sclera
-  // above it), the lower lid reaches the lower edge of the iris. The upper margin is a flat arch
-  // (r 23.5 mm) so the fissure stays ≥ 25 mm wide 6 mm in front of the eye centre (body/check.ts).
-  const tilt = 0.07;
-  const c = Math.cos(tilt), s = Math.sin(tilt);
-  const z0 = E[2] + 0.0025, z1 = E[2] + 0.030;
-  const cyl = (u: number, v: number, r: number) => {
-    const du = u * c - v * s, dv = u * s + v * c;
-    return S.cylinder([E[0] + du, E[1] + dv, z0], [E[0] + du, E[1] + dv, z1], r);
+  // fissure = intersection of two circular cones (upper and lower lid margins) with a common apex 8 mm
+  // behind the eye centre, inside the globe. Each margin runs on the globe along a curve through the
+  // canthi — the lateral one 78° from the axis (≈ 2.5 mm in front of the eye centre), 2 mm higher than
+  // the medial one (68°, ≈ 4.5 mm) — and through the top of the upper margin (20° above the axis, a little
+  // nasal) or the bottom of the lower one (24.6° below, a little temporal): the upper lid covers ≈ 1.4 mm
+  // of the iris (no white sclera above it), the lower lid reaches the lower edge of the iris; ≈ 22 × 11.6 mm
+  // of exposed globe in front view. Their faces are nearly square to the globe, so the margins follow the
+  // globe round to the canthi as an even ≈ 2 mm strip, with no flat shelf on the lateral lower lid
+  // (cylinders along +Z cut the lids obliquely where the globe turns back: a shelf up to 7 mm wide there).
+  // With the apex behind the eye centre the lateral canthal angle points forward-laterally (54° from the
+  // axis) and narrows to a point in the skin ≈ 14.5 mm lateral of the pupil; cones from the eye centre
+  // itself sent it out along the skin of the temple, and the ellipsoid that stopped them left a blunt
+  // vertical end. Medially the skin in front of the canthus is thick (≈ 1.7 cm in front of the eye
+  // centre): there a wedge along +Z (80°, smoothly intersected, k 2 mm) closes the fissure in a pointed
+  // medial angle round the caruncle ≈ 14.5 mm medial of the pupil, as seen from the front, instead of a
+  // slit across the side of the nose. The fissure is ≈ 29 × 11 mm in the skin and ≥ 25 mm wide 6 mm in
+  // front of the eye centre (body/check.ts). A plane 2.5 mm behind the eye centre keeps the cut out of
+  // the hull behind the pocket.
+  const apex: V3 = [E[0], E[1], E[2] - 0.008];
+  const onGlobe = (thDeg: number, phDeg: number): V3 => {
+    const th = (thDeg * Math.PI) / 180, ph = (phDeg * Math.PI) / 180;
+    const d: V3 = [Math.sin(ph) * Math.cos(th), Math.sin(ph) * Math.sin(th), Math.cos(ph)];
+    const p = add(E, [d[0] * HEAD.eyeRadius, d[1] * HEAD.eyeRadius, d[2] * HEAD.eyeRadius]);
+    const v: V3 = [p[0] - apex[0], p[1] - apex[1], p[2] - apex[2]];
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return [v[0] / l, v[1] / l, v[2] / l]; // direction from the apex
   };
-  const fissure = S.tag(S.inter(
-    cyl(0.0008, -0.0192, 0.0235), // upper lid margin (apex 4.3 mm above the centre)
-    cyl(0.0008, 0.0214, 0.0265),  // lower lid margin (apex 5.1 mm below)
-  ), 'skin_dark', 'body_eyelids'); // darker lid margins read as the lash line
+  const lateral = onGlobe(4, 78), medial = onGlobe(186, 68);
+  const lens = S.inter(
+    marginCone(apex, lateral, medial, onGlobe(95, 19.9), [0, -0.2, 1]), // upper lid margin
+    marginCone(apex, lateral, medial, onGlobe(-82, 24.6), [0, 0.2, 1]), // lower lid margin
+    half([0, 0, -1], [0, 0, E[2] - 0.0025]),
+  );
+  const T: V3 = [E[0] - 0.0145, E[1] - 0.0013, 0]; // tip of the medial angle (front view)
+  const wa = (40 * Math.PI) / 180;
+  const medialAngle = S.inter(half([-Math.sin(wa), Math.cos(wa), 0], T), half([-Math.sin(wa), -Math.cos(wa), 0], T));
+  const fissure = S.tag(S.smoothInter(0.002, lens, medialAngle), 'skin_dark', 'body_eyelids'); // darker lid margins read as the lash line
   // smooth union: the lid margins' inner edges are rounded and turn in onto the globe (a plain union
   // left flat shelves with sharp edges along the fissure)
   return S.smooth(0.0009, pocket, fissure);

@@ -4,7 +4,8 @@
  *  - the lumen never enters a lung, a bone (the vertebrae, the ribs) or a nerve (the sympathetic trunks,
  *    the intercostal nerves): the arteries run between the pleura and the chest wall;
  *  - the wall (lumen + 1.1 mm) may rest on the pleura but never sinks into a lung deeper than 0.3 mm;
- *  - none of the left lung lies medial to the descending aorta (respiratory/thorax.ts mediastinum()).
+ *  - none of the left lung lies medial to the descending aorta (respiratory/thorax.ts mediastinum()), from
+ *    the end of the arch at the T4–T5 disc (landmarks.ts VESSELS.aorta[6]) down.
  * Values in metres; the anatomy is built once from the three modules involved.
  */
 import { describe, it, expect } from 'vitest';
@@ -15,13 +16,16 @@ import { nervousModule } from '../src/anatomy/modules/nervous';
 import { buildVessels } from '../src/anatomy/modules/cardio/vessels';
 import { vesselSamples } from '../src/anatomy/modules/cardio/geom';
 import { geometryOnly } from '../src/sdf/geometry';
-import { evalD } from '../src/sdf/evalScalar';
 import type { V3 } from '../src/sdf/types';
+import { cellField, type CellField } from './lib/cellPrune';
 
 const A = buildAnatomy([respiratoryModule, skeletonModule, nervousModule]);
 const geo = (id: string) => geometryOnly(A.footprints.find((f) => f.id === id)!.node!)!;
 const LUNG = geo('respiratory'), BONE = geo('skeleton'), NERVE = geo('nervous');
-const d = (n: ReturnType<typeof geo>, p: V3) => evalD(n, p[0], p[1], p[2]);
+/** Sign tests (evalD < 0) on the trees pruned to the 8 mm cell of each point (tests/lib/cellPrune.ts:
+ *  the same sign as the whole module's tree, far smaller trees). */
+const [IN_LUNG, IN_BONE, IN_NERVE] = [LUNG, BONE, NERVE].map((n) => cellField(n));
+const inside = (f: CellField, p: V3) => f.inside(p[0], p[1], p[2]);
 /** Wall of the 'arteries_small' lumens (cardio.ts SYSTEMS). */
 const WALL = 0.0011;
 
@@ -66,10 +70,10 @@ describe('posterior intercostal arteries', () => {
     for (const v of IC) {
       for (const { p, t, r } of stations(v)) {
         const at = `${v.id} at ${p.map((x) => (x * 1000).toFixed(1)).join(', ')} mm`;
-        if (ring(p, t, r).some((q) => d(LUNG, q) < 0)) bad.push(`${at}: lumen in a lung`);
-        else if (ring(p, t, r + WALL - 0.0003).some((q) => d(LUNG, q) < 0)) bad.push(`${at}: wall > 0.3 mm into a lung`);
-        if (ring(p, t, r, 8).some((q) => d(BONE, q) < 0)) bad.push(`${at}: lumen in bone`);
-        if (ring(p, t, r, 8).some((q) => d(NERVE, q) < 0)) bad.push(`${at}: lumen in a nerve`);
+        if (ring(p, t, r).some((q) => inside(IN_LUNG, q))) bad.push(`${at}: lumen in a lung`);
+        else if (ring(p, t, r + WALL - 0.0003).some((q) => inside(IN_LUNG, q))) bad.push(`${at}: wall > 0.3 mm into a lung`);
+        if (ring(p, t, r, 8).some((q) => inside(IN_BONE, q))) bad.push(`${at}: lumen in bone`);
+        if (ring(p, t, r, 8).some((q) => inside(IN_NERVE, q))) bad.push(`${at}: lumen in a nerve`);
       }
     }
     expect(bad).toEqual([]);
@@ -77,11 +81,36 @@ describe('posterior intercostal arteries', () => {
 
   it('no left lung between the oesophagus, the descending aorta and the vertebral bodies', () => {
     const inLung: string[] = [];
-    for (let y = 1.19; y <= 1.345; y += 0.005) {
+    // up to 1.36: the descending aorta begins at the T4–T5 disc (it began at T6 before the arch was raised)
+    for (let y = 1.19; y <= 1.36 + 1e-9; y += 0.005) {
       for (let x = 0.004; x <= 0.016; x += 0.002) {
-        for (let z = -0.050; z <= -0.036; z += 0.002) if (d(LUNG, [x, y, z]) < 0) inLung.push(`${[x, y, z].map((c) => (c * 1000).toFixed(0)).join(', ')} mm`);
+        for (let z = -0.050; z <= -0.036; z += 0.002) if (inside(IN_LUNG, [x, y, z])) inLung.push(`${[x, y, z].map((c) => (c * 1000).toFixed(0)).join(', ')} mm`);
       }
     }
     expect(inLung).toEqual([]);
+  });
+
+  it('the left lung lies on the descending aorta (aortic impression): 1.5–6 mm off its wall, T5–T11', () => {
+    // horizontal rays from the axis of ao_desc, posterolateral to lateral (45°–90° from straight back
+    // towards the left), first lung point beyond the outer wall (lumen + 2 mm); a doubled keep-out once
+    // held the lung ≈ 7.5 mm off the aorta all the way down
+    const desc = vb.vessels.find((v) => v.id === 'ao_desc')!;
+    const bad: string[] = [];
+    for (let y = 1.345; y >= 1.205 - 1e-9; y -= 0.010) {
+      const i = desc.pts.findIndex((p, k) => k > 0 && desc.pts[k - 1][1] >= y && p[1] < y);
+      if (i < 1) continue;
+      const a = desc.pts[i - 1], b = desc.pts[i], f = (a[1] - y) / (a[1] - b[1]);
+      const c: V3 = [a[0] + (b[0] - a[0]) * f, y, a[2] + (b[2] - a[2]) * f];
+      const ro = desc.r[i - 1] + (desc.r[i] - desc.r[i - 1]) * f + 0.002;
+      let mn = Infinity;
+      for (let deg = 45; deg <= 90; deg += 15) {
+        const t = (deg * Math.PI) / 180, dir = [Math.sin(t), 0, -Math.cos(t)];
+        for (let g = 0; g <= 0.010 + 1e-9; g += 0.0002) {
+          if (inside(IN_LUNG, [c[0] + dir[0] * (ro + g), y, c[2] + dir[2] * (ro + g)])) { mn = Math.min(mn, g); break; }
+        }
+      }
+      if (!(mn >= 0.0015 && mn <= 0.006)) bad.push(`y ${(y * 1000).toFixed(0)} mm: lung ${(mn * 1000).toFixed(1)} mm off the wall`);
+    }
+    expect(bad).toEqual([]);
   });
 });

@@ -8,37 +8,42 @@
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { mx } from '../../landmarks';
+import { mx, VESSELS } from '../../landmarks';
+import { buildVessels, PULM } from '../cardio/vessels';
+import { ligamentumArteriosum } from '../cardio';
+import { catmullRom } from '../../../sdf/math';
 import { heartShape, hp, PV_IN } from '../cardio/heart';
 
 export interface VesselPath { pts: V3[]; r: number }
 
-const PT_BIF: V3 = [0.0390, 1.3285, 0.0410];
+const PT_BIF: V3 = VESSELS.pulmonaryTrunk[VESSELS.pulmonaryTrunk.length - 1];
+const P = PULM;
 
-/** Pulmonary arteries and veins in the mediastinum, up to the hila. */
+/** Pulmonary arteries and veins in the mediastinum, up to the hila (cardio/vessels.ts PULM). */
 export const PULM_MEDIASTINAL: VesselPath[] = [
-  // right pulmonary artery (under the arch, in front of the carina)
-  { pts: [PT_BIF, [0.0240, 1.3160, 0.0330], [0.0060, 1.3015, 0.0255], [-0.0120, 1.2955, 0.0210], [-0.0300, 1.2955, 0.0195], [-0.0450, 1.3010, 0.0200]], r: 0.0072 },
-  // left pulmonary artery (arches over the left main bronchus just below the aortic arch, then descends behind it)
-  { pts: [PT_BIF, [0.0450, 1.3390, 0.0295], [0.0495, 1.3450, 0.0150], [0.0545, 1.3365, 0.0010], [0.0570, 1.3270, -0.0085], [0.0585, 1.3175, -0.0160]], r: 0.0085 },
-  // pulmonary veins into the left atrium
-  { pts: [[-0.0450, 1.2800, 0.0105], [-0.0250, 1.2770, 0.0065], PV_IN.rs], r: 0.0058 },
-  { pts: [[-0.0400, 1.2650, 0.0015], [-0.0220, 1.2630, 0.0020], PV_IN.ri], r: 0.0058 },
-  { pts: [[0.0500, 1.2840, 0.0100], PV_IN.ls], r: 0.0058 },
-  { pts: [[0.0480, 1.2725, -0.0020], PV_IN.li], r: 0.0058 },
+  // right pulmonary artery (under the carina, behind the ascending aorta and the SVC)
+  { pts: [PT_BIF, ...P.rpa.slice(0, -1)], r: 0.0072 },
+  // left pulmonary artery (arches over the left main / upper lobe bronchus, then descends behind it)
+  { pts: [PT_BIF, ...P.lpa, P.lpaTop], r: 0.0078 },
+  // pulmonary veins into the left atrium (their mediastinal parts)
+  { pts: [...P.pvRs.slice(2), PV_IN.rs], r: 0.0058 },
+  { pts: [...P.pvRi.slice(2), PV_IN.ri], r: 0.0058 },
+  { pts: [...P.pvLs.slice(2), PV_IN.ls], r: 0.0058 },
+  { pts: [...P.pvLi.slice(2), PV_IN.li], r: 0.0058 },
 ];
 
 /** Pulmonary vessels at and beyond the hila (inside the lungs). */
 export const PULM_HILAR: VesselPath[] = [
-  { pts: [[-0.0450, 1.3030, 0.0200], [-0.0560, 1.3070, 0.0180]], r: 0.0067 },
-  { pts: [[-0.0560, 1.3070, 0.0180], [-0.0660, 1.3270, 0.0230], [-0.0740, 1.3450, 0.0250]], r: 0.0042 },
-  { pts: [[-0.0560, 1.3070, 0.0180], [-0.0700, 1.2980, 0.0170], [-0.0770, 1.2750, 0.0120], [-0.0820, 1.2520, 0.0060]], r: 0.0050 },
-  { pts: [[0.0545, 1.3365, 0.0010], [0.0585, 1.3440, 0.0050], [0.0615, 1.3500, 0.0065]], r: 0.0045 },
-  { pts: [[0.0585, 1.3175, -0.0160], [0.0610, 1.3060, -0.0270], [0.0640, 1.2880, -0.0330]], r: 0.0058 },
-  { pts: [[-0.0600, 1.2800, 0.0120], [-0.0450, 1.2810, 0.0110]], r: 0.0058 },
-  { pts: [[-0.0580, 1.2640, 0.0000], [-0.0400, 1.2660, 0.0020]], r: 0.0058 },
-  { pts: [[0.0640, 1.2840, 0.0100], [0.0500, 1.2840, 0.0100]], r: 0.0058 },
-  { pts: [[0.0620, 1.2670, -0.0060], [0.0480, 1.2725, -0.0020]], r: 0.0058 },
+  { pts: [P.rpa[P.rpa.length - 1], P.rpaEnd], r: 0.0067 },
+  { pts: [P.rpaEnd, ...P.rpaUp], r: 0.0042 },
+  { pts: [P.rpaEnd, ...P.rpaLow], r: 0.0052 },
+  { pts: [P.lpaTop, ...P.lpaDesc, P.lpaEnd], r: 0.0072 },
+  { pts: [P.lpaDesc[0], ...P.lpaUp], r: 0.0040 },
+  { pts: [P.lpaEnd, ...P.lpaLow], r: 0.0058 },
+  { pts: P.pvRs.slice(0, 2), r: 0.0058 },
+  { pts: P.pvRi.slice(0, 2), r: 0.0058 },
+  { pts: P.pvLs.slice(0, 2), r: 0.0058 },
+  { pts: P.pvLi.slice(0, 2), r: 0.0058 },
 ];
 
 const scaTail: V3[] = [[0.0750, 1.4470, -0.0030], [0.1000, 1.4380, -0.0040], [0.1250, 1.4180, -0.0070]];
@@ -73,20 +78,24 @@ export function vesselCaps(paths: VesselPath[], extra: number): SdfNode {
 }
 
 /**
- * Thoracic courses of the vagus nerves (nervous module, nervous/nerves.ts) and the ligamentum
- * arteriosum (cardio module): the mediastinal surface of the lungs keeps clear of them.
+ * Thoracic courses of the vagus nerves (nervous module, nervous/nerves.ts vagi(): its knots from the last
+ * neck knot on, through the same Catmull-Rom spline as the nerve, 3 samples per segment: ≤ 0.4 mm off)
+ * and the ligamentum arteriosum (cardio module, cardio.ts ligamentumArteriosum(): the live capsule): the
+ * mediastinal surface of the lungs keeps clear of them.
  */
-export const MEDIASTINAL_THIN: VesselPath[] = [
+export const MEDIASTINAL_THIN: VesselPath[] = (() => {
+  const spline = (knots: V3[]): V3[] => catmullRom(knots, 3).slice(3);
   // right vagus: behind the right main bronchus onto the oesophagus
-  { pts: [[-0.0280, 1.4400, -0.0120], [-0.0260, 1.4320, -0.0160], [-0.0220, 1.4000, -0.0160], [-0.0180, 1.3300, -0.0260],
-    [-0.0120, 1.2800, -0.0340], [-0.0060, 1.2200, -0.0320], [0.0050, 1.1990, -0.0315], [0.0095, 1.1880, -0.0300]], r: 0.0015 },
+  const right = spline([[-0.0310, 1.4600, -0.0060], [-0.0280, 1.4400, -0.0120], [-0.0260, 1.4320, -0.0160], [-0.0220, 1.4000, -0.0160],
+    [-0.0180, 1.3300, -0.0260], [-0.0120, 1.2800, -0.0340], [-0.0060, 1.2200, -0.0320], [0.0050, 1.1990, -0.0315], [0.0095, 1.1880, -0.0300]]);
   // left vagus: over the aortic arch, behind the left lung root onto the front of the oesophagus
-  { pts: [[0.0290, 1.4300, -0.0040], [0.0300, 1.3920, 0.0040], [0.0440, 1.3880, 0.0040], [0.0520, 1.3740, 0.0020], [0.0520, 1.3580, -0.0060],
-    [0.0420, 1.3300, -0.0160], [0.0280, 1.3000, -0.0220], [0.0185, 1.2700, -0.0290], [0.0225, 1.2300, -0.0250], [0.0240, 1.2120, -0.0145],
-    [0.0225, 1.1980, -0.0060], [0.0250, 1.1860, -0.0025]], r: 0.0015 },
-  // ligamentum arteriosum (top of the left pulmonary artery → underside of the aortic arch, ≈ 1 cm)
-  { pts: [[0.0463, 1.3503, 0.0073], [0.0406, 1.3586, 0.0022]], r: 0.0018 },
-];
+  const left = spline([[0.0310, 1.4600, -0.0060], [0.0290, 1.4300, -0.0040], [0.0304, 1.4014, 0.0017], [0.0402, 1.3927, 0.0057],
+    [0.0500, 1.3794, 0.0023], [0.0498, 1.3557, -0.0069], [0.0420, 1.3300, -0.0160], [0.0280, 1.3000, -0.0220], [0.0185, 1.2700, -0.0290],
+    [0.0225, 1.2300, -0.0250], [0.0240, 1.2120, -0.0145], [0.0225, 1.1980, -0.0060], [0.0250, 1.1860, -0.0025]]);
+  // ligamentum arteriosum (top of the left pulmonary artery → underside of the aortic isthmus)
+  const lig = ligamentumArteriosum(new Map(buildVessels().vessels.map((v) => [v.id, v])));
+  return [{ pts: right, r: 0.0015 }, { pts: left, r: 0.0015 }, { pts: [lig.a, lig.b], r: lig.r }];
+})();
 
 /**
  * Outer surface of the heart (myocardium without the epicardial fat and coronaries) — the cardio

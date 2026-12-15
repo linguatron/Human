@@ -104,7 +104,7 @@ function trunkDetails(): SdfNode[] {
     // pectoralis major: broad and flat (fibres converge towards the armpit)
     S.bilateral(ellRot([0.068, 1.322, 0.072], [0.074, 0.050, 0.030], 0.0, 0.30, 0.26, { l: 'body_pectoral' })),
     // scapulae (shoulder blades): very flat, deeply blended hint under the skin of the upper back
-    S.bilateral(ellRot([0.080, 1.330, -0.094], [0.056, 0.074, 0.020], 0.10, -0.42, 0.12, { l: 'body_scapula' })),
+    S.bilateral(ellRot([0.080, 1.340, -0.094], [0.056, 0.084, 0.0225], 0.10, -0.42, 0.12, { l: 'body_scapula' })),
     // latissimus dorsi / back width
     S.bilateral(S.ellipsoid([0.106, 1.235, -0.058], [0.046, 0.105, 0.062], { l: 'body_back' })),
     // rectus abdominis

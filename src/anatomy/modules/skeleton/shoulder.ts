@@ -1,13 +1,14 @@
 /**
  * Shoulder girdle: clavicles and scapulae (left authored, mirrored).
- * The scapular blade is laid over the posterior rib cage (ribcageBackZ) with a muscle gap.
+ * The scapular blade is laid over the posterior rib cage (thorax.ts scapulaZ()) with room for the muscles
+ * between them and under the muscles of the back.
  */
 import * as S from '../../../sdf/build';
 import type { SdfNode, V3 } from '../../../sdf/types';
 import { catmullRom } from '../../../sdf/math';
 import { LIMBS } from '../../landmarks';
 import { BONE, add, sub, mul, norm, lerp, plate, slabBox, polyAt, torsoSection } from './util';
-import { ribcageBackZ } from './thorax';
+import { scapulaZ, scapulaFit, scapulaClear, BLADE_H } from './thorax';
 
 /** Direction the glenoid cavity faces (left side). */
 export const GLENOID_DIR: V3 = norm([1, 0.06, 0.45]);
@@ -16,13 +17,18 @@ export const HUMERAL_HEAD_R = 0.0225;
 /** Glenoid centre (left). */
 export const GLENOID: V3 = sub(LIMBS.shoulder, mul(GLENOID_DIR, HUMERAL_HEAD_R + 0.0018));
 
-/** Clavicle centreline (left), sternal end → acromial end. */
+/**
+ * Clavicle centreline (left), sternal end → acromial end. The sternal end sits in the clavicular notch at
+ * the superolateral angle of the manubrium (its head rising ≈ 1.5 cm above the superior border, beside the
+ * jugular notch); the shaft rises a little laterally.
+ */
 export const CLAVICLE: V3[] = [
-  [0.0235, 1.4305, 0.0600], [0.0500, 1.4360, 0.0585], [0.0800, 1.4415, 0.0505], [0.1100, 1.4460, 0.0350],
+  [0.0235, 1.4260, 0.0600], [0.0500, 1.4330, 0.0585], [0.0800, 1.4400, 0.0505], [0.1100, 1.4460, 0.0350],
   [0.1370, 1.4500, 0.0160], [0.1560, 1.4525, -0.0010], [0.1625, 1.4535, -0.0095],
 ];
 
-function clavicle(): SdfNode {
+/** The left clavicle (bone). */
+export function clavicle(): SdfNode {
   const P = catmullRom(CLAVICLE, 4);
   const r = P.map((_, i) => {
     const t = i / (P.length - 1);
@@ -30,7 +36,8 @@ function clavicle(): SdfNode {
   });
   return S.tag(S.smooth(0.002,
     S.tube(P, r),
-    S.ellipsoid(CLAVICLE[0], [0.0070, 0.0085, 0.0075]), // sternal end
+    // sternal end (on the clavicular notch of the manubrium, just clear of the first costal cartilage below it)
+    S.ellipsoid(add(CLAVICLE[0], [0, 0.0005, 0]), [0.0070, 0.0080, 0.0075]),
     plate(CLAVICLE[CLAVICLE.length - 1], [0, 1, 0], [0.3, 0, -1], 0.0075, 0.0068, 0.0040), // flattened acromial end
   ), BONE, 'skel_clavicle');
 }
@@ -67,26 +74,38 @@ export function skinBackZ(x: number, y: number): number {
 }
 const underSkin = (p: V3, margin: number): V3 => [p[0], p[1], Math.max(p[2], skinBackZ(p[0], p[1]) + margin)];
 
-function scapula(): SdfNode {
-  const T = { t: BONE, l: 'skel_scapula' };
-  const gapOf = (x: number, y: number, gap: number): number => {
-    const zr = ribcageBackZ(x, y) - 0.0047 - gap;
-    // keep the blade ≥ 8 mm under the skin of the back
-    return Math.max(zr, skinBackZ(x, y) + 0.0080);
-  };
-  const onBack = (x: number, y: number, gap: number): V3 => [x, y, gapOf(x, y, gap)];
-  // medial border: inferior angle → superior angle
+/** Radius of the medial border of the scapula (a rounded lip: the rhomboids behind it, the serratus anterior in front). */
+const MEDIAL_R = 0.0016;
+/** Radii of the lateral border (inferior angle → infraglenoid tubercle → neck), on its Catmull–Rom samples (3 per segment). */
+const LATERAL_R = [0.0030, 0.0034, 0.0040, 0.0042, 0.0044, 0.0045, 0.0040, 0.0034, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030];
+
+/** One plate of the blade: centre, costal normal, the directions up (inferior → superior) and across, half-sizes. */
+export interface BladeCell { c: V3; n: V3; v: V3; u: V3; hv: number; hu: number }
+interface Blade { medial: V3[]; lateral: V3[]; grid: V3[][]; cells: BladeCell[]; N: number; M: number }
+let bladeMemo: Blade | null = null;
+
+/**
+ * The blade of the left scapula (placed by thorax.ts scapulaZ()): its medial border (inferior angle →
+ * superior angle), lateral border (inferior angle → infraglenoid tubercle → neck → coracoid base), the
+ * grid of points of its centre plane between them (N + 1 rows from the inferior angle up, M + 1 points
+ * medial → lateral) and its plates (one per grid cell; muscles/keepouts.ts builds the space on the
+ * costal side of the blade from them).
+ */
+export function scapulaBlade(): Blade {
+  if (bladeMemo) return bladeMemo;
+  const at = (x: number, y: number, h: number, lift = 0): V3 => [x, y, scapulaZ(x, y, h, lift)];
+  // medial border: inferior angle → superior angle (the superior angle a little off the cage)
   const medial: V3[] = [
-    onBack(0.0920, 1.2580, 0.0055), onBack(0.0820, 1.2800, 0.0055), onBack(0.0750, 1.3100, 0.0055),
-    onBack(0.0700, 1.3500, 0.0055), onBack(0.0680, 1.3900, 0.0055), onBack(0.0700, 1.4100, 0.0060), onBack(0.0770, 1.4285, 0.0070),
+    at(0.0920, 1.2580, MEDIAL_R), at(0.0820, 1.2800, MEDIAL_R), at(0.0750, 1.3100, MEDIAL_R), at(0.0700, 1.3500, MEDIAL_R),
+    at(0.0680, 1.3900, MEDIAL_R), at(0.0700, 1.4100, MEDIAL_R, 0.0005), at(0.0770, 1.4285, MEDIAL_R, 0.0015),
   ];
-  // lateral border: inferior angle → infraglenoid tubercle → neck → coracoid base (superior border)
+  // lateral border: inferior angle → infraglenoid tubercle → neck → coracoid base (superior border); its
+  // lower part rises off the curved cage
   const lateral: V3[] = [
-    medial[0], onBack(0.1040, 1.2900, 0.0090), onBack(0.1180, 1.3300, 0.0120), [0.1320, 1.3680, -0.0560],
+    medial[0], at(0.1040, 1.2900, LATERAL_R[3], 0.0035), at(0.1180, 1.3300, LATERAL_R[6], 0.0065), [0.1320, 1.3680, -0.0560],
     [0.1430, 1.3950, -0.0400], [0.1470, 1.4120, -0.0330], [0.1420, 1.4250, -0.0400], [0.1300, 1.4300, -0.0520],
   ];
-  const parts: SdfNode[] = [];
-  // lofted blade: rows of points medial → (curved middle) → lateral, joined by thin box strips
+  // lofted blade: rows of points medial → (curved middle) → lateral, joined by thin box plates
   const N = 18, M = 4;
   const grid: V3[][] = [];
   for (let i = 0; i <= N; i++) {
@@ -94,13 +113,14 @@ function scapula(): SdfNode {
     const m = polyAt(medial, t), l = polyAt(lateral, t);
     const row: V3[] = [];
     for (let j = 0; j <= M; j++) {
-      const p = lerp(m, l, j / M);
-      if (j > 0 && j < M) p[2] = Math.min(p[2], gapOf(p[0], p[1], 0.0060));
-      row.push(p);
+      let p = lerp(m, l, j / M);
+      if (j > 0 && j < M) p = scapulaFit([p[0], p[1], Math.min(p[2], scapulaZ(p[0], p[1], BLADE_H, 0.0005))], BLADE_H);
+      // (kept clear of the bed with a margin for the plates' chords between the points and the fillets)
+      row.push(scapulaClear(p, BLADE_H + 0.0005));
     }
     grid.push(row);
   }
-  const blade: SdfNode[] = [];
+  const cells: BladeCell[] = [];
   for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
     const a = grid[i][j], b = grid[i][j + 1], c = grid[i + 1][j], d = grid[i + 1][j + 1];
     const ctr = mul(add(add(a, b), add(c, d)), 0.25);
@@ -109,20 +129,44 @@ function scapula(): SdfNode {
     const v = norm(sub(vRaw, mul(u, vRaw[0] * u[0] + vRaw[1] * u[1] + vRaw[2] * u[2])));
     const hu = 0.25 * (Math.hypot(...sub(b, a)) + Math.hypot(...sub(d, c))) + 0.0010;
     const hv = 0.25 * (Math.hypot(...sub(c, a)) + Math.hypot(...sub(d, b))) + 0.0010;
-    blade.push(slabBox(ctr, norm([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]), v, hv, hu, 0.0019, 0.0008, T));
+    cells.push({ c: ctr, n: norm([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]), v, u, hv, hu });
   }
+  return (bladeMemo = { medial, lateral, grid, cells, N, M });
+}
+
+function scapula(): SdfNode {
+  const T = { t: BONE, l: 'skel_scapula' };
+  const B = scapulaBlade();
+  const { medial, lateral } = B;
+  const parts: SdfNode[] = [];
   // hard union: a smooth union of overlapping coplanar plates would raise ridges along every seam
-  parts.push(S.union(...blade));
-  // thickened borders
-  parts.push(S.tube(catmullRom(medial, 3), 0.0028, T));
-  parts.push(S.tube(catmullRom(lateral.slice(0, 6), 3), [0.0030, 0.0034, 0.0040, 0.0042, 0.0044, 0.0045, 0.0040, 0.0034, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030, 0.0030].slice(0, catmullRom(lateral.slice(0, 6), 3).length), T));
-  // spine of the scapula (a posterior ridge) → acromion
-  // above the ribs (supraspinous region) the spine is placed from the skin only: z = -1 → pushed to skin + margin
-  const spineRaw: V3[] = [medial[4], onBack(0.0950, 1.4030, 0.0065), [0.1200, 1.4180, -1], [0.1450, 1.4380, -0.0640], [0.1640, 1.4490, -0.0390]];
-  const spineBase = spineRaw.map((p) => underSkin(p, 0.0135));
-  const crest = spineBase.map((p, i) => underSkin(add(p, [0, 0.001, -0.0045 - 0.002 * Math.sin((i / 4) * Math.PI)] as V3), 0.0078));
-  parts.push(S.tube(catmullRom(spineBase, 3), 0.0032, T));
-  parts.push(S.tube(catmullRom(crest, 3), [0.0028, 0.0034, 0.0038, 0.0040, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042].slice(0, catmullRom(crest, 3).length), T));
+  parts.push(S.union(...B.cells.map((q) => slabBox(q.c, q.n, q.v, q.hv, q.hu, BLADE_H, 0.0008, T))));
+  // thickened borders (each sample kept within the limits of the placement for its radius)
+  // (with a margin for the chords between the samples and the fillets of the smooth union)
+  const med = catmullRom(medial, 3).map((p) => scapulaFit(p, MEDIAL_R + 0.0008));
+  parts.push(S.tube(med, MEDIAL_R, T));
+  const lat = catmullRom(lateral.slice(0, 6), 3);
+  const latR = LATERAL_R.slice(0, lat.length);
+  parts.push(S.tube(lat.map((p, i) => scapulaFit(p, latR[i] + 0.0008)), latR, T));
+  // spine of the scapula: a posterior ridge from its root on the medial border (a flat triangle level with
+  // the blade) rising laterally (above the ribs, the supraspinous region, placed from the skin) → acromion;
+  // its medial half under the trapezius and the infraspinatus, its lateral half and the acromion close under
+  // the skin (the crest is palpable)
+  // (radii on the Catmull–Rom samples, 3 per segment: thin at the root, where it is level with the blade)
+  const SPINE_R = [0.0018, 0.0022, 0.0026, 0.0030, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032];
+  const CREST_R = [0.0016, 0.0020, 0.0026, 0.0032, 0.0038, 0.0040, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042, 0.0042];
+  const M = 0.0005; // (margin for the fillets of the smooth union)
+  const spineBase: V3[] = [scapulaClear(medial[4], SPINE_R[0] + M), scapulaClear([0.0950, 1.4030, scapulaZ(0.0950, 1.4030, SPINE_R[3] + M, 0.0010)], SPINE_R[3] + M),
+    scapulaFit([0.1200, 1.4180, skinBackZ(0.1200, 1.4180) + 0.0135], SPINE_R[6]),
+    underSkin([0.1450, 1.4380, -0.0640], 0.0135), underSkin([0.1640, 1.4490, -0.0390], 0.0135)];
+  const rise = [0, -0.0025, -0.0055, -0.0065, -0.0045];
+  const crest = spineBase.map((p, i) => {
+    const q = add(p, [0, 0.001, rise[i]] as V3);
+    return i <= 1 ? scapulaFit(q, CREST_R[3 * i] + M) : underSkin(q, 0.0078);
+  });
+  // (the curves between the points kept clear of the bed too)
+  parts.push(S.tube(catmullRom(spineBase, 3).map((p, i) => scapulaClear(p, SPINE_R[i] + M)), SPINE_R.slice(0, catmullRom(spineBase, 3).length), T));
+  parts.push(S.tube(catmullRom(crest, 3).map((p, i) => scapulaClear(p, CREST_R[i] + M)), CREST_R.slice(0, catmullRom(crest, 3).length), T));
   // acromion: flat shelf over the humeral head
   parts.push(plate([0.1725, 1.4525, -0.0170], [0, 1, 0.08], [0.32, 0, 1], 0.0190, 0.0105, 0.0034, T));
   // glenoid neck + shallow glenoid cavity facing the humeral head

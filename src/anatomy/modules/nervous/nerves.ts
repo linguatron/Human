@@ -157,7 +157,10 @@ function vagi(): SdfNode {
   const jf = JUGULAR_FORAMEN_L;
   const neck: V3[] = [[0.0075, 1.6090, -0.0262], [0.0160, 1.6075, -0.0240], [jf[0], jf[1], jf[2]], [0.0245, 1.5920, -0.0225],
     [0.0260, 1.5850, -0.0250], [0.0280, 1.5650, -0.0180], [0.0310, 1.5400, -0.0100], [0.0310, 1.5000, -0.0070], [0.0310, 1.4600, -0.0060]];
-  const left = [...neck, [0.0290, 1.4300, -0.0040], [0.0300, 1.3920, 0.0040], [0.0440, 1.3880, 0.0040], [0.0520, 1.3740, 0.0020], [0.0520, 1.3580, -0.0060],
+  // (between the left common carotid and subclavian arteries onto the left side of the aortic arch, whose
+  // top lies ≈ 2.5 cm below the jugular notch: landmarks.ts VESSELS.aorta; it lies ≈ 2 mm off the wall of
+  // the arch, inside the left lung's aortic impression)
+  const left = [...neck, [0.0290, 1.4300, -0.0040], [0.0304, 1.4014, 0.0017], [0.0402, 1.3927, 0.0057], [0.0500, 1.3794, 0.0023], [0.0498, 1.3557, -0.0069],
     [0.0420, 1.3300, -0.0160], [0.0280, 1.3000, -0.0220], [0.0185, 1.2700, -0.0290], [0.0225, 1.2300, -0.0250], [0.0240, 1.2120, -0.0145],
     [0.0225, 1.1980, -0.0060], [0.0250, 1.1860, -0.0025]] as V3[];
   // the left vagus ends as the anterior vagal trunk on the front of the oesophagus at the hiatus, the

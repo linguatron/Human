@@ -12,7 +12,7 @@ import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { AIRWAY } from '../../landmarks';
 import { TRACHEA } from './trachea';
-import { lungShape, LOBES, CHEST, type LobeId } from './thorax';
+import { lungShape, LOBES, CHEST, lobeCut, type LobeId } from './thorax';
 import { add, sub, mul, norm, len, dot, mulberry32, probe, at, rotate, angleBetween, cross, rv, perp } from './util';
 import { hilarKeepOut, segmentClear } from './hilum';
 
@@ -30,6 +30,8 @@ export interface Branch {
   terminal?: boolean;
   /** Hand-placed (not generated). */
   fixed?: boolean;
+  /** Segmental bronchus: its segment (B1 … B10, left B1+2, B7+8). */
+  seg?: string;
 }
 
 /** Terminal bronchiole radius (Murray scaling base). */
@@ -103,15 +105,20 @@ function lungSeeds(side: 1 | -1, lung: (p: V3) => number, bb: [V3, V3], inset: n
         if (q > 0.97) continue;
         if (lung(p) >= -inset) continue;
         for (const l of lobes) {
-          let inLobe = true;
-          for (const c of l.cuts) if (dot(p, c.n) - c.o >= -inset) { inLobe = false; break; }
-          if (inLobe) {
+          if (lobeCut(l, p) < -inset) {
             if (hilarKeepOut(p) > R_TIP * 1.8 + 0.001) out[l.id].push(p);
             break;
           }
         }
       }
 }
+
+/** Lobar bronchi 8–10 mm wide, segmental 5–6 mm (Murray's law from the modelled terminal units alone
+ *  would make the smaller lobes' bronchi too narrow). */
+const LOBAR_R: [number, number] = [0.0040, 0.0050];
+const SEG_R: [number, number] = [0.0025, 0.0030];
+const clampR = (r: number, [lo, hi]: [number, number]) => Math.min(Math.max(r, lo), hi);
+const segR = (tips: number) => clampR(R_TIP * Math.cbrt(tips), SEG_R);
 
 /** Murray radii + tip counts, bottom-up. */
 function assignRadii(b: Branch): number {
@@ -162,69 +169,85 @@ function findGrowth(
 
 /**
  * Hand-placed proximal bronchi (the tracheal axis TRACHEA_DIR points down and slightly back; the
- * carina lies at the T4–T5 disc, the hila of this model lower, at ≈ T6–T7).
- * Right main bronchus: short (≈ 2.3 cm from the carina to the upper lobe bronchus), wide and steep
- * (its axis 25° from the tracheal axis), so it nearly continues the trachea; the upper lobe bronchus
- * runs laterally (above the right pulmonary artery: eparterial), the bronchus intermedius (≈ 2.1 cm)
- * continues down and back to the middle / lower lobe division. Left main bronchus: longer (≈ 4.9 cm),
- * narrower and more horizontal (43°), passing under the arch of the aorta, in front of the oesophagus
- * and the descending aorta, to divide under the arching left pulmonary artery: the upper lobe bronchus
- * laterally, forwards and down under it, the lower lobe bronchus down, laterally and back — in front of
- * the left vagus, which crosses behind the lung root, medial to the descending artery.
+ * carina lies at the T4–T5 disc, the lung roots at T5–T7). Lengths as in an adult:
+ *  - right main bronchus ≈ 2.3 cm, 25° from the tracheal axis (nearly continuing the trachea); the
+ *    upper lobe bronchus (≈ 1.1 cm, laterally, a little up and back) is the highest element of the
+ *    right root (eparterial: above the right pulmonary artery) and divides into B1–B3;
+ *  - bronchus intermedius ≈ 2.1 cm, down and a little back behind the right pulmonary artery;
+ *  - middle lobe bronchus ≈ 1.6 cm from the front of its end (forwards, laterally and down, behind the
+ *    superior pulmonary vein) → B4, B5;
+ *  - lower lobe bronchus: B6 leaves its posterior wall 5 mm below the division (opposite the middle
+ *    lobe bronchus), then the basal trunk (≈ 1.3 cm) → B7–B10;
+ *  - left main bronchus ≈ 4.9 cm, 43°, under the arch of the aorta, in front of the oesophagus and the
+ *    descending aorta, dividing under the arching left pulmonary artery: the upper lobe bronchus
+ *    (≈ 1.3 cm, laterally and forwards) → the upper division (B1+2, B3) and the lingular bronchus (B4,
+ *    B5); the lower lobe bronchus (down, laterally, back; in front of the left vagus, medial to the
+ *    descending artery) gives B6 backwards at once, then the basal trunk → B7+8, B9, B10.
  * The main bronchi and the intermedius follow the landmarks (AIRWAY.rightMainEnd / intermediusEnd /
- * leftMainEnd, the corridors bronchusR / bronchusL); the ends were chosen clear of the cardio module's
- * aorta (corridor + 1.5 mm) and pulmonary vessels (the lobar bronchi lie against the pulmonary
- * arteries and veins at the hila, but no vessel wall cuts into a bronchial wall), the oesophagus and
- * the vagus nerves (≥ 1.5 mm from the bronchial wall).
+ * leftMainEnd, the corridors bronchusR / bronchusL). The lobar bronchi lie against the pulmonary
+ * arteries and veins at the hila without a vessel wall cutting into a bronchial wall
+ * (cardio/vessels.ts PULM), clear of the aorta, the oesophagus and the vagus nerves.
  */
 export const PROXIMAL = {
   rightMainEnd: AIRWAY.rightMainEnd,
   rightMainR: 0.0070,
   leftMainEnd: AIRWAY.leftMainEnd,
   leftMainR: 0.0056,
-  /** bronchus intermedius: down, a little lateral and back, behind the right pulmonary artery */
   intermediusEnd: AIRWAY.intermediusEnd,
-  rulLength: 0.029, rulBias: [-0.3, 0.1, 0] as V3,
-  /**
-   * middle lobe bronchus: laterally and down under the right pulmonary artery (behind it, above the
-   * upper right pulmonary vein), then forwards between the descending branch of the artery and the vein
-   * into the middle lobe, which lies in front of the hilum between the fissures (its wall rests on the
-   * vein and the artery without cutting into their walls)
-   */
-  rmlBend: [-0.0480, 1.2925, 0.0030] as V3,
-  rmlEnd: [-0.0600, 1.2915, 0.0225] as V3,
-  /**
-   * right lower lobe bronchus: continues the intermedius down and back through the lung root, behind
-   * the right pulmonary veins and in front of the right vagus, into the lower lobe (whose medial part
-   * begins below the junction of the fissures, FJ.R); then towards the centre of the lobe's seeds.
-   * (The bend and the last part keep the lower lobe's tree as before the carina was raised: the micro
-   * point «Альвеолы» looks into one of its sacs, TOUR_SAC.)
-   */
-  rllBend: [-0.0320, 1.2700, -0.0160] as V3,
-  rllLength: 0.018, rllBias: [0, 0, 0] as V3,
-  /**
-   * left upper lobe bronchus: anterolaterally and a little down, under the arch of the left pulmonary
-   * artery and in front of its descending part (whose wall it touches without cutting into it)
-   */
-  lulLength: 0.033, lulBias: [0.3, -0.7, 0.6] as V3,
-  /** left lower lobe bronchus: down, laterally and back, in front of the vagus, medial to the descending artery */
-  lllEnd: [0.0560, 1.2930, -0.0200] as V3,
+  rulEnd: [-0.0285, 1.3460, 0.0040] as V3,
+  rmlEnd: [-0.0320, 1.3135, 0.0080] as V3,
+  rllB6: [-0.0270, 1.3210, -0.0060] as V3,
+  rllBasalEnd: [-0.0320, 1.3090, -0.0100] as V3,
+  lulEnd: [0.0430, 1.3280, 0.0075] as V3,
+  lulUpperEnd: [0.0565, 1.3310, 0.0150] as V3,
+  lingulaEnd: [0.0540, 1.3180, 0.0100] as V3,
+  lllB6: [0.0385, 1.3240, -0.0035] as V3,
+  lllBasalEnd: [0.0440, 1.3130, -0.0085] as V3,
 };
 
-export function buildTree(): TreeResult {
+/** Hand-placed divisions the segmental bronchi leave from. */
+type Division = 'rul' | 'rml' | 'rllB6' | 'rllBasal' | 'lulUpper' | 'lingula' | 'lllB6' | 'lllBasal';
+interface SegDef { id: string; from: Division; anchor: V3; len: number; dir?: V3 }
+/**
+ * Bronchopulmonary segments: each lobe's seed points go to the segment with the nearest anchor (≈ the
+ * segment's centre); its segmental bronchus (5–6 mm wide) runs `len` from its division towards the
+ * centre of its seeds before the tree divides further.
+ */
+export const SEGMENTS: Record<LobeId, SegDef[]> = {
+  ru: [
+    { id: 'B1', from: 'rul', anchor: [-0.055, 1.405, -0.010], len: 0.012 },
+    { id: 'B2', from: 'rul', anchor: [-0.075, 1.365, -0.055], len: 0.012 },
+    { id: 'B3', from: 'rul', anchor: [-0.080, 1.350, 0.040], len: 0.012 },
+  ],
+  rm: [
+    { id: 'B4', from: 'rml', anchor: [-0.095, 1.280, 0.035], len: 0.012, dir: [-0.8, -0.2, 0.45] },
+    { id: 'B5', from: 'rml', anchor: [-0.045, 1.265, 0.060], len: 0.012 },
+  ],
+  rl: [
+    { id: 'B6', from: 'rllB6', anchor: [-0.060, 1.330, -0.060], len: 0.010 },
+    { id: 'B7', from: 'rllBasal', anchor: [-0.035, 1.235, 0.000], len: 0.012 },
+    { id: 'B8', from: 'rllBasal', anchor: [-0.085, 1.230, 0.020], len: 0.012 },
+    { id: 'B9', from: 'rllBasal', anchor: [-0.105, 1.220, -0.035], len: 0.012 },
+    { id: 'B10', from: 'rllBasal', anchor: [-0.055, 1.215, -0.070], len: 0.012 },
+  ],
+  lu: [
+    { id: 'B1+2', from: 'lulUpper', anchor: [0.060, 1.395, -0.030], len: 0.012, dir: [0.15, 1, 0.05] },
+    { id: 'B3', from: 'lulUpper', anchor: [0.080, 1.350, 0.040], len: 0.012 },
+    { id: 'B4', from: 'lingula', anchor: [0.095, 1.300, 0.005], len: 0.012 },
+    { id: 'B5', from: 'lingula', anchor: [0.075, 1.265, 0.030], len: 0.012 },
+  ],
+  ll: [
+    { id: 'B6', from: 'lllB6', anchor: [0.065, 1.325, -0.060], len: 0.010, dir: [0.75, -0.05, -0.66] },
+    { id: 'B7+8', from: 'lllBasal', anchor: [0.075, 1.240, -0.010], len: 0.012 },
+    { id: 'B9', from: 'lllBasal', anchor: [0.110, 1.230, -0.045], len: 0.012 },
+    { id: 'B10', from: 'lllBasal', anchor: [0.060, 1.215, -0.080], len: 0.012 },
+  ],
+};
+
+/** Seed points of the lobes (exported for checks). */
+export function lobeSeeds(): Record<LobeId, V3[]> {
   const rnd = mulberry32(SEED);
   const lungF = { [-1]: probe(lungShape(-1)), [1]: probe(lungShape(1)) } as Record<1 | -1, (p: V3) => number>;
-  const lobeF = new Map<LobeId, (p: V3) => number>();
-  for (const { id, side, cuts } of LOBES) {
-    const lung = lungF[side];
-    lobeF.set(id, (p: V3) => {
-      let d = -Infinity;
-      for (const c of cuts) { const v = dot(p, c.n) - c.o; if (v > d) d = v; }
-      return Math.max(d, lung(p));
-    });
-  }
-
-  // seed boxes per lung (generous bounds; the SDF test does the real work)
   const R: [V3, V3] = [[-0.145, 1.10, -0.115], [-0.020, 1.44, 0.095]];
   const L: [V3, V3] = [[0.020, 1.09, -0.115], [0.145, 1.44, 0.095]];
   const seeds: Record<LobeId, V3[]> = { ru: [], rm: [], rl: [], lu: [], ll: [] };
@@ -232,42 +255,56 @@ export function buildTree(): TreeResult {
   const inset = R_TIP * 1.8 + WALL + 0.0025;
   lungSeeds(-1, lungF[-1], R, inset, rnd, seeds);
   lungSeeds(1, lungF[1], L, inset, rnd, seeds);
+  return seeds;
+}
+
+export function buildTree(): TreeResult {
+  const lungF = { [-1]: probe(lungShape(-1)), [1]: probe(lungShape(1)) } as Record<1 | -1, (p: V3) => number>;
+  const lobeF = new Map<LobeId, (p: V3) => number>();
+  for (const l of LOBES) {
+    const lung = lungF[l.side];
+    lobeF.set(l.id, (p: V3) => Math.max(lobeCut(l, p), lung(p)));
+  }
+  /** a segment runs inside the lung only within lobe `id` (it may start in the root, outside the lung) */
+  const ownLobe = (a: V3, b: V3, id: LobeId) => {
+    const side = LOBES.find((l) => l.id === id)!.side;
+    for (let i = 1; i <= 12; i++) {
+      const p = at(a, b, i / 12);
+      if (lungF[side](p) < 0.0005 && lobeF.get(id)!(p) > -0.0003) return false;
+    }
+    return true;
+  };
+  const seeds = lobeSeeds();
 
   // ── hand-placed proximal airways ──
   const O = TRACHEA.bifurcation;
   const P = PROXIMAL;
-  const rmb = newBranch(O, P.rightMainEnd, 1, 'resp_bronchus_main_r'); rmb.fixed = true;
-  const lmb = newBranch(O, P.leftMainEnd, 1, 'resp_bronchus_main_l'); lmb.fixed = true;
-
-  const radiusFor = (id: LobeId) => R_TIP * Math.cbrt(Math.max(1, seeds[id].length));
-  /** Lobar bronchus from `from` towards the lobe's seeds, steered around the hilar vessels. */
-  const lobar = (from: V3, id: LobeId, dist: number, gen: number, bias: V3 = [0, 0, 0], label = 'resp_bronchus_lobar'): Branch => {
-    const want = norm(add(norm(sub(mean(seeds[id]), from)), bias));
-    const f = lobeF.get(id)!;
-    const g = findGrowth(from, want, dist, radiusFor(id), Math.PI, null,
-      (end) => f(end) < -0.0015, dist * 0.4);
-    const b = newBranch(from, add(from, mul(g ? g.dir : want, g ? g.len : dist)), gen, label, id);
-    b.fixed = true;
-    return b;
+  const fixed = (a: V3, b: V3, gen: number, label: string, lobe?: LobeId) => {
+    const br = newBranch(a, b, gen, label, lobe);
+    br.fixed = true;
+    return br;
   };
-  // right: the short main bronchus divides ≈ 2.3 cm from the carina into the upper lobe bronchus
-  // (laterally, above the right pulmonary artery and its branches) and the bronchus intermedius, which
-  // continues the steep course down behind the artery to the middle and lower lobe bronchi (each a
-  // hand-placed bend + a straight part, see PROXIMAL)
-  const rul = lobar(P.rightMainEnd, 'ru', P.rulLength, 2, P.rulBias);
-  const bi = newBranch(P.rightMainEnd, P.intermediusEnd, 2, 'resp_bronchus_intermedius'); bi.fixed = true;
-  const rml = newBranch(bi.b, P.rmlBend, 3, 'resp_bronchus_lobar', 'rm'); rml.fixed = true;
-  const rml2 = newBranch(P.rmlBend, P.rmlEnd, 3, 'resp_bronchus_lobar', 'rm'); rml2.fixed = true;
-  rml.kids.push(rml2);
-  const rll1 = newBranch(bi.b, P.rllBend, 3, 'resp_bronchus_lobar', 'rl'); rll1.fixed = true;
-  const rll = lobar(P.rllBend, 'rl', P.rllLength, 3, P.rllBias);
-  rll1.kids.push(rll);
-  bi.kids.push(rml, rll1);
+  const rmb = fixed(O, P.rightMainEnd, 1, 'resp_bronchus_main_r');
+  const lmb = fixed(O, P.leftMainEnd, 1, 'resp_bronchus_main_l');
+  // right: upper lobe bronchus + bronchus intermedius → middle and lower lobe bronchi
+  const rul = fixed(P.rightMainEnd, P.rulEnd, 2, 'resp_bronchus_lobar', 'ru');
+  const bi = fixed(P.rightMainEnd, P.intermediusEnd, 2, 'resp_bronchus_intermedius');
+  const rml = fixed(P.intermediusEnd, P.rmlEnd, 3, 'resp_bronchus_lobar', 'rm');
+  const rll = fixed(P.intermediusEnd, P.rllB6, 3, 'resp_bronchus_lobar', 'rl');
+  const rllBasal = fixed(P.rllB6, P.rllBasalEnd, 4, 'resp_bronchus_lobar', 'rl');
+  rll.kids.push(rllBasal);
+  bi.kids.push(rml, rll);
   rmb.kids.push(rul, bi);
-  // left: upper lobe bronchus forwards/laterally under the arching pulmonary artery, lower lobe down
-  const lul = lobar(P.leftMainEnd, 'lu', P.lulLength, 2, P.lulBias);
-  const lll = newBranch(P.leftMainEnd, P.lllEnd, 2, 'resp_bronchus_lobar', 'll'); lll.fixed = true;
+  // left: upper lobe bronchus (upper division + lingular bronchus) and lower lobe bronchus
+  const lul = fixed(P.leftMainEnd, P.lulEnd, 2, 'resp_bronchus_lobar', 'lu');
+  const lulUpper = fixed(P.lulEnd, P.lulUpperEnd, 3, 'resp_bronchus_lobar', 'lu');
+  const lingula = fixed(P.lulEnd, P.lingulaEnd, 3, 'resp_bronchus_lobar', 'lu');
+  lul.kids.push(lulUpper, lingula);
+  const lll = fixed(P.leftMainEnd, P.lllB6, 2, 'resp_bronchus_lobar', 'll');
+  const lllBasal = fixed(P.lllB6, P.lllBasalEnd, 3, 'resp_bronchus_lobar', 'll');
+  lll.kids.push(lllBasal);
   lmb.kids.push(lul, lll);
+  const division: Record<Division, Branch> = { rul, rml, rllB6: rll, rllBasal, lulUpper, lingula, lllB6: lll, lllBasal };
 
   // ── volume-filling growth inside each lobe ──
   const MAX_ANGLE = (60 * Math.PI) / 180;
@@ -320,7 +357,40 @@ export function buildTree(): TreeResult {
       parent.terminal = f(sc) < -(SAC_R + WALL + 0.0004) && hilarKeepOut(sc) > SAC_R;
     }
   };
-  for (const lb of [rul, rml2, rll, lul, lll]) grow(lb, seeds[lb.lobe!], lobeF.get(lb.lobe!)!);
+
+  // ── segmental bronchi: each lobe's seeds split by segment, one bronchus per segment ──
+  const segmentals: Branch[] = [];
+  for (const { id } of LOBES) {
+    const defs = SEGMENTS[id];
+    const f = lobeF.get(id)!;
+    const groups = defs.map(() => [] as V3[]);
+    for (const p of seeds[id]) {
+      let best = 0, bd = Infinity;
+      defs.forEach((d, k) => { const v = len(sub(p, d.anchor)); if (v < bd) { bd = v; best = k; } });
+      groups[best].push(p);
+    }
+    defs.forEach((def, k) => {
+      const pts = groups[k];
+      if (!pts.length) return;
+      const parent = division[def.from];
+      const rc = segR(pts.length);
+      const want = norm(def.dir ?? sub(mean(pts), parent.b));
+      const need = rc + WALL + 0.0006;
+      // long enough to reach well into its lobe (the division may lie in the root, outside the lung)
+      let entry = 0;
+      while (entry < 0.02 && f(add(parent.b, mul(want, entry))) > -need) entry += 0.0005;
+      const L = Math.min(Math.max(def.len, entry + 0.003), 0.022);
+      // the wall of a segmental bronchus may touch the wall of a hilar vessel but not cut into it
+      const g = findGrowth(parent.b, want, L, rc + WALL * 0.75, Math.PI * 0.62, norm(sub(parent.b, parent.a)),
+        (end) => f(end) < -need && ownLobe(parent.b, end, id), L * 0.5);
+      const end = add(parent.b, mul(g ? g.dir : want, g ? g.len : L));
+      const b = fixed(parent.b, end, parent.gen + 1, 'resp_bronchus_segmental', id);
+      b.seg = def.id;
+      parent.kids.push(b);
+      segmentals.push(b);
+      grow(b, pts, f);
+    });
+  }
 
   // A few terminal units in narrow corners of a lobe end early; split them dichotomously so every
   // path has at least MIN_TIP_GEN generations (main bronchus = generation 1).
@@ -343,8 +413,10 @@ export function buildTree(): TreeResult {
       for (const k of b.kids) deepen(k, f);
     }
   };
-  for (const lb of [rul, rml2, rll, lul, lll]) deepen(lb, lobeF.get(lb.lobe!)!);
+  for (const sb of segmentals) deepen(sb, lobeF.get(sb.lobe!)!);
 
+  // (radii first: the tour sac keeps clear of the branches' walls)
+  assignRadii(rmb);
   keepTourAcinus(rmb, lobeF.get('rl')!);
 
   assignRadii(rmb);
@@ -353,6 +425,13 @@ export function buildTree(): TreeResult {
   // terminal units would make both too narrow)
   rmb.r = P.rightMainR;
   lmb.r = P.leftMainR;
+  const clampFixed = (b: Branch) => {
+    if (b.label === 'resp_bronchus_lobar') b.r = clampR(b.r, LOBAR_R);
+    else if (b.label === 'resp_bronchus_segmental') b.r = clampR(b.r, SEG_R);
+    if (b.fixed) for (const k of b.kids) clampFixed(k);
+  };
+  clampFixed(rmb);
+  clampFixed(lmb);
 
   const tipsPerLobe = { ru: 0, rm: 0, rl: 0, lu: 0, ll: 0 } as Record<LobeId, number>;
   let maxGen = 0, minTipGen = 99;
@@ -377,9 +456,17 @@ export function buildTree(): TreeResult {
  * the last stop of the «Дыхание» tour) looks into: the observer sits 1.5 mm from it, facing the far
  * wall, with the terminal bronchiole entering behind. The sacs depend on the whole layout (seeds,
  * fissures, proximal bronchi, hilar vessels), so the terminal unit whose sac lies nearest is steered
- * to end exactly here (the sac's noise pockets are fixed in space, so the view stays the same).
+ * to end exactly here, or, when none ends near enough, a new terminal bronchiole branches off a nearby
+ * bronchiole towards it (the sac's noise pockets are fixed in space, so the view stays the same).
  */
 export const TOUR_SAC: V3 = [-0.0473904, 1.2731340, -0.0323543];
+
+/**
+ * Direction the tour sac's terminal bronchiole comes from (as when the view was set up): when a new
+ * bronchiole has to be added, the one entering closest to it keeps the duct opening where the view
+ * expects it.
+ */
+const TOUR_ENTRY: V3 = norm([0.458, 0.517, -0.723]);
 
 function keepTourAcinus(root: Branch, f: (p: V3) => number) {
   if (f(TOUR_SAC) > -(SAC_R + WALL)) return;
@@ -389,34 +476,63 @@ function keepTourAcinus(root: Branch, f: (p: V3) => number) {
     const ab = sub(b, a), t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / Math.max(dot(ab, ab), 1e-18)));
     return len(sub(p, add(a, mul(ab, t))));
   };
+  /** a bronchiole from `a` to `end` and the tour sac keep clear of the hilar vessels and of every other
+   *  branch and sac (`skip`: its parent; branches starting at `a` diverge from the common point) */
+  const clear = (a: V3, end: V3, skip: (o: Branch) => boolean) => {
+    if (segmentClear(a, end, R_TIP) < 0) return false;
+    for (const o of all) {
+      if (skip(o)) continue;
+      const tip = o.terminal && !o.kids.length;
+      const shared = len(sub(o.a, a)) < 1e-9;
+      for (let i = 0; i <= 8; i++) {
+        const p = add(a, mul(sub(end, a), i / 8));
+        if (!(shared && len(sub(p, a)) < 0.004) && segDist(p, o.a, o.b) < o.r + R_TIP + 0.0004) return false;
+        if (tip && len(sub(p, sacCentre(o))) < SAC_R + R_TIP + 0.0004) return false;
+      }
+      if (segDist(TOUR_SAC, o.a, o.b) < o.r + SAC_R + 0.0004) return false;
+    }
+    return true;
+  };
+  const toSac = (a: V3) => sub(TOUR_SAC, mul(norm(sub(TOUR_SAC, a)), R_TIP * 0.6));
+  // the terminal unit whose sac lies nearest is steered there
   const cands = all.filter((b) => b.terminal && !b.kids.length && b.lobe === 'rl')
     .map((b) => ({ b, d: len(sub(sacCentre(b), TOUR_SAC)) }))
     .sort((p, q) => p.d - q.d);
   for (const { b } of cands.slice(0, 12)) {
     const l = len(sub(TOUR_SAC, b.a));
     if (l < 0.003 || l > 0.016) continue;
-    const end = sub(TOUR_SAC, mul(norm(sub(TOUR_SAC, b.a)), R_TIP * 0.6));
-    if (segmentClear(b.a, end, R_TIP) < 0) continue;
-    // the moved bronchiole and its sac keep clear of every other branch and sac
-    let ok = true;
-    for (const o of all) {
-      if (o === b || o.kids.includes(b)) continue;
-      const near = o.terminal && !o.kids.length ? SAC_R : o.r;
-      // siblings start where b starts: their bronchioles diverge from the common point
-      const shared = len(sub(o.a, b.a)) < 1e-9;
-      for (let i = 0; i <= 8 && ok; i++) {
-        const p = add(b.a, mul(sub(end, b.a), i / 8));
-        if (!(shared && len(sub(p, b.a)) < 0.004) && segDist(p, o.a, o.b) < o.r + R_TIP + 0.0004) ok = false;
-        if (o.terminal && !o.kids.length && len(sub(p, sacCentre(o))) < near + R_TIP + 0.0004) ok = false;
-      }
-      const c = TOUR_SAC;
-      if (segDist(c, o.a, o.b) < o.r + SAC_R + 0.0004) ok = false;
-      if (!ok) break;
-    }
-    if (!ok) continue;
+    const end = toSac(b.a);
+    if (!clear(b.a, end, (o) => o === b || o.kids.includes(b))) continue;
     b.b = end;
     return;
   }
+  // no terminal unit ends near enough (the sac lies in a gap between the branches): a new terminal
+  // bronchiole leaves a nearby branch of the lower lobe (at its end, or along it — the branch is then
+  // split there) at ≤ 75° to it, entering the sac from as close to TOUR_ENTRY as possible
+  let best: { o: Branch; t: number; m: V3; score: number } | null = null;
+  for (const o of all) {
+    if (o.fixed || o.lobe !== 'rl' || !o.kids.length) continue;
+    const dir = norm(sub(o.b, o.a));
+    for (const t of [1, 0.85, 0.7, 0.55, 0.4]) {
+      const m = add(o.a, mul(sub(o.b, o.a), t));
+      const l = len(sub(TOUR_SAC, m));
+      if (l < 0.003 || l > 0.016 || angleBetween(dir, sub(TOUR_SAC, m)) > (75 * Math.PI) / 180) continue;
+      const score = dot(norm(sub(m, TOUR_SAC)), TOUR_ENTRY);
+      if (best && score <= best.score) continue;
+      if (clear(m, toSac(m), (x) => x === o)) best = { o, t, m, score };
+    }
+  }
+  if (!best) return;
+  const { o, t, m } = best;
+  const tip = newBranch(m, toSac(m), o.gen + 1, '', 'rl');
+  tip.terminal = true;
+  if (t < 1) {
+    const tail = newBranch(m, o.b, o.gen + 1, '', o.lobe);
+    tail.kids = o.kids;
+    forEachBranch(tail, (k) => { if (k !== tail) k.gen++; });
+    o.b = m;
+    o.kids = [tail, tip];
+  } else o.kids.push(tip);
 }
 
 /** Alveolar sac (acinus) at the end of a terminal bronchiole. */

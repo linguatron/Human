@@ -98,11 +98,13 @@ for (const id of want) {
   const cs = cues(clips, Object.fromEntries(clips.map((c) => [c.k, c.wav ? pauses(clipFile(id, c.wav), c.dur) : []])));
   const n = i + 1, nextT = LIST[(i + 1) % LIST.length];
   const nextMeta = join(WORK, nextT.id, 'meta.json');
-  const next = { id: nextT.id, n: ((i + 1) % LIST.length) + 1, title: existsSync(nextMeta) ? read<{ title: string }>(nextMeta).title : nextT.id };
+  // the next episode by its YouTube title without « | 3D-экскурсия №N», else the tour's own title
+  const nextTitle = SERIES.tours[nextT.id]?.title?.replace(/\s*\|[^|]*$/, '') ?? (existsSync(nextMeta) ? read<{ title: string }>(nextMeta).title : nextT.id);
+  const next = { id: nextT.id, n: ((i + 1) % LIST.length) + 1, title: nextTitle };
   const title = videoTitle(meta.title, n, SERIES.tours[id]?.title);
   const src = [...((SOURCES.common as string[]) ?? []), ...((SOURCES[id] as string[]) ?? [])];
   const desc = description({ id, n, total: LIST.length, tourTitle: meta.title, intro: clips[0].kind === 'hook' ? `${clips[0].text} ${TOURS.find((t) => t.id === id)?.intro ?? ''}` : afterTitle(clips[0].text), chapters: ch, next, sources: src, series: SERIES });
-  const tg = tags(meta.title, ch, SERIES);
+  const tg = tags(meta.title, ch, SERIES, id);
 
   writeFileSync(join(dir, 'chapters.txt'), chaptersText(ch) + '\n');
   writeFileSync(join(dir, 'chapters.json'), JSON.stringify(ch, null, 1) + '\n');
@@ -128,7 +130,7 @@ function checklist(name: string, title: string, dur: number, next: { n: number; 
 Файл \`${name}.mp4\`: ${p.width}×${p.height}, ${p.fps} к/с, ${mmss(dur)}. Все тексты — в этой папке.
 
 ## Загрузка (YouTube Studio)
-- [ ] Доступ «По ссылке» — пилот (решение D-07); публичный запуск будет на перезаписанной версии.
+- [ ] Доступ «Открытый»; плейлист серии (\`youtube.json\`, \`playlistUrl\`).
 - [ ] Название — \`title.txt\`, описание — \`description.txt\`, теги — \`tags.txt\`.
 - [ ] Аудитория: «Нет, это видео не для детей» (D-03).
 - [ ] Изменённый или синтетический контент: «Нет» — голос синтезирован, но не изображает реального человека; строка о синтезе речи есть в описании (D-05).
@@ -144,12 +146,13 @@ ${sourcesFinal ? '' : '- [ ] Источники в описании — черн
 - [ ] «Статистика для сисадминов»: content loudness около 0 dB.
 - [ ] Вписать адрес ролика в \`tools/video/youtube.json\` (\`tours.<id>.url\`) и пересобрать пакет: появятся ссылки «Следующая экскурсия».
 
-${PROFILE_NAME.startsWith('yt-v1') ? `## Известные недостатки v1 (исправляются перезаписью)
+## Обложка
+- [ ] \`thumbnail.jpg\` (до 2 МБ): «Своя обложка» в Studio.${PROFILE_NAME.startsWith('yt-v1') ? `
+
+## Известные недостатки v1 (исправляются перезаписью)
 - Неподвижная заставка с абзацем текста в начале.
 - Нижняя подпись повторяет диктора; в стоп-кадре хвоста видна плашка экскурсии.
-` : `## Обложка
-- [ ] \`thumbnail.jpg\` (1920×1080, до 2 МБ) или \`thumbnail.png\` (3840×2160): «Своя обложка» в Studio.
-`}`;
+` : '\n'}`;
 }
 
 /** The video into the package without a copy (a hard link when on the same disk). */

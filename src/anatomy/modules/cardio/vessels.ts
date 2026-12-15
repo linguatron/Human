@@ -164,30 +164,31 @@ interface IcRoute {
  * Routes (computed with a clearance-maximising search against exact distance fields of the lungs and
  * diaphragm, the vertebrae and ribs, the sympathetic trunks and intercostal nerves, the thoracic duct and
  * the oesophagus, keeping the arteries ≥ 0.8 mm apart wall to wall and free of crossings when unrolled
- * round the vertebral column). The upper left ones climb in a fan on the left side of the bodies, the
- * highest one most anteriorly (first contact θ ≈ 37° for III, 27° IV, 18° V–XI); the right ones reach
- * the front of the bodies at θ ≥ 66° and cross it obliquely upwards to the right side, the upper ones the
- * more steeply the higher their space.
+ * round the vertebral column; min ≈ 3 mm). III–V leave the first centimetres of the descending aorta
+ * (T4–T5 disc to the lower T5); III and IV climb in a fan to their spaces (≈ 35 and 20–26 mm), from V
+ * down each leaves at the height of its own space (V ≈ 5–6 mm below its rib neck, VI–XI within ≈ 5 mm). The
+ * left ones meet the left side of the bodies at θ ≈ 21–26°; the right ones reach the front of the bodies
+ * at θ ≈ 63–82° and cross it behind the thoracic duct and the oesophagus to the right side.
  */
 const IC: Record<string, IcRoute> = {
-  ic3_l: { yo: 1.3276, ph: -39, ext: 2.0, dyc: -9.0, way: [[0.37, 7.8, 41, 3.5], [0.76, -1.2, 38, 2.8], [1.00, 0.0, 10, 1.9], [1.00, 0.0, -12, 3.8]], nk: [10.0, 4.9], tb: [7.8, 6.2], s10: [6.9, 3.9] },
-  ic3_r: { yo: 1.3232, ph: -46, ext: 2.5, dyc: -9.0, way: [[0.32, 3.2, 80, 1.5], [0.54, 3.3, 100, 3.1], [0.71, -1.8, 112, 2.6], [1.00, 0.0, 167, 2.1], [1.00, 0.0, 197, 4.7]], nk: [10.0, 4.3], tb: [8.0, 5.8], s10: [6.9, 4.0] },
-  ic4_l: { yo: 1.3190, ph: -38, ext: 2.0, dyc: -9.0, way: [[0.54, 3.7, 30, 3.5], [0.66, 4.4, 27, 2.4], [1.00, 0.0, 9, 1.8], [1.00, 0.0, -12, 3.7]], nk: [10.0, 4.3], tb: [7.3, 4.6], s10: [7.5, 3.6] },
-  ic4_r: { yo: 1.3153, ph: -46, ext: 2.0, dyc: -9.0, way: [[0.34, 6.7, 82, 1.9], [0.66, 2.1, 116, 2.4], [0.80, -0.6, 128, 2.3], [1.00, 0.0, 172, 1.9], [1.00, 0.0, 195, 3.9]], nk: [10.0, 3.5], tb: [7.2, 4.5], s10: [7.4, 3.7] },
-  ic5_l: { yo: 1.3100, ph: -35, ext: 2.0, dyc: -9.0, way: [[0.58, 6.0, 21, 3.5], [0.62, 7.4, 18, 2.5], [1.00, 0.0, 9, 2.0], [1.00, 0.0, -5, 2.9]], nk: [10.0, 6.1], tb: [7.4, 5.2], s10: [7.5, 3.6] },
-  ic5_r: { yo: 1.3067, ph: -47, ext: 3.9, dyc: -9.0, way: [[0.40, 5.8, 91, 1.7], [0.72, 2.6, 130, 2.3], [0.84, 0.9, 142, 2.1], [1.00, 0.0, 172, 1.3], [1.00, 0.0, 185, 2.3]], nk: [10.0, 6.7], tb: [7.5, 6.1], s10: [7.5, 3.7] },
-  ic6_l: { yo: 1.3010, ph: -32, ext: 2.0, dyc: -9.0, way: [[0.39, 5.4, 21, 3.5], [1.00, 0.0, 9, 1.7], [1.00, 0.0, -5, 2.5]], nk: [10.0, 7.5], tb: [7.3, 5.6], s10: [7.5, 3.7] },
-  ic6_r: { yo: 1.2985, ph: -47, ext: 2.0, dyc: -9.0, way: [[0.69, -1.7, 95, 1.9], [0.60, 4.3, 146, 1.6], [1.00, 0.0, 172, 1.3], [1.00, 0.0, 186, 2.4]], nk: [10.0, 6.9], tb: [7.4, 5.3], s10: [7.5, 3.7] },
-  ic7_l: { yo: 1.2910, ph: -30, ext: 5.0, dyc: -3.7, way: [[0.34, 1.3, 17, 2.7], [1.00, 0.0, -5, 2.8], [1.00, 0.0, -27, 6.5]], nk: [7.4, 7.5], tb: [5.3, 7.5], s10: [7.5, 3.6] },
-  ic7_r: { yo: 1.2846, ph: -55, ext: 2.0, dyc: -7.2, way: [[0.10, 2.5, 85, 1.8], [0.27, 2.3, 111, 1.3], [0.82, -0.1, 142, 1.4], [1.00, 0.0, 175, 1.5], [1.00, 0.0, 191, 2.7]], nk: [9.6, 7.5], tb: [6.5, 5.7], s10: [7.5, 3.5] },
-  ic8_l: { yo: 1.2644, ph: -28, ext: 4.6, dyc: -3.6, way: [[0.20, 0.7, 18, 3.0], [1.00, 0.0, 4, 1.9], [1.00, 0.0, -16, 3.7]], nk: [7.0, 7.5], tb: [5.0, 7.1], s10: [7.5, 3.4] },
-  ic8_r: { yo: 1.2597, ph: -64, ext: 8.0, dyc: -7.4, way: [[0.46, 0.2, 88, 1.9], [0.10, 0.9, 93, 1.5], [0.84, -0.3, 104, 1.4], [1.00, 0.0, 143, 1.3], [1.00, 0.0, 189, 2.2]], nk: [9.5, 7.3], tb: [6.8, 6.0], s10: [7.5, 3.5] },
-  ic9_l: { yo: 1.2374, ph: -25, ext: 6.1, dyc: -3.3, way: [[0.10, -0.5, 19, 3.0], [1.00, 0.0, -1, 2.0], [1.00, 0.0, -31, 6.9]], nk: [6.7, 7.5], tb: [5.0, 6.3], s10: [6.0, 4.6] },
-  ic9_r: { yo: 1.2305, ph: -62, ext: 5.5, dyc: -7.2, way: [[0.57, -0.8, 85, 3.0], [0.50, -0.3, 104, 1.9], [0.88, -0.5, 142, 1.4], [1.00, 0.0, 180, 2.0], [1.00, 0.0, 194, 3.1]], nk: [9.0, 7.5], tb: [5.9, 6.5], s10: [7.5, 3.3] },
-  ic10_l: { yo: 1.2073, ph: -21, ext: 5.7, dyc: -3.9, way: [[0.94, -0.2, 10, 1.8], [1.00, 0.0, -5, 1.6], [1.00, 0.0, -17, 2.6]], nk: [6.8, 7.5], tb: [5.0, 5.1], s10: [7.5, 3.1] },
-  ic10_r: { yo: 1.2044, ph: -70, ext: 4.7, dyc: -5.0, way: [[0.20, -0.3, 85, 3.4], [0.74, -0.6, 92, 2.4], [0.53, 0.0, 130, 1.5], [1.00, 0.0, 166, 1.3], [1.00, 0.0, 200, 2.7]], nk: [7.5, 7.5], tb: [5.0, 5.7], s10: [7.5, 3.2] },
-  ic11_l: { yo: 1.1749, ph: -11, ext: 2.5, dyc: -5.7, way: [[0.89, -0.3, 8, 1.6], [1.00, 0.0, -5, 1.6], [1.00, 0.0, -32, 4.2]], nk: [7.2, 7.5], tb: [5.7, 2.9], s10: [7.5, 1.5] },
-  ic11_r: { yo: 1.1761, ph: -63, ext: 6.2, dyc: -3.8, way: [[0.29, 1.6, 97, 1.5], [0.31, 1.6, 105, 1.5], [0.21, 0.9, 127, 1.7], [1.00, 0.0, 160, 1.4], [1.00, 0.0, 196, 1.8]], nk: [7.1, 7.5], tb: [5.7, 2.9], s10: [7.5, 1.5] },
+  ic3_l: { yo: 1.3620, ph: -27, ext: 2.0, dyc: -9.0, way: [[0.52, 5.7, 22, 3.5], [0.84, -2.4, 18, 2.6], [1.00, 0.0, -5, 1.9], [1.00, 0.0, -16, 3.7]], nk: [10.0, 4.0], tb: [6.9, 4.3], s10: [7.5, 3.4] },
+  ic3_r: { yo: 1.3620, ph: -63, ext: 3.3, dyc: -9.0, way: [[0.33, 5.7, 88, 2.8], [0.44, 3.4, 95, 2.0], [0.69, 2.2, 133, 1.8], [1.00, 0.0, 180, 2.2], [1.00, 0.0, 194, 4.1]], nk: [10.0, 4.6], tb: [6.9, 4.2], s10: [7.5, 3.4] },
+  ic4_l: { yo: 1.3505, ph: -25, ext: 2.0, dyc: -9.0, way: [[0.46, 1.5, 24, 3.5], [0.73, -1.9, 19, 2.3], [1.00, 0.0, -5, 2.2], [1.00, 0.0, -19, 4.9]], nk: [10.0, 3.5], tb: [6.6, 4.3], s10: [7.5, 3.8] },
+  ic4_r: { yo: 1.3485, ph: -70, ext: 2.0, dyc: -8.9, way: [[0.14, 8.0, 96, 2.1], [0.72, 0.8, 130, 1.4], [0.92, -0.9, 152, 1.3], [1.00, 0.0, 180, 2.0], [1.00, 0.0, 193, 3.7]], nk: [10.0, 4.0], tb: [6.6, 4.3], s10: [7.5, 3.8] },
+  ic5_l: { yo: 1.3422, ph: -22, ext: 2.8, dyc: -5.2, way: [[0.56, 1.3, 20, 3.4], [0.00, 3.5, 12, 2.1], [1.00, 0.0, -5, 2.9], [1.00, 0.0, -15, 4.3]], nk: [8.7, 5.1], tb: [6.4, 4.5], s10: [7.5, 3.7] },
+  ic5_r: { yo: 1.3422, ph: -73, ext: 5.9, dyc: -4.8, way: [[0.07, 3.5, 95, 2.3], [0.50, 1.9, 108, 1.9], [0.66, 1.6, 140, 1.6], [1.00, 0.0, 167, 1.5], [1.00, 0.0, 195, 4.0]], nk: [8.7, 5.7], tb: [6.4, 4.5], s10: [7.5, 3.7] },
+  ic6_l: { yo: 1.3193, ph: -21, ext: 2.3, dyc: -3.5, way: [[0.85, 0.3, 21, 3.3], [1.00, 0.0, 10, 1.9], [1.00, 0.0, -7, 2.9]], nk: [7.7, 6.8], tb: [6.6, 3.9], s10: [7.5, 3.7] },
+  ic6_r: { yo: 1.3170, ph: -73, ext: 2.0, dyc: -5.1, way: [[0.04, 1.5, 97, 2.6], [0.79, -0.1, 140, 1.4], [1.00, 0.0, 173, 1.5], [1.00, 0.0, 187, 2.6]], nk: [8.5, 7.5], tb: [6.6, 4.0], s10: [7.5, 3.7] },
+  ic7_l: { yo: 1.2939, ph: -23, ext: 2.0, dyc: -3.0, way: [[0.48, 0.2, 8, 2.0], [1.00, 0.0, -5, 2.6], [1.00, 0.0, -23, 5.4]], nk: [6.9, 7.5], tb: [5.6, 5.6], s10: [7.5, 3.7] },
+  ic7_r: { yo: 1.2904, ph: -71, ext: 6.6, dyc: -4.9, way: [[0.85, -0.5, 85, 3.2], [0.01, 0.9, 94, 2.3], [0.02, 1.2, 114, 1.9], [1.00, 0.0, 152, 1.4], [1.00, 0.0, 199, 4.5]], nk: [8.4, 7.1], tb: [6.2, 4.7], s10: [7.5, 3.6] },
+  ic8_l: { yo: 1.2662, ph: -17, ext: 2.0, dyc: -3.4, way: [[0.24, -0.3, 17, 2.6], [1.00, 0.0, -5, 2.3], [1.00, 0.0, -18, 3.9]], nk: [7.0, 7.5], tb: [5.6, 5.2], s10: [7.5, 3.6] },
+  ic8_r: { yo: 1.2620, ph: -70, ext: 7.0, dyc: -6.9, way: [[0.30, -0.6, 96, 2.1], [0.12, -0.5, 100, 1.8], [0.80, -0.4, 110, 1.6], [1.00, 0.0, 146, 1.3], [1.00, 0.0, 188, 2.1]], nk: [8.9, 5.5], tb: [6.2, 4.3], s10: [7.5, 3.5] },
+  ic9_l: { yo: 1.2387, ph: -16, ext: 2.5, dyc: -3.2, way: [[0.08, -1.6, 18, 2.9], [1.00, 0.0, 2, 1.9], [1.00, 0.0, -30, 6.4]], nk: [6.5, 7.5], tb: [5.0, 5.6], s10: [7.5, 3.3] },
+  ic9_r: { yo: 1.2344, ph: -71, ext: 4.6, dyc: -5.5, way: [[0.85, -1.5, 92, 3.0], [0.39, -1.3, 105, 2.3], [0.94, -1.1, 145, 1.5], [1.00, 0.0, 180, 1.9], [1.00, 0.0, 193, 2.9]], nk: [7.4, 7.3], tb: [5.0, 5.7], s10: [7.5, 3.4] },
+  ic10_l: { yo: 1.2084, ph: -24, ext: 4.9, dyc: -3.9, way: [[0.71, -0.5, 11, 1.5], [1.00, 0.0, -5, 1.6], [1.00, 0.0, -17, 2.6]], nk: [6.8, 7.5], tb: [5.0, 5.1], s10: [7.5, 3.1] },
+  ic10_r: { yo: 1.2036, ph: -70, ext: 2.8, dyc: -6.6, way: [[0.09, -1.1, 91, 2.9], [0.92, -0.9, 99, 2.1], [0.78, -0.5, 138, 1.6], [1.00, 0.0, 177, 1.5], [1.00, 0.0, 199, 2.9]], nk: [8.1, 6.9], tb: [5.0, 5.3], s10: [7.5, 3.5] },
+  ic11_l: { yo: 1.1751, ph: -15, ext: 2.0, dyc: -5.7, way: [[0.97, -0.2, 21, 2.6], [1.00, 0.0, -5, 1.6], [1.00, 0.0, -32, 4.2]], nk: [7.2, 7.5], tb: [5.7, 2.9], s10: [7.5, 1.5] },
+  ic11_r: { yo: 1.1761, ph: -58, ext: 2.3, dyc: -3.8, way: [[0.95, -0.3, 68, 3.5], [0.97, -0.4, 72, 2.4], [0.27, -2.2, 117, 2.4], [1.00, 0.0, 160, 1.4], [1.00, 0.0, 196, 1.8]], nk: [7.1, 7.5], tb: [5.7, 2.9], s10: [7.5, 1.5] },
 };
 /** Inward offset of the artery in the costal groove (mm), by rib: the smaller lower ribs need less. */
 const IC_IN: Record<number, number> = { 3: 5.0, 4: 5.0, 5: 5.0, 6: 5.0, 7: 4.9, 8: 4.8, 9: 4.6, 10: 4.5, 11: 4.6 };
@@ -209,8 +210,8 @@ function bodyAt(y: number, th: number, g: number): V3 {
 }
 /**
  * Posterior intercostal arteries III–XI, both sides. Each leaves the posterior wall of the descending
- * aorta (the right one medial to the left one; the upper ones close together at T6–T7, where the model's
- * descending aorta begins, and ascending to their spaces) and reaches the vertebral bodies. The left ones
+ * aorta (the right one medial to the left one; III–V close together just below the end of the arch at
+ * the T4–T5 disc, III and IV ascending to their spaces) and reaches the vertebral bodies. The left ones
  * run back on the left side of the bodies; the right ones cross the front of the bodies behind the
  * oesophagus and the thoracic duct, so they are the longer. Each passes medial to the sympathetic trunk
  * (between the trunk and the bone) below the ganglion of its vertebra and enters its space beside the
@@ -544,33 +545,65 @@ function veins(): Vessel[] {
 }
 
 // ───────────────────────────── pulmonary circulation ─────────────────────────────
+/**
+ * Pulmonary arteries and veins. The trunk bifurcates under the arch (T6, 3.4 cm below the carina, to
+ * the left and in front of it); the lung roots lie at T5–T7 (y ≈ 1.355–1.285), each with the usual
+ * order of its elements:
+ *  - right: the upper lobe bronchus is the highest (eparterial); the right pulmonary artery runs
+ *    level under the carina, behind the ascending aorta and the SVC and in front of the right main
+ *    bronchus / bronchus intermedius, to divide at the hilum into the truncus anterior (up in front of
+ *    the upper lobe bronchus) and the interlobar artery (down, lateral and behind the bronchus
+ *    intermedius into the lower lobe); the superior vein is the most anterior and lies below the
+ *    artery, the inferior vein is the lowest (T7) and behind it;
+ *  - left: the left pulmonary artery arches over the left main / upper lobe bronchus (the highest
+ *    element, in front of the left vagus), then descends behind the upper lobe bronchus and lateral
+ *    to the lower lobe bronchus; the superior vein lies in front of and below the bronchus, the
+ *    inferior vein lowest.
+ * The heart is fixed (its atrium lies low, T8), so the veins rise from their ostia (PV_IN) up and
+ * out to the hila.
+ */
+export const PULM = {
+  rpa: [[0.0255, 1.3315, 0.0300], [0.0090, 1.3335, 0.0215], [-0.0080, 1.3315, 0.0222], [-0.0225, 1.3295, 0.0210], [-0.0340, 1.3290, 0.0162]] as V3[],
+  rpaEnd: [-0.0420, 1.3285, 0.0125] as V3,
+  /** truncus anterior: up in front of the upper lobe bronchus */
+  rpaUp: [[-0.0445, 1.3400, 0.0170], [-0.0470, 1.3520, 0.0190], [-0.0500, 1.3680, 0.0160]] as V3[],
+  /** interlobar artery: down, lateral to and behind the bronchus intermedius, into the lower lobe */
+  rpaLow: [[-0.0480, 1.3170, 0.0020], [-0.0545, 1.3000, -0.0035], [-0.0625, 1.2810, -0.0065], [-0.0710, 1.2580, -0.0080]] as V3[],
+  /** up and back over the left main bronchus, in front of the left vagus, under the arch */
+  lpa: [[0.0410, 1.3375, 0.0275], [0.0435, 1.3445, 0.0150]] as V3[],
+  lpaTop: [0.0500, 1.3455, 0.0040] as V3,
+  /** down behind the upper lobe bronchus, lateral to the vagus, into the oblique fissure */
+  lpaDesc: [[0.0600, 1.3430, -0.0040]] as V3[],
+  lpaEnd: [0.0640, 1.3320, -0.0120] as V3,
+  /** apical and posterior branches: from the descending part up, behind B1+2, lateral to the vagus */
+  lpaUp: [[0.0660, 1.3560, -0.0100], [0.0700, 1.3700, -0.0160]] as V3[],
+  lpaLow: [[0.0670, 1.3150, -0.0190], [0.0690, 1.2950, -0.0250], [0.0710, 1.2720, -0.0280]] as V3[],
+  /** veins: hilar end first, then towards the atrium */
+  pvRs: [[-0.0510, 1.3000, 0.0275], [-0.0400, 1.2960, 0.0220], [-0.0290, 1.2860, 0.0165], [-0.0175, 1.2795, 0.0115]] as V3[],
+  pvRi: [[-0.0520, 1.2830, -0.0200], [-0.0400, 1.2790, -0.0130], [-0.0270, 1.2700, -0.0055], [-0.0150, 1.2600, -0.0010]] as V3[],
+  pvLs: [[0.0600, 1.3200, 0.0300], [0.0500, 1.3070, 0.0230], [0.0420, 1.2970, 0.0100], [0.0345, 1.2875, 0.0020]] as V3[],
+  pvLi: [[0.0520, 1.2840, -0.0220], [0.0425, 1.2775, -0.0125], [0.0345, 1.2700, -0.0045]] as V3[],
+};
 function pulmonary(): Vessel[] {
   const out: Vessel[] = [];
+  const P = PULM;
   const bif = PT_PTS[PT_PTS.length - 1];
   out.push(ves('pt', 'cardio_pt', 'pulm_art', [add(PV, mul(PVn, -0.002)), ...PT_PTS], PT_RADII, ['RV', 'rpa', 'lpa']));
-  // right pulmonary artery: under the arch, behind the ascending aorta and SVC, in front of the carina
-  // (it descends from the bifurcation to pass below the carina, over the roof of the left atrium)
-  const rpaEnd: V3 = [-0.0560, 1.3070, 0.0180];
-  out.push(ves('rpa', 'cardio_rpa', 'pulm_art',
-    [bif, [0.0240, 1.3160, 0.0330], [0.0060, 1.3015, 0.0255], [-0.0120, 1.2955, 0.0210], [-0.0300, 1.2955, 0.0195], [-0.0450, 1.3010, 0.0200], rpaEnd],
-    [0.0072, 0.0070, 0.0068, 0.0068, 0.0067, 0.0066, 0.0064], ['pt', 'rpa_up', 'rpa_low']));
-  out.push(ves('rpa_up', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0660, 1.3270, 0.0230], [-0.0740, 1.3450, 0.0250]], [0.0042, 0.0037, 0.0032], ['rpa']));
-  out.push(ves('rpa_low', 'cardio_pa_lobar', 'pulm_art', [rpaEnd, [-0.0700, 1.2980, 0.0170], [-0.0770, 1.2750, 0.0120], [-0.0820, 1.2520, 0.0060]], [0.0050, 0.0045, 0.0040, 0.0035], ['rpa']));
-  // left pulmonary artery arches over the left main bronchus, medial to the upper-lobe bronchus,
-  // and descends behind the lower-lobe bronchus
-  // (its proximal top is joined to the underside of the arch by the ≈ 1 cm ligamentum arteriosum,
-  // cardio.ts; the hook then drops over the bronchus and passes ≈ 4 mm behind its wall)
-  const lpaTop: V3 = [0.0545, 1.3365, 0.0010];
-  const lpaEnd: V3 = [0.0585, 1.3175, -0.0160];
-  out.push(ves('lpa', 'cardio_lpa', 'pulm_art', [bif, [0.0450, 1.3390, 0.0295], [0.0495, 1.3450, 0.0150], lpaTop, [0.0570, 1.3270, -0.0085], lpaEnd],
-    [0.0085, 0.0083, 0.0080, 0.0078, 0.0075, 0.0070], ['pt', 'lpa_up', 'lpa_low']));
-  out.push(ves('lpa_up', 'cardio_pa_lobar', 'pulm_art', [lpaTop, [0.0585, 1.3440, 0.0050], [0.0615, 1.3500, 0.0065]], [0.0045, 0.0040, 0.0036], ['lpa']));
-  out.push(ves('lpa_low', 'cardio_pa_lobar', 'pulm_art', [lpaEnd, [0.0610, 1.3060, -0.0270], [0.0640, 1.2880, -0.0330]], [0.0058, 0.0052, 0.0046], ['lpa']));
+  out.push(ves('rpa', 'cardio_rpa', 'pulm_art', [bif, ...P.rpa, P.rpaEnd],
+    [0.0072, 0.0071, 0.0070, 0.0069, 0.0068, 0.0067, 0.0065], ['pt', 'rpa_up', 'rpa_low']));
+  out.push(ves('rpa_up', 'cardio_pa_lobar', 'pulm_art', [P.rpaEnd, ...P.rpaUp], [0.0042, 0.0039, 0.0035, 0.0032], ['rpa']));
+  out.push(ves('rpa_low', 'cardio_pa_lobar', 'pulm_art', [P.rpaEnd, ...P.rpaLow], [0.0052, 0.0049, 0.0045, 0.0040, 0.0035], ['rpa']));
+  // (the proximal top of the left pulmonary artery is joined to the underside of the arch by the
+  // ≈ 1 cm ligamentum arteriosum, cardio.ts)
+  out.push(ves('lpa', 'cardio_lpa', 'pulm_art', [bif, ...P.lpa, P.lpaTop, ...P.lpaDesc, P.lpaEnd],
+    [0.0078, 0.0076, 0.0074, 0.0072, 0.0070, 0.0066], ['pt', 'lpa_up', 'lpa_low']));
+  out.push(ves('lpa_up', 'cardio_pa_lobar', 'pulm_art', [P.lpaDesc[0], ...P.lpaUp], [0.0040, 0.0036, 0.0032], ['lpa']));
+  out.push(ves('lpa_low', 'cardio_pa_lobar', 'pulm_art', [P.lpaEnd, ...P.lpaLow], [0.0058, 0.0054, 0.0050, 0.0046], ['lpa']));
   // four pulmonary veins from the hila into the left atrium
-  out.push(ves('pv_rs', 'cardio_pv_rs', 'pulm_veins', [[-0.0600, 1.2800, 0.0120], [-0.0450, 1.2800, 0.0105], [-0.0250, 1.2770, 0.0065], PV_IN.rs], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
-  out.push(ves('pv_ri', 'cardio_pv_ri', 'pulm_veins', [[-0.0580, 1.2640, 0.0000], [-0.0400, 1.2650, 0.0015], [-0.0220, 1.2630, 0.0020], PV_IN.ri], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
-  out.push(ves('pv_ls', 'cardio_pv_ls', 'pulm_veins', [[0.0640, 1.2840, 0.0100], [0.0500, 1.2840, 0.0100], PV_IN.ls], [0.0050, 0.0054, 0.0058], ['LA']));
-  out.push(ves('pv_li', 'cardio_pv_li', 'pulm_veins', [[0.0620, 1.2670, -0.0060], [0.0480, 1.2725, -0.0020], PV_IN.li], [0.0050, 0.0054, 0.0058], ['LA']));
+  out.push(ves('pv_rs', 'cardio_pv_rs', 'pulm_veins', [...P.pvRs, PV_IN.rs], [0.0050, 0.0053, 0.0055, 0.0057, 0.0058], ['LA']));
+  out.push(ves('pv_ri', 'cardio_pv_ri', 'pulm_veins', [...P.pvRi, PV_IN.ri], [0.0050, 0.0053, 0.0055, 0.0057, 0.0058], ['LA']));
+  out.push(ves('pv_ls', 'cardio_pv_ls', 'pulm_veins', [...P.pvLs, PV_IN.ls], [0.0050, 0.0053, 0.0055, 0.0057, 0.0058], ['LA']));
+  out.push(ves('pv_li', 'cardio_pv_li', 'pulm_veins', [...P.pvLi, PV_IN.li], [0.0050, 0.0054, 0.0056, 0.0058], ['LA']));
   return out;
 }
 

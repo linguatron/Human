@@ -9,8 +9,8 @@ import type { Poi } from '../anatomy/types';
 import { LAYERS } from '../anatomy/types';
 import type { AppState } from '../app/state';
 import type { FlyControls } from '../controls/FlyControls';
-import { evalInfo } from '../sdf/evalScalar';
-import type { V3 } from '../sdf/types';
+import { BELOW_SLACK, evalBelow, evalD, evalInfo } from '../sdf/evalScalar';
+import type { CNode, V3 } from '../sdf/types';
 import type { UI, UIActions } from '../ui/UI';
 import { storage } from '../ui/dom';
 import { BookmarkStore } from './bookmarks';
@@ -29,6 +29,33 @@ export interface SessionHost {
   teleport(poi: Poi): void;
 }
 
+/**
+ * Free space (rest space, m) with every solid layer shown and no x-ray — the walls of a tour
+ * (TourPlayer's TOUR_LAYERS), whatever the view on screen hides. The same min-query as
+ * AnatomyRuntime.freeRest (the last nearest layer first, the others only below the best so far), so it
+ * answers bit-identically to freeRest while all layers are shown.
+ */
+export function tourFree(anatomy: Anatomy): (x: number, y: number, z: number) => number {
+  const roots: CNode[] = [];
+  for (const id of LAYERS) {
+    const L = anatomy.layers[id];
+    if (L.solid && L.root) roots.push(L.geo ?? L.root);
+  }
+  let first = 0;
+  return (x, y, z) => {
+    const n = roots.length;
+    if (!n) return Infinity;
+    let best = evalD(roots[first], x, y, z), win = first;
+    for (let i = 0; i < n; i++) {
+      if (i === first) continue;
+      const d = evalBelow(roots[i], x, y, z, best + BELOW_SLACK);
+      if (d < best) { best = d; win = i; }
+    }
+    first = win;
+    return best;
+  };
+}
+
 type SessionActions = Pick<UIActions,
   'getTours' | 'warmTours' | 'startTour' | 'stopTour' | 'pauseTour' | 'nextStop' | 'setTourSpeed' | 'setTourVoice' |
   'activeTourId' | 'getBookmarks' | 'saveBookmark' | 'goBookmark' | 'renameBookmark' | 'deleteBookmark' | 'viewLink'>;
@@ -42,6 +69,7 @@ export class TourSession {
   constructor(private readonly host: SessionHost) {
     const A = host.anatomy;
     const info = { d: 0, tid: 0, lid: 0 };
+    const freeAll = tourFree(A);
     this.resolver = new RouteResolver({
       paths: A.paths,
       pois: host.pois,
@@ -52,8 +80,9 @@ export class TourSession {
         return info.d < 0 ? A.labels[info.lid]?.key ?? null : null;
       },
       // routes are rest-space paths: the rest anatomy's free space (physiology animation moves only
-      // what is drawn; FlightModel keeps colliding with the drawn walls)
-      free: (x, y, z) => host.runtime.freeRest(x, y, z),
+      // what is drawn; FlightModel keeps colliding with the drawn walls). The duration estimate is the
+      // flight with the tour's walls (all layers), whatever the view shows when the list is opened.
+      free: freeAll,
     });
     this.player = new TourPlayer({
       controls: host.controls,
@@ -62,6 +91,9 @@ export class TourSession {
       // the autopilot's size cap and the leg-start teleports sample the rest-space path: rest free space
       // (the drawn free space at a rest point is meaningless while the walls breathe and beat)
       free: (x, y, z) => host.runtime.freeRest(x, y, z),
+      // the leg-start teleports are computed under the layers of the view before (a stop may hide the skin
+      // and the bones): they are sized with the tour's own walls, the layers the teleport restores
+      freeAll,
       teleport: (t) => host.teleport({
         id: 'tour', name: t.name, group: 'outside', pos: t.pos, look: t.look, scale: t.scale, layers: t.layers, xray: t.xray,
       }),

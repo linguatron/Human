@@ -44,6 +44,12 @@ export interface TourHost {
   readonly resolver: RouteResolver;
   /** Free space at a point (visible solid layers), m. */
   free(x: number, y: number, z: number): number;
+  /**
+   * Free space at a point with every tour layer shown (TOUR_LAYERS: all solid layers, no x-ray), m.
+   * The path-leg teleports are sized with it: they are computed before the jump, while the layers of
+   * the view before (e.g. a stop that hides the skin and the bones) are still on screen.
+   */
+  freeAll(x: number, y: number, z: number): number;
   /** Fade-teleport; the player waits while controls.teleporter is busy. */
   teleport(t: TourTeleport): void;
   /** A dialog is open (the tour holds). */
@@ -435,10 +441,15 @@ export class TourPlayer {
     this.host.teleport(t);
   }
 
+  /**
+   * The teleport onto a path point: observer size autoFill × the free space there, view along the path
+   * (3 sizes ahead) or at `own`. Sized with TOUR_LAYERS (host.freeAll), the layers the pose restores —
+   * not with the layers of the view on screen while it is computed.
+   */
   private poseAt(leg: PathLeg, s: number, name: string, own?: V3): TourTeleport {
     const sp = leg.spline;
     const p = sp.pointAt(s, [0, 0, 0]);
-    const f = this.host.free(p[0], p[1], p[2]);
+    const f = this.host.freeAll(p[0], p[1], p[2]);
     const scale = Math.min(TOUR_MAX_SCALE, Math.max(DEFAULT_PILOT.minScale, DEFAULT_PILOT.autoFill * (Number.isFinite(f) && f > 0 ? f : 0.001)));
     const ahead = s + Math.max(3 * scale, 0.002);
     let look: V3;

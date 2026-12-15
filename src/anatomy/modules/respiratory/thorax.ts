@@ -455,11 +455,44 @@ function heartEnvelope(): SdfNode {
 /** Bottom of the subcarinal space kept free of lung (above the roof of the left atrium). */
 const SUBCARINAL: V3 = [0, 1.318, 0.004];
 
+/**
+ * Lung roots (the bronchi and the pulmonary vessels between the mediastinum and the lungs, with the
+ * hilar lymph nodes and fat), T5–T7: the right one from the upper lobe bronchus (y ≈ 1.345) down to
+ * the inferior pulmonary vein (≈ 1.29); the left one a little higher, under the arching left pulmonary
+ * artery (Lup: between it and the bronchus).
+ */
+export const ROOT = {
+  R: { c: [-0.030, 1.320, 0.002] as V3, r: [0.012, 0.026, 0.018] as V3 },
+  L: { c: [0.038, 1.322, 0.000] as V3, r: [0.012, 0.024, 0.018] as V3 },
+  Lup: { c: [0.046, 1.338, 0.010] as V3, r: [0.010, 0.010, 0.014] as V3 },
+};
+/** Middle mediastinum above the left atrium, below the right pulmonary artery (see mediastinum()). */
+export const MID = { c: [0.011, 1.303, 0.016] as V3, r: [0.023, 0.022, 0.024] as V3 };
+/** Left pulmonary ligament / para-oesophageal space below the left root (see mediastinum()). */
+export const LIG_L = { c: [0.024, 1.290, -0.016] as V3, r: [0.012, 0.026, 0.013] as V3 };
+
+/**
+ * Centreline of the arch and the descending aorta, VESSELS.aorta [3]–[8] sampled on the Catmull-Rom curve
+ * the vessel is built on (cardio/vessels.ts): the control polygon cuts across the bends of the arch, so a
+ * keep-out on it alone let the left upper lobe into the wall at the top of the posterior limb.
+ */
+function aortaCurve(): V3[] {
+  return catmullRom(VESSELS.aorta, 3).slice(9, 25);
+}
+
 function mediastinum(m: number): SdfNode {
   const caps = (pts: V3[], r: number) => S.union(...pts.slice(1).map((p, i) => S.capsule(pts[i], p, r)));
   return S.smooth(0.012,
     S.offset(heartEnvelope(), m),
-    caps(VESSELS.aorta, VESSELS.aortaRadius + 0.002 + m),
+    // the aorta on its control polygon (its reserved corridor, landmarks.ts CORRIDORS) and, over the arch
+    // and the descending aorta (the aortic impression of the left lung), on the curve itself, in ONE
+    // hard union: two equal capsules as separate members of the smooth union add k/4 = 3 mm to the
+    // keep-out (which kept the left lung ≈ 7.5 mm off the aorta instead of ≈ 4.5)
+    S.union(caps(VESSELS.aorta, VESSELS.aortaRadius + 0.002 + m), caps(aortaCurve(), VESSELS.aortaRadius + 0.002 + m)),
+    // the left vagus on the left side of the arch and down behind the root (nervous/nerves.ts
+    // vagi()) lies on the aorta under the mediastinal pleura: the left upper lobe stays lateral to it
+    // (blended with the arch, no lung slips in between the nerve and the aortic wall)
+    caps([[0.0402, 1.3927, 0.0057], [0.0500, 1.3794, 0.0023], [0.0498, 1.3557, -0.0069], [0.0420, 1.3300, -0.0160]], 0.0015 + m / 2),
     caps(VESSELS.svc, 0.0105 + m),
     caps([...VESSELS.ivc.slice(2), IVC_IN], 0.0125 + m),
     caps([VESSELS.svc[VESSELS.svc.length - 1], SVC_IN], 0.0105 + m),
@@ -476,12 +509,21 @@ function mediastinum(m: number): SdfNode {
     // aorta (the left vagus on its way to the oesophageal plexus, bronchial vessels, lymph nodes): the
     // left lung stays lateral to the aorta here (without it a loose wedge of lung was left in the gap)
     S.ellipsoid([0.022, 1.326, -0.017], [0.006 + m, 0.009 + m, 0.007 + m]),
+    // …and above it, under the arch: behind the left main bronchus, in front of the beginning of the
+    // descending aorta at T4–T5 (left recurrent laryngeal nerve, tracheobronchial lymph nodes): the left
+    // upper lobe stays lateral to the aorta here too
+    S.ellipsoid([0.025, 1.351, -0.017], [0.010 + m, 0.012 + m, 0.010 + m]),
     // posterior mediastinum medial to the descending aorta, between it, the oesophagus and the vertebral
     // bodies (thoracic duct, hemiazygos veins, the posterior intercostal arteries on their way to the
     // spine): the left pleura turns off the aorta, so the left lung stays lateral to it (without this a
-    // thin sheet of the left lobes hung down between the oesophagus and the aorta from T5 to T10)
-    caps([[0.012, 1.352, -0.042], [0.011, 1.330, -0.045], [0.010, 1.260, -0.047], [0.008, 1.180, -0.043]], 0.008 + m),
-    caps([[0.019, 1.352, -0.052], [0.017, 1.330, -0.054], [0.015, 1.260, -0.056]], 0.005 + m),
+    // thin sheet of the left lobes hung down between the oesophagus and the aorta from T5 to T10); from
+    // the end of the arch at the T4–T5 disc down
+    caps([[0.013, 1.368, -0.038], [0.012, 1.352, -0.042], [0.011, 1.330, -0.045], [0.010, 1.260, -0.047], [0.008, 1.180, -0.043]], 0.008 + m),
+    caps([[0.020, 1.366, -0.049], [0.019, 1.352, -0.052], [0.017, 1.330, -0.054], [0.015, 1.260, -0.056]], 0.005 + m),
+    // …and in front of it below the left root, between the aorta and the oesophagus (para-oesophageal
+    // lymph nodes, the posterior attachment of the left pulmonary ligament): the left lower lobe lies on
+    // the anterolateral surface of the aorta but does not wrap round it towards the oesophagus
+    caps([[0.031, 1.316, -0.027], [0.030, 1.268, -0.028]], 0.002 + m),
     // transverse pericardial sinus between the pulmonary trunk, the ascending aorta, the right pulmonary
     // artery and the left auricle (a closed pocket: a speck of lung used to be left in it)
     S.ellipsoid([0.018, 1.294, 0.039], [0.003 + m, 0.003 + m, 0.003 + m]),
@@ -500,10 +542,29 @@ function mediastinum(m: number): SdfNode {
     // heads and necks of the ribs, transverse processes beside the vertebral bodies
     spineColumn(0.026 + m, 7, 19, -0.026),
     // roots of the lungs (bronchi + pulmonary vessels leave the mediastinum here)
-    S.ellipsoid([-0.034, 1.294, 0.002], [0.021, 0.030, 0.024]),
-    S.ellipsoid([0.037, 1.297, -0.006], [0.022, 0.030, 0.024]),
+    S.ellipsoid(ROOT.R.c, ROOT.R.r),
+    // between the superior vena cava, the ascending aorta, the right pulmonary artery above and the
+    // right superior pulmonary vein below (pericardial reflection, fat): a loose piece of the middle
+    // lobe was left here
+    S.ellipsoid([-0.016, 1.303, 0.020], [0.010, 0.016, 0.012]),
+    // …and behind it, in front of the bronchus intermedius above the left atrium (subcarinal fat)
+    S.ellipsoid([-0.014, 1.303, 0.003], [0.008, 0.007, 0.006]),
+    S.ellipsoid(ROOT.L.c, ROOT.L.r),
     // left hilum between the arching left pulmonary artery and the main bronchus (lymph nodes, fat)
-    S.ellipsoid([0.044, 1.322, 0.012], [0.014, 0.016, 0.022]),
+    S.ellipsoid(ROOT.Lup.c, ROOT.Lup.r),
+    // middle mediastinum between the roof of the left atrium and the right pulmonary artery / carina,
+    // behind the ascending aorta and the pulmonary trunk (transverse and oblique pericardial sinuses,
+    // the pericardial reflection over the pulmonary veins, inferior tracheobronchial nodes): no lung
+    // wraps in here from either side (it did once the roots had risen to T5–T7)
+    S.ellipsoid(MID.c, MID.r),
+    // left pulmonary ligament and the para-oesophageal space below the left root, between the
+    // oesophagus, the descending aorta and the left atrium (para-oesophageal lymph nodes): the left
+    // lower lobe stays lateral to it
+    S.ellipsoid(LIG_L.c, LIG_L.r),
+    // aortopulmonary window under the arch, between the origins of the right and left pulmonary arteries
+    // and in front of the left main bronchus (ligamentum arteriosum, left recurrent laryngeal nerve,
+    // lymph nodes): a speck of the left upper lobe was left here
+    S.ellipsoid([0.028, 1.347, 0.020], [0.009, 0.007, 0.009]),
     // pericardium (oblique sinus) between the back of the heart and the oesophagus: no lung in front of it
     S.ellipsoid([0.0140, 1.2300, -0.0050], [0.0160, 0.0320, 0.0080]),
   );
@@ -529,26 +590,33 @@ function plane3(a: V3, b: V3, c: V3, up: V3): { n: V3; p: V3 } {
 
 /**
  * Fissure planes (n points to the upper / anterior lobe side).
- * Oblique fissures: through the hilum (right: J, the front of the hilum where the horizontal fissure
- * meets it), the mid-axillary line at about the level of the hilum (M, ≈ 5th rib) and the inferior
- * border in front near the midclavicular line (≈ 6th–7th costal cartilage). Behind they rise to the
- * posterior border at ≈ T3–T4; seen from the front they run from
- * lateral-high to medial-low, so in front of the lung the lower lobe shows only as a lateral strip
- * near the base, and the anterior-inferior part next to the heart belongs to the middle lobe (right)
- * or to the lingula of the upper lobe (left, at the cardiac notch).
- * Right horizontal fissure: through J and M and forward to the anterior border at the 4th costal
- * cartilage, nearly level (rising a little to the front): the middle lobe is the anterior-inferior
- * wedge between the two fissures.
- * (The former oblique planes leaned laterally — through the hilum and a low lateral point — so in front
- * they ran from medial-high to lateral-low: the lower lobe lay against the heart, the middle lobe was a
- * lateral wedge and the horizontal fissure never met the oblique one.)
+ * Oblique fissures: from the posterior border at ≈ T4–T5 (Q) down and forwards behind the hilum and
+ * round its lower border to the inferior border in front near the midclavicular line (≈ 6th costal
+ * cartilage, P3), crossing the mid-axillary line in the 5th intercostal space (M). A plane cannot pass
+ * behind the hilum and reach both ends, so each is folded along a line through M: a posterior plane
+ * through Jb (just behind the root, so the superior segment of the lower lobe lies right behind it),
+ * M and Q, and an anterior plane through Jf (at the lower front of the root), M and P3; the lower lobe
+ * lies below both. Seen from the front they run from lateral-high to medial-low, so in front of the
+ * lung the lower lobe shows only as a lateral strip near the base, and the anterior-inferior part next
+ * to the heart belongs to the middle lobe (right) or to the lingula of the upper lobe (left, at the
+ * cardiac notch).
+ * Right horizontal fissure: from the front of the root (JH) through M and forward to the anterior
+ * border at the 4th costal cartilage (A), nearly level (rising a little to the front): the middle lobe
+ * is the anterior-inferior wedge between the two fissures.
+ * All three fissures of the right lung meet the root, where the lobar bronchi enter their lobes.
  */
-/** Right fissure junction: J at the front-top of the hilum, M at the mid-axillary line (5th rib). */
-const FJ = { R: [-0.056, 1.280, -0.004] as V3, M: [-0.122, 1.308, -0.010] as V3 };
+const FJ = {
+  R: { f: [-0.045, 1.288, 0.006] as V3, b: [-0.040, 1.322, -0.016] as V3, h: [-0.040, 1.312, 0.012] as V3, M: [-0.122, 1.292, -0.010] as V3,
+    P: [-0.050, 1.204, 0.076] as V3, Q: [-0.045, 1.362, -0.085] as V3, A: [-0.020, 1.326, 0.080] as V3 },
+  L: { f: [0.052, 1.290, 0.004] as V3, b: [0.048, 1.326, -0.016] as V3, M: [0.122, 1.285, -0.014] as V3,
+    P: [0.045, 1.180, 0.075] as V3, Q: [0.050, 1.372, -0.085] as V3 },
+};
 const FISSURE = {
-  obliqueR: plane3(FJ.R, FJ.M, [-0.050, 1.204, 0.076], [0, 1, 0.5]),
-  horizontalR: plane3(FJ.R, FJ.M, [-0.020, 1.326, 0.080], [0, 1, 0]),
-  obliqueL: plane3([0.055, 1.290, -0.008], [0.122, 1.296, -0.014], [0.045, 1.180, 0.075], [0, 1, 0.5]),
+  obliqueRf: plane3(FJ.R.f, FJ.R.M, FJ.R.P, [0, 1, 0.5]),
+  obliqueRb: plane3(FJ.R.b, FJ.R.M, FJ.R.Q, [0, 1, 0.5]),
+  horizontalR: plane3(FJ.R.h, FJ.R.M, FJ.R.A, [0, 1, 0]),
+  obliqueLf: plane3(FJ.L.f, FJ.L.M, FJ.L.P, [0, 1, 0.5]),
+  obliqueLb: plane3(FJ.L.b, FJ.L.M, FJ.L.Q, [0, 1, 0.5]),
 };
 /** Width of the fissure gaps; the lobe edges along them are rounded by FISSURE_ROUND. */
 const GAP = 0.0022;
@@ -601,14 +669,29 @@ function lungBody(side: 1 | -1): SdfNode {
   );
 }
 
-/** Which lung each lobe belongs to and the fissure half-spaces that cut it out of that lung. */
-export const LOBES: { id: LobeId; side: 1 | -1; cuts: HalfSpace[] }[] = [
-  { id: 'ru', side: -1, cuts: [above(FISSURE.obliqueR), above(FISSURE.horizontalR)] },
-  { id: 'rm', side: -1, cuts: [above(FISSURE.obliqueR), below(FISSURE.horizontalR)] },
-  { id: 'rl', side: -1, cuts: [below(FISSURE.obliqueR)] },
-  { id: 'lu', side: 1, cuts: [above(FISSURE.obliqueL)] },
-  { id: 'll', side: 1, cuts: [below(FISSURE.obliqueL)] },
+/**
+ * Which lung each lobe belongs to and the fissure half-spaces that cut it out of that lung: inside all
+ * of `cuts` and, if given, inside at least one of `anyOf` (above the folded oblique fissure).
+ */
+export const LOBES: { id: LobeId; side: 1 | -1; cuts: HalfSpace[]; anyOf?: HalfSpace[] }[] = [
+  { id: 'ru', side: -1, cuts: [above(FISSURE.horizontalR)], anyOf: [above(FISSURE.obliqueRf), above(FISSURE.obliqueRb)] },
+  { id: 'rm', side: -1, cuts: [below(FISSURE.horizontalR)], anyOf: [above(FISSURE.obliqueRf), above(FISSURE.obliqueRb)] },
+  { id: 'rl', side: -1, cuts: [below(FISSURE.obliqueRf), below(FISSURE.obliqueRb)] },
+  { id: 'lu', side: 1, cuts: [], anyOf: [above(FISSURE.obliqueLf), above(FISSURE.obliqueLb)] },
+  { id: 'll', side: 1, cuts: [below(FISSURE.obliqueLf), below(FISSURE.obliqueLb)] },
 ];
+
+/** Signed distance (a lower bound outside) of p to the lobe's half-space cuts (negative inside). */
+export function lobeCut(l: { cuts: HalfSpace[]; anyOf?: HalfSpace[] }, p: V3): number {
+  let d = -Infinity;
+  for (const c of l.cuts) d = Math.max(d, dot(p, c.n) - c.o);
+  if (l.anyOf) {
+    let e = Infinity;
+    for (const c of l.anyOf) e = Math.min(e, dot(p, c.n) - c.o);
+    d = Math.max(d, e);
+  }
+  return d;
+}
 
 /** Whole right (-1) / left (+1) lung before the fissures are cut (no tissue tags). */
 export function lungShape(side: 1 | -1): SdfNode {
@@ -656,8 +739,9 @@ export function lungLobes(): { id: LobeId; node: SdfNode }[] {
     [-1]: S.subtract(lungBody(-1), costalImpressions(-1), GROOVE.blend),
     [1]: S.subtract(lungBody(1), costalImpressions(1), GROOVE.blend),
   } as Record<1 | -1, SdfNode>;
-  return LOBES.map(({ id, side, cuts }) => ({
+  return LOBES.map(({ id, side, cuts, anyOf }) => ({
     id,
-    node: S.tag(S.smoothInter(FISSURE_ROUND, body[side], ...cuts.map((h) => S.plane(h.n, h.o))), 'lung', LOBE_LABEL[id]),
+    node: S.tag(S.smoothInter(FISSURE_ROUND, body[side], ...cuts.map((h) => S.plane(h.n, h.o)),
+      ...(anyOf ? [S.union(...anyOf.map((h) => S.plane(h.n, h.o)))] : [])), 'lung', LOBE_LABEL[id]),
   }));
 }

@@ -28,7 +28,8 @@ const FULL: Record<ComponentId, Drive[]> = {
   arteries: [{ ...D0, ao: 1 }],
   eso: [0, 0.08, 0.16, 0.24, ESO_LEN].map((s) => ({ ...D0, ew: s, ea: ESO_AMP })),
   stomach: [0, 0.03, 0.06, STO_LEN].map((s) => ({ ...D0, sw: s, sa: 0.5 })),
-  valves: [{ ...D0, so: 1 }],
+  // glass: the semilunar cusps open, the AV leaflets close
+  valves: [{ ...D0, so: 1 }, { ...D0, avc: 1 }],
 };
 /** Everything at once (systole + inspiration + both waves + open cusps). */
 const ALL: Drive = { cv: 1, ca: 1, bd: 1, ao: 1, br: 1, avc: 1, so: 1, ew: 0.3, ea: ESO_AMP, sw: 0.06, sa: 0.5, m: 1 };

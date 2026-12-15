@@ -214,13 +214,15 @@ function thoraxGroups(): Group[] {
     { l: 'lym_nodes_tracheobronchial', seeds: [
       S1(0.001, 1.341, 0.002, 0.005, 0.0035, 0.0025, 0.006, [1, 0, 0]),         // inferior (subcarinal), under the carina
       S1(-0.013, 1.370, 0.027, 0.0042, 0.00294, 0.0021, 0.003),                // right superior, in front of the lower trachea
-      S1(0.015, 1.359, 0.000, 0.0032, 0.00225, 0.0016, 0.002, [0, 1, 0]),     // left superior: tracheobronchial angle under the arch
+      S1(0.015, 1.359, 0.000, 0.0025, 0.00175, 0.00125, 0.002, [0, 1, 0]),    // left superior: tracheobronchial angle under the arch
       S1(-0.0180, 1.3813, 0.0246, 0.0035, 0.00245, 0.00175, 0.002),            // right paratracheal
     ] },
     { l: 'lym_nodes_bronchopulmonary', seeds: [
       // hilar: at the divisions of the main bronchi into the lobar bronchi
-      SB([-0.052, 1.322, -0.020, -0.026, 1.346, 0.012], 0.0035), SB([-0.050, 1.290, -0.024, -0.030, 1.322, 0.012], 0.0032),
-      SB([0.034, 1.312, -0.020, 0.058, 1.336, 0.006], 0.0035), SB([0.036, 1.284, -0.012, 0.062, 1.312, 0.012], 0.0032),
+      // (right: the upper lobe bronchus / bronchus intermedius, then the middle / lower lobe bronchi;
+      //  left: under the arching pulmonary artery at the upper / lower lobe bronchi, then the basal trunk)
+      SB([-0.050, 1.324, -0.020, -0.026, 1.334, 0.012], 0.0035), SB([-0.050, 1.294, -0.024, -0.028, 1.324, 0.012], 0.0032),
+      SB([0.034, 1.314, -0.018, 0.058, 1.340, 0.008], 0.0035), SB([0.038, 1.288, -0.016, 0.062, 1.316, 0.012], 0.0032),
     ] },
     { l: 'lym_nodes_mediastinal', seeds: [
       S1(-0.024, 1.378, 0.054, 0.0035, 0.0025, 0.0018, 0.008), // anterior, by the brachiocephalic veins

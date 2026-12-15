@@ -6,12 +6,18 @@
  *    and glides through the nasal cavity (not skimming the floor) to the nasopharynx;
  *  - the frontal sinus is ≥ 10 mm deep (front → back) with ≥ 1.5 mm of bone on both tables;
  *  - the frontonasal duct opens lateral to the middle concha, below its body (middle meatus);
- *  - the choanae are two oval openings (≈ 12 × 17 mm) separated by the free edge of the vomer;
+ *  - the choanae are two oval openings (≈ 13 × 24 mm) separated by the free edge of the vomer;
  *  - the trachea is ≈ 11 cm long and divides at the T4–T5 disc; the right main bronchus is short,
  *    wide and steep, the left one long, narrow and oblique, passing under the arch of the aorta; the
  *    corridors follow them; the oesophagus lies behind the trachea without touching its lumen;
+ *  - the lobar bronchi are short (right upper ≈ 1 cm, intermedius ≈ 2 cm, middle 1–2 cm, left upper
+ *    1–1.5 cm), B6 leaves each lower lobe bronchus backwards at once, the basal trunks are 1–1.5 cm;
+ *    lobar bronchi are 8–10 mm wide, segmental 5–6 mm; the roots lie at T5–T7 with the right upper lobe
+ *    bronchus above the artery, the veins in front and below, the left artery arching highest;
  *  - the lungs' mediastinal surfaces, moulded round the airway and its neighbours, leave no loose piece
- *    of a lobe in the mediastinum (each lobe is one piece around the roots).
+ *    of a lobe in the mediastinum (each lobe is one piece around the roots), do not wrap into the
+ *    middle mediastinum above the left atrium, the para-oesophageal space below the left root or the
+ *    aortopulmonary window, and keep ≥ 1.5 mm from the thoracic lymph nodes.
  * Values in metres; the anatomy is built once from the four modules involved.
  */
 import { describe, it, expect } from 'vitest';
@@ -22,8 +28,10 @@ import { skeletonModule } from '../src/anatomy/modules/skeleton';
 import { digestiveModule } from '../src/anatomy/modules/digestive';
 import { NOSE, CHOANA } from '../src/anatomy/modules/respiratory/nose';
 import { TRACHEA, TRACHEA_DIR } from '../src/anatomy/modules/respiratory/trachea';
-import { buildTree } from '../src/anatomy/modules/respiratory/bronchi';
+import { buildTree, forEachBranch, type Branch } from '../src/anatomy/modules/respiratory/bronchi';
+import { PULM } from '../src/anatomy/modules/cardio/vessels';
 import { lungLobes } from '../src/anatomy/modules/respiratory/thorax';
+import { NODES as LYMPH_NODES } from '../src/anatomy/modules/lymphatic/placed';
 import { compile } from '../src/sdf/compile';
 import { FRONTAL_SINUS, AIRWAY, VERTEBRAE, VESSELS, CORRIDORS, CLEARANCE, TORSO } from '../src/anatomy/landmarks';
 import { ESOPHAGUS, ESOPHAGUS_R } from '../src/anatomy/modules/digestive/layout';
@@ -33,6 +41,7 @@ import { PathSpline } from '../src/tours/spline';
 import { FlightModel, type FlightSettings, type MoveInput } from '../src/controls/FlightModel';
 import { LAYERS } from '../src/anatomy/types';
 import type { Box, CNode, V3 } from '../src/sdf/types';
+import { cellField } from './lib/cellPrune';
 
 const A = buildAnatomy([bodyModule, respiratoryModule, skeletonModule, digestiveModule]);
 const HEAD_BOX: Box = [-0.04, 1.44, -0.04, 0.04, 1.70, 0.14];
@@ -159,7 +168,8 @@ describe('choanae', () => {
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       for (let x = 0; x <= 0.02; x += 0.0001) if (open(s * x, y)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
       for (let yy = 1.575; yy <= 1.625; yy += 0.0001) if (open(s * CHOANA.c[0], yy)) { y0 = Math.min(y0, yy); y1 = Math.max(y1, yy); }
-      // ≈ 12 mm wide, ≈ 17 mm high (taller than wide), ≥ 0.8 mm of vomer on each side of the midline
+      // ≈ 13 mm wide, ≈ 24 mm high (taller than wide; sizes: tests/choanae.test.ts), ≥ 0.8 mm of vomer
+      // on each side of the midline
       expect(x1 - x0).toBeGreaterThan(0.010);
       expect(x1 - x0).toBeLessThan(0.0145);
       expect(y1 - y0).toBeGreaterThan(x1 - x0 + 0.003);
@@ -263,12 +273,99 @@ describe('trachea and main bronchi', () => {
   });
 });
 
+describe('lung roots: lobar and segmental bronchi, hilar vessels', () => {
+  const T = buildTree();
+  const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
+  const L = (b: Branch) => len(sub(b.b, b.a));
+  const lobar = (b: Branch, lobe: string) => b.kids.find((k) => k.label === 'resp_bronchus_lobar' && k.lobe === lobe)!;
+  const segs = (b: Branch) => b.kids.filter((k) => k.label === 'resp_bronchus_segmental').map((k) => k.seg).sort();
+  const all: Branch[] = [];
+  forEachBranch(T.right, (b) => { all.push(b); });
+  forEachBranch(T.left, (b) => { all.push(b); });
+
+  it('right: upper lobe bronchus ≈ 1 cm → B1–B3, intermedius ≈ 2 cm, middle lobe 1–2 cm → B4, B5, lower lobe B6 at once, basal trunk 1–1.5 cm → B7–B10', () => {
+    const rul = lobar(T.right, 'ru'), bi = T.right.kids.find((k) => k.label === 'resp_bronchus_intermedius')!;
+    expect(L(rul)).toBeGreaterThan(0.008);
+    expect(L(rul)).toBeLessThan(0.014);
+    expect(segs(rul)).toEqual(['B1', 'B2', 'B3']);
+    expect(L(bi)).toBeGreaterThan(0.018);
+    expect(L(bi)).toBeLessThan(0.024);
+    const rml = lobar(bi, 'rm'), rll = lobar(bi, 'rl');
+    expect(L(rml)).toBeGreaterThan(0.01);
+    expect(L(rml)).toBeLessThan(0.02);
+    expect(segs(rml)).toEqual(['B4', 'B5']);
+    // B6 leaves the back of the lower lobe bronchus within 1 cm of its origin (opposite the middle lobe
+    // bronchus); the rest continues as the basal trunk
+    expect(L(rll)).toBeLessThan(0.01);
+    const b6 = rll.kids.find((k) => k.seg === 'B6')!, basal = lobar(rll, 'rl');
+    expect(b6.b[2] - b6.a[2]).toBeLessThan(-0.5 * L(b6));
+    expect(L(basal)).toBeGreaterThan(0.01);
+    expect(L(basal)).toBeLessThan(0.015);
+    expect(segs(basal)).toEqual(['B10', 'B7', 'B8', 'B9']);
+  });
+
+  it('left: upper lobe bronchus 1–1.5 cm → upper division (B1+2, B3) and lingula (B4, B5); lower lobe B6 at once, then the basal trunk → B7+8, B9, B10', () => {
+    const lul = lobar(T.left, 'lu'), lll = lobar(T.left, 'll');
+    expect(L(lul)).toBeGreaterThan(0.01);
+    expect(L(lul)).toBeLessThan(0.015);
+    const [a, b] = lul.kids;
+    expect([segs(a), segs(b)].map((s) => s.join()).sort()).toEqual(['B1+2,B3', 'B4,B5']);
+    expect(L(lll)).toBeLessThan(0.0105);
+    const b6 = lll.kids.find((k) => k.seg === 'B6')!, basal = lobar(lll, 'll');
+    expect(b6.b[2] - b6.a[2]).toBeLessThan(-0.5 * L(b6));
+    expect(L(basal)).toBeGreaterThan(0.01);
+    expect(L(basal)).toBeLessThan(0.015);
+    expect(segs(basal)).toEqual(['B10', 'B7+8', 'B9']);
+  });
+
+  it('the bronchi taper: lobar 8–10 mm wide, segmental 5–6 mm; every segment has its own tree', () => {
+    const lob = all.filter((b) => b.label === 'resp_bronchus_lobar'), seg = all.filter((b) => b.label === 'resp_bronchus_segmental');
+    expect(lob.length).toBe(9);
+    expect(seg.length).toBe(18);
+    for (const b of lob) { expect(2 * b.r, b.lobe).toBeGreaterThanOrEqual(0.008 - 1e-9); expect(2 * b.r, b.lobe).toBeLessThanOrEqual(0.010 + 1e-9); }
+    for (const b of seg) {
+      expect(2 * b.r, b.seg).toBeGreaterThanOrEqual(0.005 - 1e-9);
+      expect(2 * b.r, b.seg).toBeLessThanOrEqual(0.006 + 1e-9);
+      expect(b.tips, `${b.lobe} ${b.seg}`).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  it('the roots lie at T5–T7 in their order: right upper lobe bronchus above the artery, veins in front and below, the inferior vein lowest; the left artery arching highest', () => {
+    const T5 = VERTEBRAE[11], T8 = VERTEBRAE[14];
+    expect(T5.name).toBe('T5');
+    const top = T5.c[1] + T5.h, bottom = T8.c[1] - T8.h;
+    const ys = (pts: V3[]) => pts.map((p) => p[1]);
+    const hilar = [PULM.rpaEnd, PULM.lpaTop, PULM.lpaEnd, PULM.pvRs[0], PULM.pvRi[0], PULM.pvLs[0], PULM.pvLi[0]];
+    for (const p of hilar) { expect(p[1]).toBeLessThan(top); expect(p[1]).toBeGreaterThan(bottom); }
+    // right: the upper lobe bronchus is the highest (eparterial); the artery passes under the carina in
+    // front of the bronchus intermedius; the superior vein in front of and below the artery; the
+    // inferior vein lowest
+    const rul = lobar(T.right, 'ru'), bi = T.right.kids.find((k) => k.label === 'resp_bronchus_intermedius')!;
+    expect(rul.b[1]).toBeGreaterThan(Math.max(...ys([...PULM.rpa, PULM.rpaEnd])));
+    expect(Math.max(...ys(PULM.rpa))).toBeLessThan(AIRWAY.carina[1] - 0.02);
+    expect(PULM.rpa[PULM.rpa.length - 2][2]).toBeGreaterThan(Math.max(bi.a[2], bi.b[2]) + 0.01);
+    expect(PULM.pvRs[0][2]).toBeGreaterThan(PULM.rpaEnd[2]);
+    expect(PULM.pvRs[0][1]).toBeLessThan(PULM.rpaEnd[1]);
+    expect(PULM.pvRi[0][1]).toBeLessThan(Math.min(PULM.pvRs[0][1], PULM.rpaLow[0][1], rul.b[1], bi.b[1]));
+    // left: the artery arches over the main bronchus (highest), the superior vein in front, the inferior
+    // vein lowest
+    const lul = lobar(T.left, 'lu');
+    expect(PULM.lpaTop[1]).toBeGreaterThan(Math.max(T.left.b[1], lul.b[1]) + 0.01);
+    expect(PULM.pvLs[0][2]).toBeGreaterThan(Math.max(lul.b[2], PULM.lpaTop[2]));
+    expect(PULM.pvLi[0][1]).toBeLessThan(Math.min(PULM.pvLs[0][1], lul.b[1], T.left.b[1]));
+  });
+});
+
 describe('lungs around the airway', () => {
   it('no loose piece of a lobe is left between the bronchi and their mediastinal neighbours', () => {
     // flood fill of each lobe on a 1.2 mm grid over the mediastinal half of its lung (the trachea,
     // carina, main bronchi, hila, oesophagus, aorta): every piece of lobe in the box must reach the
     // box's walls, i.e. belong to the lobe outside it. Specks thinner than ≈ 0.5 mm (a few voxels,
     // < 0.25 mm deep) do not mesh and are ignored.
+    // (The grid is evaluated on the lobe pruned to the 8 mm cell of each point, tests/lib/cellPrune.ts:
+    // the same sign everywhere, so the same pieces; a piece that does not reach the walls is measured
+    // again on the whole tree.)
     const step = 0.0012;
     for (const l of lungLobes()) {
       const right = l.id[0] === 'r';
@@ -276,26 +373,37 @@ describe('lungs around the airway', () => {
       const c0 = compile(l.node, { tissue: () => 0, label: () => 0 });
       const p = prune(c0, bb, 0.004);
       const c = typeof p === 'string' ? c0 : p;
+      const f = cellField(c);
       const nx = Math.round((bb[3] - bb[0]) / step) + 1, ny = Math.round((bb[4] - bb[1]) / step) + 1, nz = Math.round((bb[5] - bb[2]) / step) + 1;
       const N = nx * ny * nz, d = new Float32Array(N), seen = new Uint8Array(N);
       for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-        d[i + nx * (j + ny * k)] = evalD(c, bb[0] + i * step, bb[1] + j * step, bb[2] + k * step);
+        d[i + nx * (j + ny * k)] = f.dist(bb[0] + i * step, bb[1] + j * step, bb[2] + k * step);
       }
-      const loose: string[] = [];
-      for (let s = 0; s < N; s++) {
-        if (d[s] >= 0 || seen[s]) continue;
+      /** Depth-first fill of the piece through s: does it reach the box's walls, its deepest value (val) and voxel. */
+      const fill = (s: number, val: (q: number) => number, mark: Uint8Array) => {
         let edge = false, deep = 0, at = s;
         const st = [s];
-        seen[s] = 1;
+        mark[s] = 1;
         while (st.length) {
           const q = st.pop()!;
-          if (d[q] < deep) { deep = d[q]; at = q; }
+          const v = val(q);
+          if (v < deep) { deep = v; at = q; }
           const i = q % nx, j = Math.floor(q / nx) % ny, k = Math.floor(q / (nx * ny));
           if (!i || !j || !k || i === nx - 1 || j === ny - 1 || k === nz - 1) edge = true;
           for (const r of [i ? q - 1 : -1, i < nx - 1 ? q + 1 : -1, j ? q - nx : -1, j < ny - 1 ? q + nx : -1, k ? q - nx * ny : -1, k < nz - 1 ? q + nx * ny : -1]) {
-            if (r >= 0 && d[r] < 0 && !seen[r]) { seen[r] = 1; st.push(r); }
+            if (r >= 0 && d[r] < 0 && !mark[r]) { mark[r] = 1; st.push(r); }
           }
         }
+        return { edge, deep, at };
+      };
+      // the whole tree's value at a grid point, as a Float32Array keeps it
+      const exact = (q: number) => Math.fround(evalD(c, bb[0] + (q % nx) * step, bb[1] + (Math.floor(q / nx) % ny) * step, bb[2] + Math.floor(q / (nx * ny)) * step));
+      const loose: string[] = [], seen2 = new Uint8Array(N);
+      for (let s = 0; s < N; s++) {
+        if (d[s] >= 0 || seen[s]) continue;
+        let r = fill(s, (q) => d[q], seen);
+        if (!r.edge) r = fill(s, exact, seen2);
+        const { edge, deep, at } = r;
         if (!edge && deep < -0.00025) {
           const ijk = [at % nx, Math.floor(at / nx) % ny, Math.floor(at / (nx * ny))];
           loose.push(`${(deep * 1000).toFixed(2)} mm deep at ${ijk.map((v, a) => (bb[a] + v * step).toFixed(4)).join(', ')}`);
@@ -304,4 +412,44 @@ describe('lungs around the airway', () => {
       expect(loose, `${l.id}: loose pieces`).toEqual([]);
     }
   }, 120_000);
+
+  it('no lung in the middle mediastinum, the para-oesophageal space or the aortopulmonary window; ≥ 1.5 mm from the thoracic lymph nodes', () => {
+    // (once the roots had risen to T5–T7, the left upper lobe wrapped behind the pulmonary trunk to the
+    // midline and the left lower lobe swallowed two para-oesophageal nodes)
+    const lobes = lungLobes().map((l) => compile(l.node, { tissue: () => 0, label: () => 0 }));
+    const lung = (p: V3) => Math.min(...lobes.map((c) => evalD(c, p[0], p[1], p[2])));
+    // lung(p) < 0, decided on the lobes pruned to the 8 mm cell of p (tests/lib/cellPrune.ts: the same sign)
+    const inLobes = lobes.map((c) => cellField(c));
+    const inLungAt = (p: V3) => inLobes.some((f) => f.inside(p[0], p[1], p[2]));
+    const spaces: Record<string, Box> = {
+      // above the roof of the left atrium, below the right pulmonary artery, behind the ascending aorta
+      // and the pulmonary trunk (transverse / oblique pericardial sinuses, subcarinal nodes)
+      'middle mediastinum': [-0.015, 1.292, 0.004, 0.030, 1.320, 0.032],
+      // below the left root between the oesophagus, the descending aorta and the left atrium
+      'para-oesophageal space': [0.012, 1.272, -0.026, 0.032, 1.312, -0.006],
+      // under the arch between the origins of the pulmonary arteries, in front of the left main bronchus
+      'aortopulmonary window': [0.020, 1.340, 0.014, 0.034, 1.352, 0.026],
+    };
+    const inLung: string[] = [];
+    for (const [name, b] of Object.entries(spaces)) {
+      for (let x = b[0]; x <= b[3] + 1e-9; x += 0.001) for (let y = b[1]; y <= b[4] + 1e-9; y += 0.001) for (let z = b[2]; z <= b[5] + 1e-9; z += 0.001) {
+        if (inLungAt([x, y, z])) { inLung.push(`${name}: ${[x, y, z].map((v) => v.toFixed(3)).join(', ')}`); break; }
+      }
+    }
+    expect(inLung).toEqual([]);
+    // every thoracic lymph node: its surface (lymphatic/gen.ts CLEARANCE) keeps clear of the lungs
+    const close: string[] = [];
+    for (const n of LYMPH_NODES) {
+      if (n.c[1] < 1.18 || n.c[1] > 1.43 || Math.abs(n.c[0]) > 0.09) continue;
+      const a = n.a as V3, b = n.b as V3, c: V3 = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      let mn = Infinity;
+      for (let i = 0; i < 16; i++) for (let j = 0; j <= 8; j++) {
+        const th = (i / 16) * 2 * Math.PI, ph = (j / 8) * Math.PI;
+        const w = Math.cos(ph), u = Math.sin(ph) * Math.cos(th), v = Math.sin(ph) * Math.sin(th);
+        mn = Math.min(mn, lung([0, 1, 2].map((k) => n.c[k] + a[k] * n.r[0] * w + b[k] * n.r[1] * u + c[k] * n.r[2] * v) as V3));
+      }
+      if (mn < CLEARANCE) close.push(`${n.l} at ${n.c.map((v) => (v * 1000).toFixed(1)).join(', ')} mm: ${(mn * 1000).toFixed(2)} mm`);
+    }
+    expect(close).toEqual([]);
+  }, 60_000);
 });

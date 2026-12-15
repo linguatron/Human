@@ -27,7 +27,7 @@ import {
   ESO_AMP, ESO_PERIOD, HEART_RATE, BREATH_RATE, STOMACH_PERIOD, ZERO_DRIVE, type BreathPhase, type CardiacPhase, type Drive,
 } from './cycle';
 import {
-  ANCHORS, BOUND, COMPONENTS, displace, ESO_LEN, inverseWork, jacobian, MAX_DISPLACEMENT, maxDisplacementIn, restPoint,
+  ANCHORS, BOUND, BOUND_CHORDAE, CHORDAE_BOX, COMPONENTS, displace, ESO_LEN, inverseWork, jacobian, MAX_DISPLACEMENT, maxDisplacementIn, restPoint,
   sigmaMin, STO_LEN, SUPPORT, SUPPORT_ALL, type ComponentId,
 } from './field';
 import { PHYSIO_UNIFORMS } from './uniforms';
@@ -333,7 +333,7 @@ const RES_COMPONENTS: { c: ComponentId; drives: Drive[]; glassOnly?: boolean }[]
   { c: 'arteries', drives: [unitDrive({ ao: 1 })] },
   { c: 'eso', drives: ringDrives(ESO_LEN, -0.03, 0.01, 0.015, (s) => ({ ew: s, ea: ESO_AMP })) },
   { c: 'stomach', drives: ringDrives(STO_LEN, -0.015, 0.015, 0.012, (s) => ({ sw: s, sa: 0.5 })) },
-  { c: 'valves', drives: [unitDrive({ so: 1 })], glassOnly: true },
+  { c: 'valves', drives: [], glassOnly: true },
 ];
 const RQ = new Float64Array(3), RC = new Float64Array(3);
 
@@ -344,7 +344,13 @@ const RQ = new Float64Array(3), RC = new Float64Array(3);
  * the bulk motion (the heart riding the diaphragm, the AV plane) is a shift, only the strain inside the
  * box widens it. Sampled per component (the corners and face centres of the box × the cardiac phases,
  * the breath, the pulse, every position of the peristaltic rings), + 25 % + 0.5 mm; ≥ 2 × the component
- * bound means "no better than the bound". Costly (≈ 50–150 µs for a box in the heart): memoise per box.
+ * bound means "no better than the bound". Glass: the every-layer components as for any layer plus
+ * twice the bound of the glass layer's own share d_glass − d (≤ BOUND.valves through the cycle, the
+ * valves composed with the rest; the triangle inequality bounds the sum): the cusps and leaflets move
+ * by up to 18 mm within a few mm of the valve, which 14 samples of a box would miss. The other layers,
+ * in boxes meeting CHORDAE_BOX: plus the bound of the chordae's own share (BOUND_CHORDAE; their
+ * tendon vertices take displaceChordae, the box centre moves by d). Costly (≈ 50–150 µs for a box in
+ * the heart): memoise per box.
  */
 export function physioResidual(box: Box | ArrayLike<number>, glass = false): number {
   if (!boxesMeetAll(box)) return 0;
@@ -355,21 +361,24 @@ export function physioResidual(box: Box | ArrayLike<number>, glass = false): num
     if (glassOnly && !glass) continue;
     const S = SUPPORT[c];
     if (!(box[0] <= S[3] && box[3] >= S[0] && box[1] <= S[4] && box[4] >= S[1] && box[2] <= S[5] && box[5] >= S[2])) continue;
+    if (glassOnly) { sum += 2 * BOUND[c]; continue; }
     let m = 0;
     for (const D of drives) {
-      displace(D, cx, cy, cz, RC, glass);
+      displace(D, cx, cy, cz, RC);
       // the 8 corners and 6 face centres
       for (let i = 0; i < 14; i++) {
         let qx = cx, qy = cy, qz = cz;
         if (i < 8) { qx += i & 1 ? hx : -hx; qy += i & 2 ? hy : -hy; qz += i & 4 ? hz : -hz; }
         else { const a = (i - 8) >> 1, s = i & 1 ? 1 : -1; if (a === 0) qx += s * hx; else if (a === 1) qy += s * hy; else qz += s * hz; }
-        displace(D, qx, qy, qz, RQ, glass);
+        displace(D, qx, qy, qz, RQ);
         const e = Math.hypot(RQ[0] - RC[0], RQ[1] - RC[1], RQ[2] - RC[2]);
         if (e > m) m = e;
       }
     }
     sum += Math.min(1.25 * m + 0.0005, 2 * BOUND[c]);
   }
+  const C = CHORDAE_BOX;
+  if (!glass && box[0] <= C[3] && box[3] >= C[0] && box[1] <= C[4] && box[4] >= C[1] && box[2] <= C[5] && box[5] >= C[2]) sum += BOUND_CHORDAE;
   return sum;
 }
 

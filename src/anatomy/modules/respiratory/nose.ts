@@ -93,14 +93,24 @@ export const OLFACTORY_CLEFT = { x: 0.0042, baseY: 1.627, taper: 0.05, roofY: 1.
 
 /**
  * Choana (left): the posterior opening of the nasal cavity half into the nasopharynx, a vertical oval
- * ≈ 13 × 17.5 mm (as high as the posterior cavity under the body of the sphenoid allows). The cavity half
- * ends at the plane z = `cavityEnd` (where the septum, i.e. the vomer, ends); the nasopharynx ends at
- * `frontZ` (pharynx.ts). In the ≈ 3.5 mm thick frame between them — the body of the sphenoid above, the
- * medial pterygoid plate laterally, the posterior edge of the hard palate below (flush with the nasal
- * floor), the free posterior edge of the vomer medially — only the oval passage is open: an ellipsoid
- * elongated along z through the frame, its rims rounded by the blends on both sides.
+ * ≈ 13 × 24 mm, from the nasal floor (the posterior edge of the hard palate) up to the body of the
+ * sphenoid, as high as the posterior cavity in front of it (POSTERIOR_ROOF). The cavity half ends at
+ * the plane z = `cavityEnd` (where the septum, i.e. the vomer, ends); the nasopharynx ends at `frontZ`
+ * (pharynx.ts), whose vault rises behind the choanae to their upper border. In the ≈ 3.5 mm thick frame
+ * between them — the body of the sphenoid above, the medial pterygoid plate laterally, the posterior
+ * edge of the hard palate below (flush with the nasal floor), the free posterior edge of the vomer
+ * medially (≈ 2 mm thick) — only the oval passage is open: an ellipsoid elongated along z through the
+ * frame, its rims rounded by the blends on both sides.
  */
-export const CHOANA = { c: [0.0076, 1.5998, 0.0293] as V3, r: [0.0062, 0.0084, 0.0085] as V3, cavityEnd: 0.031, frontZ: 0.0275, k: 0.0022 };
+export const CHOANA = { c: [0.0078, 1.6024, 0.0293] as V3, r: [0.0064, 0.0122, 0.0085] as V3, cavityEnd: 0.031, frontZ: 0.0275, k: 0.0022 };
+/**
+ * Roof of the posterior nasal cavity, under the body of the sphenoid: flat at `y` from the choanae
+ * forward to `z0` (≈ 25 mm above the floor of the inferior meatus), then rising forward by `rise`
+ * (dy/dz) over the posterior end of the middle concha — the superior meatus and the sphenoethmoidal
+ * recess above it stay ≥ 2.5 mm high instead of a slit — until the slope up to the cribriform plate
+ * takes over (z ≈ 61 mm). The bony cavity (skeleton/skull.ts) keeps its roof 2.5 mm higher.
+ */
+export const POSTERIOR_ROOF = { y: 1.6160, z0: 0.038, rise: 0.35 };
 
 /** Half-space solid where dot(p, n) < o, built from a point on the plane and the OUTWARD normal. */
 function halfSpace(n: V3, p: V3, tags?: { t?: string; l?: string }): SdfNode {
@@ -114,8 +124,13 @@ function cavityHalfL(): SdfNode {
   // bounding rounded box: x 0.0003…0.0150, y floor…1.641, z 0.026…0.097 (overlaps the nasopharynx)
   const yc = (NOSE.floorY + NOSE.topY) / 2, yh = (NOSE.topY - NOSE.floorY) / 2;
   const bx = S.box([0.00765, yc, 0.0615], [0.00735, yh, 0.0355], { ...T, round: 0.003 });
-  // roof: flat under the sphenoid (y < 1.6095) OR sloped up towards the cribriform plate
-  const roofFlat = halfSpace([0, 1, 0], [0, 1.6095, 0], { t: 'nasal_mucosa', l: 'resp_olfactory' });
+  // roof: flat under the sphenoid (POSTERIOR_ROOF; respiratory mucosa, not olfactory), rising gently over
+  // the posterior end of the middle concha, OR sloped up towards the cribriform plate
+  const PR = POSTERIOR_ROOF;
+  const roofFlat = S.union(
+    halfSpace([0, 1, 0], [0, PR.y, 0], T),
+    halfSpace([0, 1, -PR.rise], [0, PR.y, PR.z0], T),
+  );
   // sloped plane through (z 0.045, y 1.6095) and (z 0.075, y 1.637): outward normal (0, 1, -0.917)
   const roofSlope = halfSpace([0, 1, -0.917], [0, 1.6095, 0.045], { t: 'nasal_mucosa', l: 'resp_olfactory' });
   // olfactory cleft: a slit beside the septum rising from the roof to just under the cribriform

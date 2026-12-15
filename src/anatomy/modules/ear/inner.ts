@@ -6,8 +6,8 @@
  */
 import type { SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { add, sub, mul, norm, cross, dot, frame } from '../../../sdf/math';
-import { COCH, VEST, OVAL, RW, SCC, SCC_DEF, IAM, OSS, mm, rel, lerp3, ellip } from './geom';
+import { add, sub, mul, norm, cross, dot, frame, catmullRom, catmullRomRadii } from '../../../sdf/math';
+import { COCH, VEST, OVAL, RW, SCC, SCC_DEF, IAM, CPA, OSS, mm, rel, lerp3, ellip } from './geom';
 import type { CanalDef } from './geom';
 
 const LINING = 'cochlea_lining';
@@ -327,9 +327,29 @@ export const FACIAL = (() => {
   const gg = rel(O, -0.6, 1.2, 4.6);
   const tymp: V3[] = [gg, rel(O, 1.3, 1.0, 2.4), rel(O, 1.1, 1.35, 0.0), rel(O, 1.05, 1.0, -2.0), rel(O, 1.4, -0.3, -3.5)];
   const mastoid: V3[] = [rel(O, 1.8, -2.6, -4.3), rel(O, 2.3, -7.0, -4.7), rel(O, 3.0, -13.0, -4.4), rel(O, 3.8, -19.0, -3.8), rel(O, 5.9, -22.5, -0.8)];
-  const lab: V3[] = [IAM.porus, lerp3(IAM.porus, IAM.fundus, 0.6), rel(IAM.fundus, 0.8, 1.2, 0.4), rel(gg, -2.6, 0.2, -0.6), gg];
+  // intrameatal part in the anterosuperior quadrant of the meatus (beside the VIII trunk), labyrinthine
+  // segment from the fundus up and forward to the geniculate ganglion
+  const lab: V3[] = [CPA.lab7, rel(IAM.fundus, 0.8, 1.2, 0.4), rel(gg, -2.6, 0.2, -0.6), gg];
   return { gg, tymp, mastoid, lab, r: mm(0.45) };
 })();
+
+/**
+ * Centrelines and radii of the vestibulocochlear trunk (fundus → meatus → cerebellopontine angle → its
+ * root under the brainstem surface) and of the facial nerve from its root to the geniculate ganglion.
+ * One tube each, tangent-continuous through the porus (geom.ts CPA).
+ */
+export function nerveCourses(): { vc: { pts: V3[]; r: number[] }; facial: { pts: V3[]; r: number[] } } {
+  const vc = { pts: CPA.p8, r: CPA.r8 };
+  // labyrinthine segment (Catmull-Rom): a phantom point before lab7, on the tangent of the intrameatal
+  // course there, starts it along that course, so the tube stays tangent-continuous through lab7
+  const p7 = CPA.p7, n = p7.length - 1;
+  const t = norm(sub(p7[n], p7[n - 1])), d = Math.hypot(...sub(FACIAL.lab[1], FACIAL.lab[0]));
+  const ph = sub(FACIAL.lab[1], mul(t, 2 * d));
+  const lab = catmullRom([ph, ...FACIAL.lab], 3).slice(3);
+  const labR = catmullRomRadii([mm(0.62), mm(0.62), mm(0.5), mm(0.45), mm(0.45)], 3).slice(3);
+  const facial = { pts: [...CPA.p7, ...lab.slice(1)], r: [...CPA.r7, ...labR.slice(1)] };
+  return { vc, facial };
+}
 
 export function nerves(): SdfNode {
   // vestibulocochlear nerve: cochlear root from the modiolus base, vestibular root from the vestibule
@@ -337,13 +357,19 @@ export function nerves(): SdfNode {
   const cochlear = S.tube([modBase, lerp3(modBase, IAM.fundus, 0.5), IAM.fundus], [mm(0.75), mm(0.8), mm(0.85)], { t: 'nerve', l: 'ear_vestibulocochlear_nerve' });
   const vEnd = add(VEST.c, [mm(-2.3), mm(0.0), mm(0.4)]);
   const vestibular = S.tube([vEnd, lerp3(vEnd, IAM.fundus, 0.5), IAM.fundus], [mm(0.6), mm(0.7), mm(0.8)], { t: 'nerve', l: 'ear_vestibulocochlear_nerve' });
-  const trunk = S.tube([IAM.fundus, IAM.porus, IAM.end], [mm(1.05), mm(1.15), mm(1.2)], { t: 'nerve', l: 'ear_vestibulocochlear_nerve', smooth: 3 });
+  const c = nerveCourses();
+  // VII lies in a shallow groove of VIII and leaves it at both ends: a fillet instead of a hairline crease
+  // where the two tubes become tangent (it meshed as a saw-tooth seam)
+  const pair = S.smooth(mm(0.3),
+    S.tube(c.vc.pts, c.vc.r, { t: 'nerve', l: 'ear_vestibulocochlear_nerve' }),
+    S.tube(c.facial.pts, c.facial.r, { t: 'nerve', l: 'ear_facial_nerve' }),
+  );
   const facial = S.union(
-    S.tube([IAM.end, ...FACIAL.lab], [mm(0.75), mm(0.7), mm(0.6), mm(0.5), mm(0.45), mm(0.45)].slice(0, FACIAL.lab.length + 1), { t: 'nerve', l: 'ear_facial_nerve', smooth: 3 }),
+    pair,
     S.sphere(FACIAL.gg, mm(0.75), { t: 'nerve', l: 'ear_facial_nerve' }),
     S.tube([...FACIAL.tymp, ...FACIAL.mastoid], FACIAL.tymp.concat(FACIAL.mastoid).map(() => FACIAL.r), { t: 'nerve', l: 'ear_facial_nerve', smooth: 3 }),
   );
-  return S.union(cochlear, vestibular, trunk, facial);
+  return S.union(cochlear, vestibular, facial);
 }
 
 /** Bony canal of the facial nerve (tympanic + start of mastoid segment), carved out of the tympanic cavity. */

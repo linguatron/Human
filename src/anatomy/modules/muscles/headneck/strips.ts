@@ -181,11 +181,11 @@ export const STRIPS: Strip[] = [
 
   // ── muscles of the neck ──
   {
-    // sternocleidomastoid: mastoid process and the lateral superior nuchal line → sternal head (manubrium);
-    // under the platysma, over the carotid sheath
-    id: 'scm', key: 'mus_sternocleidomastoid', w: [15, 18, 18, 17, 16, 13], t: [5, 7, 7, 7, 6, 5], depth: 6.6,
-    pts: [[0.0575, 1.5880, -0.0200], [0.0520, 1.5620, -0.0040], [0.0450, 1.5340, 0.0130], [0.0370, 1.5050, 0.0290], [0.0290, 1.4760, 0.0440], [0.0220, 1.4520, 0.0560]],
-    dirs: [[-1, 0, 0.1], [-0.9, 0, -0.3], [-0.8, 0, -0.6], [-0.7, 0, -0.7], [-0.6, 0, -0.8], [-0.4, 0.2, -0.9]],
+    // sternocleidomastoid: mastoid process and the lateral superior nuchal line → sternal head (the front of the
+    // manubrium beside the jugular notch); under the platysma, over the carotid sheath
+    id: 'scm', key: 'mus_sternocleidomastoid', w: [15, 18, 18, 17, 16, 13, 10], t: [5, 7, 7, 7, 6, 5, 4], depth: 6.6,
+    pts: [[0.0575, 1.5880, -0.0200], [0.0520, 1.5620, -0.0040], [0.0450, 1.5340, 0.0130], [0.0370, 1.5050, 0.0290], [0.0290, 1.4760, 0.0440], [0.0220, 1.4520, 0.0560], [0.0150, 1.4200, 0.0720]],
+    dirs: [[-1, 0, 0.1], [-0.9, 0, -0.3], [-0.8, 0, -0.6], [-0.7, 0, -0.7], [-0.6, 0, -0.8], [-0.4, 0.2, -0.9], [-0.2, 0.2, -1]],
   },
   {
     // clavicular head of the sternocleidomastoid: medial third of the clavicle → joins the sternal head
@@ -194,9 +194,10 @@ export const STRIPS: Strip[] = [
     dirs: [[-0.8, 0, -0.6], [-0.7, 0, -0.7], [-0.5, 0.2, -0.9]],
   },
   {
-    // infrahyoid: sternohyoid — manubrium → body of the hyoid, beside the midline, in front of the larynx
+    // infrahyoid: sternohyoid — back of the manubrium (behind the jugular notch) → body of the hyoid, beside the
+    // midline, in front of the larynx
     id: 'sternohyoid', key: 'mus_sternohyoid', w: 8, t: 2.2, mode: 'deep', depth: 6.6, clr: 1.2,
-    pts: [[0.0095, 1.4400, 0.0640], [0.0095, 1.4620, 0.0580], [0.0090, 1.4860, 0.0500], [0.0075, 1.5010, 0.0470]],
+    pts: [[0.0100, 1.4240, 0.0650], [0.0095, 1.4400, 0.0640], [0.0095, 1.4620, 0.0580], [0.0090, 1.4860, 0.0500], [0.0075, 1.5010, 0.0470]],
   },
   {
     // thyrohyoid: oblique line of the thyroid cartilage → greater horn of the hyoid (on the cartilage)

@@ -45,20 +45,8 @@ export function buildCardio(): { out: ModuleOutput; parts: Part[] } {
   const lumens: LumenSystem[] = [];
   for (const [s, nodes] of bySys) lumens.push({ ...SYSTEMS[s], node: nodes.length === 1 ? nodes[0] : S.union(...nodes) });
 
-  // ── ligamentum arteriosum: shortest link between the upper surface of the proximal left pulmonary
-  //    artery and the underside of the aortic arch (remnant of the fetal ductus arteriosus) ──
-  const lpaS = vesselSamples(byId.get('lpa')!);
-  const arch = byId.get('ao_arch')!;
-  let lig = { g: Infinity, a: lpaS.p[0], b: arch.pts[0], ra: 0, rb: 0 };
-  for (let i = 0; i < arch.pts.length; i++) {
-    for (let j = 0; j < lpaS.p.length / 2; j++) {
-      const g = len(sub(arch.pts[i], lpaS.p[j])) - arch.r[i] - lpaS.r[j];
-      if (g < lig.g) lig = { g, a: lpaS.p[j], b: arch.pts[i], ra: lpaS.r[j], rb: arch.r[i] };
-    }
-  }
-  const ligDir = norm(sub(lig.b, lig.a));
-  const ligament = S.capsule(add(lig.a, mul(ligDir, lig.ra + 0.0008)), sub(lig.b, mul(ligDir, lig.rb + 0.0012)), 0.0018,
-    { t: 'tendon', l: 'cardio_lig_arteriosum' });
+  const lig = ligamentumArteriosum(byId);
+  const ligament = S.capsule(lig.a, lig.b, lig.r, { t: 'tendon', l: 'cardio_lig_arteriosum' });
   const archLine = vb.aortaLine;
 
   const parts: Part[] = [
@@ -80,6 +68,42 @@ export function buildCardio(): { out: ModuleOutput; parts: Part[] } {
     pois: pois(h.way, line, archLine),
   };
   return { out, parts };
+}
+
+/**
+ * Ligamentum arteriosum (remnant of the fetal ductus arteriosus): the shortest link between the upper
+ * surface of the proximal left pulmonary artery and the underside of the arch at its isthmus, just distal
+ * to the origin of the left subclavian artery (adults: ≈ 1.5 cm long, 0.6–2.7 cm). Returns the capsule
+ * (its ends sunk into the two walls) and the axis points it joins.
+ */
+export function ligamentumArteriosum(byId: Map<string, Vessel>): { a: V3; b: V3; r: number; lpa: V3; arch: V3 } {
+  const lpaS = vesselSamples(byId.get('lpa')!);
+  let lig = { g: Infinity, a: lpaS.p[0], b: lpaS.p[0], ra: 0, rb: 0 };
+  for (const q of isthmus(byId.get('ao_arch')!, byId.get('sca_l')!.pts[0])) {
+    for (let j = 0; j < lpaS.p.length / 2; j++) {
+      const g = len(sub(q.p, lpaS.p[j])) - q.r - lpaS.r[j];
+      if (g < lig.g) lig = { g, a: lpaS.p[j], b: q.p, ra: lpaS.r[j], rb: q.r };
+    }
+  }
+  const d = norm(sub(lig.b, lig.a));
+  return { a: add(lig.a, mul(d, lig.ra + 0.0008)), b: sub(lig.b, mul(d, lig.rb + 0.0012)), r: 0.0018, lpa: lig.a, arch: lig.b };
+}
+
+/**
+ * Isthmus of the aorta: the arch axis (every ≈ 0.5 mm, with the lumen radius) from 4 mm (the distal
+ * edge of its ostium) to 20 mm beyond the foot of the left subclavian artery's origin.
+ */
+function isthmus(arch: Vessel, scaOstium: V3): { p: V3; r: number }[] {
+  const q: { p: V3; r: number; s: number }[] = [];
+  let s = 0;
+  for (let i = 0; i < arch.pts.length - 1; i++) {
+    const a = arch.pts[i], b = arch.pts[i + 1], l = len(sub(b, a)), k = Math.max(1, Math.ceil(l / 0.0005));
+    for (let j = 0; j < k; j++) q.push({ p: add(a, mul(sub(b, a), j / k)), r: arch.r[i] + ((arch.r[i + 1] - arch.r[i]) * j) / k, s: s + (l * j) / k });
+    s += l;
+  }
+  const foot = closestOnPolyline(q.map((x) => x.p), scaOstium);
+  const s0 = q[foot.i].s + len(sub(foot.p, q[foot.i].p));
+  return q.filter((x) => x.s >= s0 + 0.004 && x.s <= s0 + 0.020);
 }
 
 // ───────────────────────────── guided routes ─────────────────────────────

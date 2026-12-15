@@ -247,14 +247,21 @@ export interface MPart {
   fb?: FiberSpec;
   /** Fibre direction of the tendons (default 'each': along each tendon / plate). */
   tendonFb?: FiberSpec;
+  /**
+   * The bed this muscle lies on (e.g. the rib cage near it, floorNear()): carved from its fleshy part
+   * with the rounding FLOOR_K, outside its fibre tag — a fibreless clip, whose surface shows the fibres
+   * of the muscle (inside the tag every leaf of the bed would bring a fibre record of its own, and the
+   * records of the bed and of the muscle alternated in patches on its face).
+   */
+  bed?: SdfNode;
 }
 
-export function muscle(label: string, geom: SdfNode[], o: { labelParts?: SdfNode[]; tendons?: SdfNode[]; k?: number; core?: SdfNode; fb?: FiberSpec; tendonFb?: FiberSpec } = {}): MPart {
+export function muscle(label: string, geom: SdfNode[], o: { labelParts?: SdfNode[]; tendons?: SdfNode[]; k?: number; core?: SdfNode; fb?: FiberSpec; tendonFb?: FiberSpec; bed?: SdfNode } = {}): MPart {
   return { label, geom, ...o };
 }
 
 /** Label-copy inflation (the copy wins the label inside its own muscle; meshing skips it). */
-const LABEL_EPS = 0.0003;
+export const LABEL_EPS = 0.0003;
 
 /**
  * Envelope of a part (its core, or its geometry, grown by `grow`). For label carving of the muscles
@@ -268,15 +275,59 @@ export function envOf(p: MPart, grow = 0): SdfNode {
 }
 
 /**
+ * Rounding of the floor (assemble() `floor`): small, so a sheet thinned to a few millimetres between its
+ * band under the skin and the bones it lies on keeps its thickness (a smooth intersection removes a
+ * layer thinner than about half its radius).
+ */
+export const FLOOR_K = 0.0010;
+
+/**
+ * A group's copy of its floor keeps only the parts of it within this distance of the group's box: the
+ * parts beyond it lie farther than that from every point of the group, where the floor changes nothing
+ * (no muscle of a floored group is thicker than 2 × (FLOOR_REACH − FLOOR_K)).
+ */
+export const FLOOR_REACH = 0.030;
+
+/** The floor of a group, pruned to its box (null: none of it near). */
+export function floorNear(floor: SdfNode, box: number[]): SdfNode | null {
+  return pruneNode(floor, box, FLOOR_REACH);
+}
+
+/** Options of assemble(). */
+export interface AssembleOpts {
+  /** Skin region clip (skinClip() / band()). */
+  clip?: SdfNode | null;
+  /** Neurovascular corridors: the capsules near the group are carved from it. */
+  segs?: Seg[];
+  /** Keep-out volumes carved from the fleshy parts and the tendons (with the group's rounding `k`). */
+  carve?: SdfNode[];
+  /** Smooth-intersection radius of the clip (default K_EDGE). */
+  k?: number;
+  tendonClip?: SdfNode;
+  /**
+   * The bed the fleshy parts lie on (e.g. keepouts.ts ribCageKeepout()): carved after the clip with the
+   * small rounding FLOOR_K instead of `k`, so a sheet pressed between the skin and the bones thins down
+   * instead of being eaten by the rounding of its band.
+   */
+  floor?: SdfNode;
+}
+
+/**
  * Assemble a group of muscles: one geometry node (union of the parts, clipped by the skin region
  * pruned to the group, minus the neurovascular corridors near it) tagged 'muscle', the tendons
  * clipped and tagged with their tissue, and one label-only copy per muscle and per tendon.
  */
-export function assemble(parts: MPart[], o: { clip?: SdfNode | null; segs?: Seg[]; carve?: SdfNode[]; k?: number; tendonClip?: SdfNode } = {}): SdfNode[] {
+export function assemble(parts: MPart[], o: AssembleOpts = {}): SdfNode[] {
   const out: SdfNode[] = [];
   const raw = parts.map((p) => (!p.geom.length ? null : p.geom.length > 1 ? S.smoothInter(p.k ?? K_EDGE, ...p.geom) : p.geom[0]));
-  const vols = raw.map((v, i) => (v ? S.fiber(v, parts[i].fb ?? 'each') : null));
+  const vols = raw.map((v, i) => {
+    if (!v) return null;
+    const f = S.fiber(v, parts[i].fb ?? 'each'), b = parts[i].bed;
+    return b ? S.smoothInter(FLOOR_K, f, S.neg(b)) : f;
+  });
   const fleshy = vols.filter((v): v is SdfNode => !!v);
+  // (the group's floor near it: the names stop at it too)
+  let labelFloor: SdfNode | null = null;
   if (fleshy.length) {
     const union = fleshy.length === 1 ? fleshy[0] : S.union(...fleshy);
     const box = nodeBox(union) ?? partsBox(parts.flatMap((p) => p.geom));
@@ -293,8 +344,11 @@ export function assemble(parts: MPart[], o: { clip?: SdfNode | null; segs?: Seg[
     if (carve.length) ch.push(S.neg(carve.length === 1 ? carve[0] : S.union(...carve)));
     if (inside) {
       const k = o.k ?? K_EDGE;
-      const n = S.tag(ch.length > 1 ? S.smoothInter(k, ...ch) : ch[0], MUSCLE, GENERIC_MUSCLE);
-      if (o.clip && box && SHARED_CLIPS.has(o.clip)) PENDING.set(n, { geom: union, clip: o.clip, k, t: MUSCLE, l: GENERIC_MUSCLE, box, chan, keep: o.carve ?? [] });
+      const g = ch.length > 1 ? S.smoothInter(k, ...ch) : ch[0];
+      const fl = o.floor && box ? floorNear(o.floor, box) : null;
+      labelFloor = fl;
+      const n = S.tag(fl ? S.smoothInter(FLOOR_K, g, S.neg(fl)) : g, MUSCLE, GENERIC_MUSCLE);
+      if (o.clip && box && SHARED_CLIPS.has(o.clip)) PENDING.set(n, { geom: union, clip: o.clip, k, t: MUSCLE, l: GENERIC_MUSCLE, box, chan, keep: o.carve ?? [], floor: o.floor ?? null });
       out.push(n);
     }
   }
@@ -331,15 +385,15 @@ export function assemble(parts: MPart[], o: { clip?: SdfNode | null; segs?: Seg[
     if (cc) keep.push(cc);
     if (keep.length) ch.push(S.neg(keep.length === 1 ? keep[0] : S.union(...keep)));
     const n = S.tag(ch.length > 1 ? S.smoothInter(0.0012, ...ch) : u, tissue, GENERIC_TENDON);
-    if (c && tb && SHARED_CLIPS.has(tclip!)) PENDING.set(n, { geom: u, clip: tclip!, k: 0.0012, t: tissue, l: GENERIC_TENDON, box: tb, chan: cc, keep: o.carve ?? [] });
+    if (c && tb && SHARED_CLIPS.has(tclip!)) PENDING.set(n, { geom: u, clip: tclip!, k: 0.0012, t: tissue, l: GENERIC_TENDON, box: tb, chan: cc, keep: o.carve ?? [], floor: null });
     out.push(n);
   }
   // names: label-only copies (they carry the tissue of the surface they name)
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i], v = vols[i];
     if (v) {
-      const lp = p.labelParts ?? [];
-      const c = p.core ?? raw[i]!;
+      const lp = [...(p.labelParts ?? []), ...(labelFloor ? [S.neg(labelFloor)] : [])];
+      const c = p.core ?? (p.bed ? S.smoothInter(FLOOR_K, raw[i]!, S.neg(p.bed)) : raw[i]!);
       out.push(S.labelOnly(S.tag(S.offset(lp.length ? S.inter(c, ...lp) : c, LABEL_EPS), MUSCLE, p.label)));
     }
     // (a part without fleshy geometry applies its labelParts to its tendons' copies: e.g. the fascia
@@ -566,6 +620,8 @@ export function markSymmetric(region: SdfNode): SdfNode {
 interface Pending {
   geom: SdfNode; clip: SdfNode; k: number; t: string; l: string; box: number[];
   chan: SdfNode | null; keep: SdfNode[];
+  /** The bed carved after the clip with FLOOR_K (assemble() `floor`). */
+  floor: SdfNode | null;
 }
 const PENDING = new WeakMap<SdfNode, Pending>();
 
@@ -574,9 +630,9 @@ const boxUnion = (a: number[], b: number[]): number[] =>
 
 /**
  * One solid of the layer from assembled LEFT-side nodes (mirrored with S.bilateral when `mirror`):
- * the clipped groups that share a clip node, rounding, tissue, label and keep-out volumes are pooled
- * under one copy of the clip, pruned to the pool's box, and the union of their corridor capsules is
- * carved after it; pools of a symmetric clip are mirrored before the clip (one copy for both sides).
+ * the clipped groups that share a clip node, rounding, tissue, label, keep-out volumes and floor are
+ * pooled under one copy of the clip, pruned to the pool's box, and the union of their corridor capsules
+ * is carved after it (then the floor, with FLOOR_K); pools of a symmetric clip are mirrored before the clip (one copy for both sides).
  * Exact: x ↦ smax(smax(x, clip), ¬carve) is monotone, so it maps min(a, b) to the min of the images;
  * and a group's capsules are all those within reach of it (channelsNear()), so the capsules a pool
  * adds from the other groups lie beyond the rounding radius of it and change nothing there.
@@ -589,13 +645,14 @@ export function sharedClips(nodes: SdfNode[], mirror: boolean): SdfNode {
     const p = PENDING.get(n);
     if (!p) { plain.push(n); continue; }
     for (const n of [p.clip, ...p.keep]) if (!ids.has(n)) ids.set(n, ids.size);
-    const key = `${[p.clip, ...p.keep].map((n) => ids.get(n)).join(',')}|${p.k}|${p.t}|${p.l}`;
+    if (p.floor && !ids.has(p.floor)) ids.set(p.floor, ids.size);
+    const key = `${[p.clip, ...p.keep].map((n) => ids.get(n)).join(',')}|${p.floor ? ids.get(p.floor) : '-'}|${p.k}|${p.t}|${p.l}`;
     const a = pools.get(key);
     if (a) a.push(p); else pools.set(key, [p]);
   }
   const mirrored: SdfNode[] = [];
   for (const ps of pools.values()) {
-    const { clip, k, t, l, keep } = ps[0];
+    const { clip, k, t, l, keep, floor } = ps[0];
     const sym = mirror && SYMMETRIC.has(clip);
     let box = ps.slice(1).reduce((b, p) => boxUnion(b, p.box), ps[0].box);
     if (sym) box = boxUnion(box, [-box[3], box[1], box[2], -box[0], box[4], box[5]]);
@@ -606,7 +663,9 @@ export function sharedClips(nodes: SdfNode[], mirror: boolean): SdfNode {
     const cu = cv.length ? (cv.length === 1 ? cv[0] : S.union(...cv)) : null;
     const ch = [sym ? S.bilateral(u) : u, c];
     if (cu) ch.push(S.neg(sym ? S.bilateral(cu) : cu));
-    const g = S.smoothInter(k, ...ch);
+    let g = S.smoothInter(k, ...ch);
+    const fl = floor ? floorNear(floor, box) : null;
+    if (fl) g = S.smoothInter(FLOOR_K, g, S.neg(sym ? S.bilateral(fl) : fl));
     (sym ? mirrored : plain).push(S.tag(g, t, l));
   }
   const side = plain.length ? (plain.length === 1 ? plain[0] : S.union(...plain)) : null;

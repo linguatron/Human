@@ -3,7 +3,7 @@ import type { Poi, PathDef } from '../../types';
 import type { V3 } from '../../../sdf/types';
 import { add, mul, norm, sub, catmullRom } from '../../../sdf/math';
 import { EAR } from '../../landmarks';
-import { DRUM, CANAL, COCH, VEST, TYMP, OSS, RW, IAM, mm, off, rel, lerp3 } from './geom';
+import { DRUM, CANAL, COCH, VEST, TYMP, OSS, RW, IAM, CPA, mm, off, rel, lerp3 } from './geom';
 import { AP } from './auricle';
 import { HOOK, PART, canalPoint, semicircularGeometry } from './inner';
 import { TUBE } from './middle';
@@ -125,10 +125,18 @@ export function earNavigation(): { pois: Poi[]; paths: PathDef[] } {
       desc: 'Барабанная полость: стремя стоит в овальном окне, его головка сочленяется с длинным отростком наковальни, рукоятка молоточка вплетена в барабанную перепонку. Между ними проходит барабанная струна.',
     },
     {
-      // tour «Слух»: the nerve plunging into the internal acoustic meatus, seen side-on from the free space
-      // under it in the posterior cranial fossa; the nerve's cut medial end stays out of frame
+      // tour «Слух»: the whole vestibulocochlear nerve, from the cochlea (left: the spiral of its membranes)
+      // through the meatus and across the cerebellopontine angle to its root at the lateral end of the
+      // pontomedullary junction (right, under the lateral aperture of the fourth ventricle), the facial nerve
+      // leaving it at the fundus up to the geniculate ganglion; the cerebellum behind. Seen from below,
+      // behind and lateral to the angle (≈ 10 mm under the porus), with the bones, the skin, the muscles, the
+      // vessels and the organs hidden (the skull base would hide the meatus and the cistern; the organs
+      // layer would show a cervical lymph node floating in the frame). Out of the frame: the chorda tympani
+      // and the descending facial nerve with its stylomastoid end (left of and behind the camera), the vagus
+      // (right); the lateral aperture shows small and oblique over the root.
       id: 'ear_tour_nerve', name: 'Преддверно-улитковый нерв у внутреннего слухового прохода', group: 'head',
-      pos: rel(IAM.porus, 3.6, -4.6, -1.5), look: IAM.porus, scale: 0.0018,
+      pos: rel(CPA.rez8, 26.0, -19.1, 0.6), look: rel(IAM.porus, -4.0, 2.2, 1.0), scale: 0.002,
+      layers: { body: false, skeleton: false, muscles: false, vessels: false, organs: false },
       desc: 'Задняя черепная ямка. Преддверно-улитковый нерв уходит во внутренний слуховой проход височной кости — к улитке и преддверию.',
     },
   ];

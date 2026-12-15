@@ -20,6 +20,7 @@ import { evalD, evalInfo } from '../src/sdf/evalScalar';
 import { prune } from '../src/sdf/prune';
 import { HEAD } from '../src/anatomy/landmarks';
 import type { Box, CNode, V3 } from '../src/sdf/types';
+import { cellField } from './lib/cellPrune';
 
 const A = buildAnatomy([bodyModule, respiratoryModule, skeletonModule, digestiveModule]);
 const local = (n: CNode | null, b: Box): CNode => {
@@ -36,13 +37,15 @@ const u: V3 = [-out[0], -out[1], -out[2]]; // into the nose, normal of the nose 
 const w0: V3 = [0, -u[2], u[1]]; // in the base plane, towards the tip
 const at = (o: V3, d: V3, t: number): V3 => [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
 const D = (n: CNode, p: V3) => evalD(n, p[0], p[1], p[2]);
+/** D(n, p) < 0, decided on n pruned to the 8 mm cell of p (tests/lib/cellPrune.ts: the same sign). */
+const inside = (n: CNode, p: V3) => cellField(n).inside(p[0], p[1], p[2]);
 /** First crossing into the solid along o + d·t (t ≤ max), refined to 0.01 mm; NaN if none. */
 const firstHit = (n: CNode, o: V3, d: V3, max: number): number => {
   let t = 0;
-  for (; t < max; t += 0.0001) if (D(n, at(o, d, t)) < 0) break;
+  for (; t < max; t += 0.0001) if (inside(n, at(o, d, t))) break;
   if (t >= max) return NaN;
   let lo = Math.max(0, t - 0.0001), hi = t;
-  for (let i = 0; i < 4; i++) { const m = (lo + hi) / 2; if (D(n, at(o, d, m)) < 0) hi = m; else lo = m; }
+  for (let i = 0; i < 4; i++) { const m = (lo + hi) / 2; if (inside(n, at(o, d, m))) hi = m; else lo = m; }
   return hi;
 };
 
@@ -68,7 +71,7 @@ describe('nostrils', () => {
       const th = firstHit(hull, o, u, 0.03);
       if (Number.isNaN(th)) continue;
       const tb = firstHit(body, o, u, 0.03);
-      const open = D(lumens, at(o, u, th + 0.0001)) < 0 && (Number.isNaN(tb) || tb - th > 0.0015);
+      const open = inside(lumens, at(o, u, th + 0.0001)) && (Number.isNaN(tb) || tb - th > 0.0015);
       cells.push({ a, x, open, cut: Number.isNaN(tb) ? Infinity : tb - th });
     }
     const opens = cells.filter((c) => c.open);

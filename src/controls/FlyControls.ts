@@ -313,11 +313,15 @@ export class FlyControls {
 
   /**
    * Fade out → jump → fade in. `fade(alpha)` drives the UI overlay (0 = clear, 1 = black). Pushes history.
-   * Optional `onJump` runs right after the jump while the screen is black (switch layers unseen).
+   * The pose's layers / x-ray (if it carries them) are applied at the jump, while the screen is black,
+   * before the observer is placed (setPose): they are the collision field it is sized in.
+   * Optional `onJump` runs right after the jump while the screen is black.
    * The promise resolves after the fade-in (or with the transition that superseded this one).
    */
   teleport(p: Pose, fade: FadeFn, onJump?: () => void): Promise<void> {
     const copy: Pose = { pos: [p.pos[0], p.pos[1], p.pos[2]], look: [p.look[0], p.look[1], p.look[2]], scale: p.scale };
+    if (p.layers) copy.layers = { ...p.layers };
+    if (p.xray !== undefined) copy.xray = p.xray;
     return this.teleporter.teleport(copy, fade, onJump);
   }
 

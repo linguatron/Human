@@ -47,10 +47,18 @@ export function pharynxLumen(): SdfNode {
   // the nasal cavity pass through it
   const front = S.plane([0, 0, 1], CHOANA.frontZ, NP);
   const parts: SdfNode[] = [
-    // nasopharynx: a dome behind the choanae, its vault under the sphenoid / basiocciput
-    S.smoothInter(0.003, S.ellipsoid([0, 1.5965, 0.0140], [0.0135, 0.0140, 0.0215], NP), front),
-    // its lower part narrowing towards the isthmus (the old box's lower half, fully rounded)
-    S.smoothInter(0.003, S.box([0, 1.5905, 0.0130], [0.0125, 0.0080, 0.0150], { ...NP, round: 0.0080 }), front),
+    // nasopharynx, clipped as one piece by the choanal frame (clipped piece by piece, the blends between
+    // the pieces bulged ≈ 2 mm through the frame and opened it between the choanae):
+    S.smoothInter(0.003, S.smooth(0.006,
+      // a dome behind the choanae, its vault under the sphenoid / basiocciput
+      S.ellipsoid([0, 1.5965, 0.0140], [0.0135, 0.0140, 0.0215], NP),
+      // the front of the vault, common to both choanae just behind their frame: as high as their upper
+      // border (≈ 24 mm above the nasal floor, nose.ts CHOANA), sloping back and down into the dome
+      // under the sella; its back end stays in front of the tubal tori
+      S.ellipsoid([0, 1.6010, 0.0250], [0.0140, 0.0135, 0.0095], NP),
+      // its lower part narrowing towards the isthmus (the old box's lower half, fully rounded)
+      S.box([0, 1.5905, 0.0130], [0.0125, 0.0080, 0.0150], { ...NP, round: 0.0080 }),
+    ), front),
     // lateral recesses with the pharyngeal openings of the Eustachian tubes; the tubal torus
     // (tubalTorusL, cut out below) arches over each opening inside the recess
     ...[1, -1].map((s) => S.ellipsoid([s * 0.0112, 1.6010, 0.0108], [0.0052, 0.0058, 0.0068], { t: 'pharynx_mucosa', l: 'resp_tubal_orifice' })),

@@ -8,16 +8,20 @@
  * Components (each with a compact support inside an axis-aligned box):
  *  - heart: radial contraction of the ventricles towards the LV long axis (the RV free wall towards
  *    the septum), descent of the AV plane towards the apex (≈ 12 mm, the atria stretch), atrial
- *    contraction towards the RA / LA centres, closure of the mitral / tricuspid cusps (the orifice
- *    narrows towards the valve axis; the chordae near the free edge follow), all clamped at the back
- *    of the sternum (the heart slides along the anterior chest wall instead of pushing into it);
+ *    contraction towards the RA / LA centres, the chordae and free edges of the mitral / tricuspid
+ *    cusps drawn in with the closing leaflets, all clamped at the back of the sternum (the heart
+ *    slides along the anterior chest wall instead of pushing into it);
  *  - arteries: the pressure pulse widens the aortic root, ascending aorta, arch and pulmonary trunk (≈ 7 %);
  *  - breath: descent of the diaphragm domes with the lungs, heart and upper abdominal organs (≈ 17 mm),
  *    forward motion of the anterior chest and abdominal wall (pump handle, ≈ 5 mm), lateral motion
  *    of the lower ribs (bucket handle, ≈ 2 mm); the spine and the arms stay;
  *  - peristalsis: a contraction ring travelling down the oesophagus (≈ 3.5 cm/s), antral waves of
  *    the stomach towards the pylorus (3/min), each a radial contraction about the lumen centreline;
- *  - (glass only) the cusps of the aortic and pulmonary valves swing open against the sinus wall.
+ *  - valves (glass only): the mitral / tricuspid leaflets close the orifice (they hang 0–3 mm from the
+ *    inflow walls, so a closure of every layer would drag the walls along), the cusps of the aortic
+ *    and pulmonary valves swing open against the sinus wall. This motion is applied first, in rest
+ *    space, and the moved point is then carried by the other components (d = v + d_all(p + v)): the
+ *    leaflets keep their place relative to the walls they hang in however those move.
  *
  * Every position below is relative to an ANCHOR (rest-space point): the shader receives the anchors
  * relative to a reference point near the camera (precise at cell scale), the JS version uses them
@@ -27,7 +31,10 @@
 import type { Box, V3 } from '../sdf/types';
 import { add, cross, dot, mul, norm, sub } from '../sdf/math';
 import { VESSELS } from '../anatomy/landmarks';
-import { APEX, AV, AVn, hd, L, LAc, LVc, MV, nMV, nTV, PT_PTS, PV, PVn, RA_AX, RAc, SD, TD, TV } from '../anatomy/modules/cardio/heart';
+import {
+  APEX, AV, AVn, hd, L, LAc, LVc, MV, nMV, nTV, PT_PTS, PV, PVn, RA_AX, RAc, SD, TD, TV, TV_LOBE, TV_SADDLE,
+} from '../anatomy/modules/cardio/heart';
+import { AORTA_LINE } from '../anatomy/modules/cardio/vessels';
 import { basis } from '../anatomy/modules/cardio/geom';
 import { ESOPHAGUS, ESOPHAGUS_R, STOMACH } from '../anatomy/modules/digestive/layout';
 import { ESO_AMP, type Drive } from './cycle';
@@ -47,8 +54,30 @@ function slFrame(V: V3, U: V3, toward: V3): [V3, V3, V3] {
 const AVF = slFrame(AV, AVn, PV);
 const PVF = slFrame(PV, PVn, AV);
 
-/** Aortic root → arch (pulse) and pulmonary trunk; oesophagus; gastric antrum (body → pylorus). */
-const AORTA_PTS: V3[] = [AV, ...VESSELS.aorta.slice(0, 7)];
+/** Douglas–Peucker: the fewest points of P that keep every point of P within tol of the polyline. */
+function simplify(P: V3[], tol: number): V3[] {
+  const keep = P.map((_, i) => i === 0 || i === P.length - 1);
+  const rec = (i: number, j: number): void => {
+    const a = P[i], ab = sub(P[j], a), l2 = dot(ab, ab);
+    let m = 0, k = -1;
+    for (let q = i + 1; q < j; q++) {
+      const ap = sub(P[q], a), t = Math.max(0, Math.min(1, dot(ap, ab) / l2));
+      const d = Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t);
+      if (d > m) { m = d; k = q; }
+    }
+    if (m > tol) { keep[k] = true; rec(i, k); rec(k, j); }
+  };
+  rec(0, P.length - 1);
+  return P.filter((_, i) => keep[i]);
+}
+/**
+ * Aortic root → arch (pulse): the centreline the aorta is built along (cardio/vessels.ts AORTA_LINE,
+ * the spline through VESSELS.aorta; its control polygon lies up to 4.7 mm off it) from the valve to
+ * the 7th landmark (beyond the arch), thinned to 0.5 mm. Pulmonary trunk; oesophagus; gastric antrum
+ * (body → pylorus).
+ */
+const AO_END = AORTA_LINE.reduce((b, p, i, a) => (Math.hypot(...sub(p, VESSELS.aorta[6])) < Math.hypot(...sub(a[b], VESSELS.aorta[6])) ? i : b), 0);
+const AORTA_PTS: V3[] = [AV, ...simplify(AORTA_LINE.slice(0, AO_END + 1), 0.0005)];
 const PT_LINE: V3[] = [PV, ...PT_PTS.slice(1)];
 const ESO_PTS: V3[] = ESOPHAGUS.map((p) => [...p] as V3);
 const STO_FROM = 4;
@@ -89,19 +118,67 @@ export const F = {
   raAx: RA_AX as [V3, V3, V3], raR: [0.026, 0.020, 0.019] as V3,
   laAx: LA_AX as [V3, V3, V3], laR: [0.028, 0.016, 0.016] as V3,
   atF: 0.16, atK0: 0.85, atK1: 1.55,
-  /** Mitral / tricuspid: axis (into the ventricle), annulus radius, cusp depth, free-edge radius. */
-  mv: { U: nMV, Ra: 0.0122, depth: 0.0125, Rf: 0.0072 },
-  tv: { U: nTV, Ra: 0.0125, depth: 0.0120, Rf: 0.0078 },
-  avcF: 0.7, avcW0: 0.0005, avcW1: 0.004, avcH: 0.009,
+  /**
+   * Mitral / tricuspid leaflets (cardio/heart.ts avValve): axis U (into the ventricle) and the body the
+   * leaflets hang on — a round cone from the annulus (radius Ra) to the free edge (Rf, `depth` below
+   * it); z1: depth below the annulus where the closure is complete; reach: radius beyond which
+   * nothing moves. The tricuspid annulus is oval and saddle-shaped (TV_LOBE, TV_SADDLE): its body is
+   * blended (k) with the lobe — an ellipsoid centred `o` from TV, axes ax, radii r (h1 = 7 mm along U,
+   * as in buildHeart) — and depths count from the bent annulus (the cylinder of radius rc round the
+   * axis through TV + o along w; depth = rc − distance from it).
+   */
+  mv: { U: nMV, Ra: 0.0122, depth: 0.0125, Rf: 0.0072, z1: 0.005, reach: 0.0122 + 0.003, chH0: 0.0125 + 0.0006, chH1: 0.0188 },
+  tv: {
+    U: nTV, Ra: 0.0125, depth: 0.0120, Rf: 0.0100, z1: 0.0055,
+    reach: Math.max(0.0125, TV_LOBE.d + TV_LOBE.r) + TV_LOBE.k / 4 + 0.004, chH0: 0.0120 + 0.0006, chH1: 0.018,
+  },
+  tvLobe: {
+    o: mul(TV_LOBE.v, TV_LOBE.d), ax: [TV_LOBE.v, norm(cross(nTV, TV_LOBE.v)), nTV] as [V3, V3, V3],
+    r: [TV_LOBE.r, TV_LOBE.r, 0.007] as V3, k: TV_LOBE.k,
+  },
+  tvSaddle: { o: mul(nTV, TV_SADDLE.rc), w: TV_SADDLE.w, rc: TV_SADDLE.rc },
+  /**
+   * Closure (AV closed, drive avc): every point near the leaflets moves towards the valve axis by a
+   * fraction of its distance. Glass (the leaflets, in rest space; displace() then carries them with
+   * every layer): avcMax, ramped in from the annulus to z1, faded out below the free edge (depth →
+   * depth + avcB) and outside the body (avcW0 → avcW1) — the orifice closes to a pinhole. All layers (the chordae and the papillary tips by the free edge): avcC,
+   * ramped in avcC0 → avcC1 below the annulus and faded out avcCW0 → avcCW1 outside the body — the
+   * chordae follow part of the way while the inflow walls next to the leaflets stay (≤ 2.4 mm).
+   */
+  avcMax: 0.97, avcB: 0.009, avcW0: 0.0007, avcW1: 0.003,
+  avcC: 0.6, avcC0: 0.006, avcC1: 0.009, avcCW0: 0.00045, avcCW1: 0.0024,
+  /**
+   * The chordae themselves (displaceChordae; drawn for the tendon vertices of the solid layer): they
+   * close with the leaflets they hold — avcMax of the way to the valve axis, ramped in below the annulus
+   * as the leaflets (z1), so at their insertions they move exactly as the leaflet edge — down to just
+   * below the deepest free edge (chH0, in mv / tv; above it a chord can lie beside a leaflet, which must
+   * not overtake it), then faded out to rest at chH1: the tricuspid at its septal papillary head (19.5 mm
+   * below the annulus), the mitral just above the forks of its chordae (18.9 … 21.4 mm; the papillary heads
+   * are 34.5 mm down), whose bundled thin cones the coarser mesh levels wrap with a few vertices of the
+   * cavity's endocardium — those keep the space field, so the chordae must be at rest there. Beyond
+   * chR0 → chR1 from the axis it fades out too (the chordae stay within 14.2 mm of their own valve's
+   * axis, ≥ 31 mm from the other's).
+   */
+  chR0: 0.015, chR1: 0.018,
   /** Chest plane clamp: normal, normal-motion fade (behind the plane), total fade (around it). */
   chestN: CHEST_N, chestK1: 0.012, chestF0: -0.004, chestF1: 0.002,
   /** Arterial pulse: radial widening fraction, lumen radii, falloff (normalised radius). */
   aoF: 0.07, aoR: 0.0115, ptR: 0.011, aoK0: 1.0, aoK1: 1.6,
-  /** Semilunar cusps (glass): frames, annulus radii, free-edge height, opening angle (rad). */
-  avF: AVF, avR: 0.0104, pvF: PVF, pvR: 0.0103, slH: 0.42,
-  /** Opening: each cusp point turns about the hinge towards the wall line (angle slOpen in the (ρ − R, h)
-   *  plane), by slMix of the way: the cusp lies flat against the sinus wall, the orifice opens. */
-  slOpen: (92 * Math.PI) / 180, slMix: 0.88,
+  /**
+   * Semilunar cusps (glass): frames, annulus radii; the window of the cusps in h / R (cardio/heart.ts
+   * semilunar(): commissures and the top of the cusps at 0.62 R + 0.2 mm, so the whole cusp turns and
+   * nothing above it moves).
+   */
+  avF: AVF, avR: 0.0104, pvF: PVF, pvR: 0.0103, slTop0: 0.68, slTop1: 0.88,
+  /**
+   * Opening: each cusp point turns about the hinge (on the attachment: 0.6 mm outside the annulus,
+   * 0.5 mm below it) towards the polar angle slOpen in the (ρ − R, h) plane, by 1 − slKeep of the way
+   * — the cusp lies back in its sinus (aortic 80°, pulmonary 82°; at the commissures 92°, along the
+   * wall). slKeep: the share of its spread of polar angles the open cusp keeps (turned all the way, the
+   * 1 mm cusp collapsed to a sheet of zero thickness, its two faces coinciding).
+   */
+  slHinge: [0.0006, -0.0005] as [number, number],
+  slOpen: [(80 * Math.PI) / 180, (82 * Math.PI) / 180] as [number, number], slOpenC: (92 * Math.PI) / 180, slKeep: 0.12,
   /** Breathing (relative to the anchor (0, 1.2, 0)). */
   brD: 0.017,
   brVTop: 0.23, brVDome: 0.01, brVLow0: -0.26, brVLow1: -0.01,
@@ -157,7 +234,8 @@ export const SUPPORT: Record<ComponentId, Box> = (() => {
   const arteries = boxJoin(boxOf(AORTA_PTS, F.aoR * F.aoK1), boxOf(PT_LINE, F.ptR * F.aoK1));
   const eso = boxOf(ESO_PTS, F.esoR * F.esoK1);
   const stomach = boxOf(STO_PTS, Math.max(...STO_R) * F.stoK1);
-  const valves = boxJoin(boxOf([AV], F.avR * 1.6), boxOf([PV], F.pvR * 1.6));
+  const avBox = (c: V3, V: { U: V3; depth: number; reach: number }) => boxOf([c, add(c, mul(V.U, V.depth + F.avcB))], V.reach);
+  const valves = boxJoin(boxOf([AV], F.avR * 1.6), boxOf([PV], F.pvR * 1.6), avBox(MV, F.mv), avBox(TV, F.tv));
   // (the heart's chest clamp only removes motion; the box is padded by 1 mm for float32 slack)
   const pad = (b: Box): Box => [b[0] - 0.001, b[1] - 0.001, b[2] - 0.001, b[3] + 0.001, b[4] + 0.001, b[5] + 0.001];
   return { heart: pad(heart), breath: pad(breath), arteries: pad(arteries), eso: pad(eso), stomach: pad(stomach), valves: pad(valves) };
@@ -171,7 +249,7 @@ export const SUPPORT_ALL: Box = boxJoin(...COMPONENTS.map((c) => SUPPORT[c]));
  * tests/physio.test.ts, rounded up ≥ 20 %).
  */
 export const BOUND: Record<ComponentId, number> = {
-  heart: 0.019, breath: 0.022, arteries: 0.0016, eso: 0.006, stomach: 0.011, valves: 0.013,
+  heart: 0.019, breath: 0.022, arteries: 0.0016, eso: 0.006, stomach: 0.011, valves: 0.021,
 };
 
 /** Largest displacement anywhere (m): the sum of the component bounds. */
@@ -190,7 +268,7 @@ export function componentScale(c: ComponentId, D: Drive): number {
     case 'arteries': return D.ao;
     case 'eso': return D.ea / ESO_AMP;
     case 'stomach': return D.sa / 0.5;
-    case 'valves': return D.so;
+    case 'valves': return Math.max(D.so, D.avc);
   }
 }
 
@@ -224,7 +302,7 @@ const P = ANCHORS;
 const LN = new Float64Array(6);
 /** Softness of the polyline projection (m): blends the segments' feet near the bisector of a bend. */
 export const LINE_TAU = 0.0008;
-const SEG_D = new Float64Array(16), SEG_S = new Float64Array(16), SEG_E = new Float64Array(48), SEG_R = new Float64Array(16);
+const SEG_D = new Float64Array(32), SEG_S = new Float64Array(32), SEG_E = new Float64Array(96), SEG_R = new Float64Array(32);
 
 /**
  * Smooth projection onto polyline P[i0 … i0+n−1]: the plain closest point jumps across the bisector
@@ -259,6 +337,88 @@ function line(i0: number, n: number, cum: readonly number[], radii: readonly num
   const k = el > 1e-12 ? r / el : 0;
   LN[0] = s / ws; LN[1] = ex * k; LN[2] = ey * k; LN[3] = ez * k; LN[4] = r; LN[5] = R / ws;
   return LN;
+}
+
+/** Round cone about an axis, in its (ρ, h) half-plane: radius r1 at h = 0, r2 at h = len (exact, iq). */
+export function roundCone2(rho: number, h: number, r1: number, r2: number, len: number): number {
+  const b = (r1 - r2) / len, a = Math.sqrt(1 - b * b);
+  const k = a * h - b * rho;
+  if (k < 0) return Math.sqrt(rho * rho + h * h) - r1;
+  if (k > a * len) return Math.sqrt(rho * rho + (h - len) * (h - len)) - r2;
+  return a * rho + b * h - r1;
+}
+/** Polynomial smooth minimum (sdf/evalScalar.ts smin). */
+function smin(a: number, b: number, k: number): number {
+  let h = 0.5 + (0.5 * (b - a)) / k;
+  h = h < 0 ? 0 : h > 1 ? 1 : h;
+  return b + (a - b) * h - k * h * (1 - h);
+}
+
+/** Radial vector of the last avClosure() (from the valve axis). */
+const AVR = new Float64Array(3);
+/**
+ * Mitral (j = 0) / tricuspid (1) closure at (x, y, z): the fraction of the way to the valve axis — of
+ * every layer (`glass` false: chordae, papillary tips) or of the leaflets (`glass` true; displace()
+ * moves them first and then with every layer at the moved point, near the axis where the every-layer
+ * closure is small: 1 − (1 − cf)(1 − c) ≥ cf of the way). Leaves the radial vector in AVR.
+ */
+export function avClosure(j: number, x: number, y: number, z: number, glass: boolean): number {
+  const c = P[j === 0 ? A.mv : A.tv], V = j === 0 ? F.mv : F.tv, U = V.U;
+  const ex = x - c[0], ey = y - c[1], ez = z - c[2];
+  const h = ex * U[0] + ey * U[1] + ez * U[2];
+  const bot = 1 - ss(V.depth, V.depth + F.avcB, h);
+  if (!(bot > 0) || h <= -0.002) return 0;
+  const rx = ex - h * U[0], ry = ey - h * U[1], rz = ez - h * U[2];
+  const rho = Math.sqrt(rx * rx + ry * ry + rz * rz);
+  if (rho >= V.reach) return 0;
+  // depth below the annulus (tricuspid: below the saddle)
+  let hs = h, sd = roundCone2(rho, h, V.Ra, V.Rf, V.depth);
+  if (j === 1) {
+    const s = F.tvSaddle, qx = ex - s.o[0], qy = ey - s.o[1], qz = ez - s.o[2];
+    const t = qx * s.w[0] + qy * s.w[1] + qz * s.w[2];
+    const px = qx - t * s.w[0], py = qy - t * s.w[1], pz = qz - t * s.w[2];
+    hs = s.rc - Math.sqrt(px * px + py * py + pz * pz);
+    // the lobe of the oval annulus (iq's ellipsoid distance)
+    const lb = F.tvLobe, lx = ex - lb.o[0], ly = ey - lb.o[1], lz = ez - lb.o[2];
+    const a0 = lx * lb.ax[0][0] + ly * lb.ax[0][1] + lz * lb.ax[0][2];
+    const a1 = lx * lb.ax[1][0] + ly * lb.ax[1][1] + lz * lb.ax[1][2];
+    const a2 = lx * lb.ax[2][0] + ly * lb.ax[2][1] + lz * lb.ax[2][2];
+    const k0 = Math.hypot(a0 / lb.r[0], a1 / lb.r[1], a2 / lb.r[2]);
+    const k1 = Math.hypot(a0 / (lb.r[0] * lb.r[0]), a1 / (lb.r[1] * lb.r[1]), a2 / (lb.r[2] * lb.r[2]));
+    sd = smin(sd, k1 > 1e-12 ? (k0 * (k0 - 1)) / k1 : -lb.r[2], lb.k);
+  }
+  if (hs <= 0) return 0;
+  AVR[0] = rx; AVR[1] = ry; AVR[2] = rz;
+  if (glass) return F.avcMax * bot * ss(0, V.z1, hs) * (1 - ss(F.avcW0, F.avcW1, sd));
+  return F.avcC * bot * ss(F.avcC0, F.avcC1, hs) * (1 - ss(F.avcCW0, F.avcCW1, sd));
+}
+
+/**
+ * Chordae of the mitral (j = 0) / tricuspid (1) valve at (x, y, z): the fraction of the way to the
+ * valve axis (F.chR0 …: the leaflets' closure, avcMax ramped in below the annulus over z1, down to chH0,
+ * faded out to the papillary heads at chH1 and beyond chR0 → chR1 from the axis). It depends on the
+ * radius only through that outer fade, so at every depth and azimuth the chordae keep their radial
+ * order (no chord overtakes another). Leaves the radial vector in AVR.
+ */
+export function chordClosure(j: number, x: number, y: number, z: number): number {
+  const c = P[j === 0 ? A.mv : A.tv], V = j === 0 ? F.mv : F.tv, U = V.U;
+  const ex = x - c[0], ey = y - c[1], ez = z - c[2];
+  const h = ex * U[0] + ey * U[1] + ez * U[2];
+  if (!(h > 0) || h >= V.chH1) return 0;
+  const rx = ex - h * U[0], ry = ey - h * U[1], rz = ez - h * U[2];
+  const rho = Math.sqrt(rx * rx + ry * ry + rz * rz);
+  if (rho >= F.chR1) return 0;
+  // depth below the annulus (tricuspid: below the saddle), as the leaflets
+  let hs = h;
+  if (j === 1) {
+    const s = F.tvSaddle, qx = ex - s.o[0], qy = ey - s.o[1], qz = ez - s.o[2];
+    const t = qx * s.w[0] + qy * s.w[1] + qz * s.w[2];
+    const px = qx - t * s.w[0], py = qy - t * s.w[1], pz = qz - t * s.w[2];
+    hs = s.rc - Math.sqrt(px * px + py * py + pz * pz);
+  }
+  if (hs <= 0) return 0;
+  AVR[0] = rx; AVR[1] = ry; AVR[2] = rz;
+  return F.avcMax * ss(0, V.z1, hs) * (1 - ss(V.chH0, V.chH1, h)) * (1 - ss(F.chR0, F.chR1, rho));
 }
 
 /** Heart component (all layers). Adds to out. */
@@ -302,19 +462,11 @@ function heart(D: Drive, x: number, y: number, z: number, out: Float64Array | nu
       dx += k * ex0; dy += k * ey0; dz += k * ez0;
     }
   }
-  // mitral / tricuspid cusps close: the orifice narrows towards the valve axis
+  // mitral / tricuspid closure: the chordae and the papillary tips by the free edges follow the leaflets in part
   if (D.avc !== 0) {
     for (let j = 0; j < 2; j++) {
-      const c = P[j === 0 ? A.mv : A.tv], V = j === 0 ? F.mv : F.tv, U = V.U;
-      const ex0 = x - c[0], ey0 = y - c[1], ez0 = z - c[2];
-      const h = ex0 * U[0] + ey0 * U[1] + ez0 * U[2];
-      const rx = ex0 - h * U[0], ry = ey0 - h * U[1], rz = ez0 - h * U[2];
-      const rho = Math.sqrt(rx * rx + ry * ry + rz * rz);
-      const hc = h / V.depth;
-      const cone = V.Ra + (V.Rf - V.Ra) * (hc < 0 ? 0 : hc > 1 ? 1 : hc);
-      const w = ss(0, V.depth, h) * (1 - ss(V.depth, V.depth + F.avcH, h)) * (1 - ss(F.avcW0, F.avcW1, rho - cone));
-      const k = -D.avc * F.avcF * w;
-      dx += k * rx; dy += k * ry; dz += k * rz;
+      const k = -D.avc * avClosure(j, x, y, z, false);
+      if (k !== 0) { dx += k * AVR[0]; dy += k * AVR[1]; dz += k * AVR[2]; }
     }
   }
   // the sternocostal surface slides along the back of the sternum instead of pushing into it
@@ -388,43 +540,114 @@ function semilunar(D: Drive, x: number, y: number, z: number, out: Float64Array 
     const h = ex0 * U[0] + ey0 * U[1] + ez0 * U[2];
     const rx = ex0 - h * U[0], ry = ey0 - h * U[1], rz = ez0 - h * U[2];
     const rho = Math.sqrt(rx * rx + ry * ry + rz * rz);
-    const hf = R * F.slH;
-    const w = (1 - ss(R, R * 1.18, rho)) * ss(-0.004, -0.0025, h) * (1 - ss(hf + 0.001, hf + 0.003, h));
+    const w = (1 - ss(R, R * 1.18, rho)) * ss(-0.004, -0.0025, h) * (1 - ss(R * F.slTop0, R * F.slTop1, h));
     if (!(w > 0)) continue;
     const inv = 1 / Math.max(rho, 1e-5);
     const nx = rx * inv, ny = ry * inv, nz = rz * inv;
-    // the middle of each cusp opens fully, the commissures (azimuth 0, 120°, 240° from e1) stay
+    // the target angle: the middle of each cusp lies back in its sinus, by the commissures (azimuth 0,
+    // 120°, 240° from e1) the cusp edges and the coaptation lines go up along the wall. (Every part of
+    // the cusp turns with it: holding the part near the wall by the commissures while the inner part
+    // turned folded the cusp over itself there.)
     const az = Math.atan2(nx * e2[0] + ny * e2[1] + nz * e2[2], nx * e1[0] + ny * e1[1] + nz * e1[2]);
-    // (near the wall only: the coaptation lines from the commissures to the centre open too)
-    const k = w * (1 + (Math.abs(Math.sin(1.5 * az)) - 1) * ss(0.55 * R, 0.95 * R, rho));
-    // turn (ρ − R, h) about the hinge on the annulus towards the wall line (polar angle, branch cut
-    // straight down from the hinge: never on a cusp)
-    const q0 = rho - R, q1 = h;
+    const sm = Math.abs(Math.sin(1.5 * az));
+    // turn (ρ − R, h) about the hinge towards the wall line (polar angle, branch cut straight down
+    // from the hinge: never on a cusp)
+    const q0 = rho - R - F.slHinge[0], q1 = h - F.slHinge[1];
     let be = Math.atan2(q1, q0);
     if (be < -Math.PI / 2) be += 2 * Math.PI;
     const ql = Math.sqrt(q0 * q0 + q1 * q1);
-    const b2 = be + D.so * F.slMix * (F.slOpen - be);
+    const b2 = be + D.so * (1 - F.slKeep) * (F.slOpenC + (F.slOpen[j] - F.slOpenC) * sm - be);
     const d0 = ql * Math.cos(b2) - q0, d1 = ql * Math.sin(b2) - q1;
-    out[0] += k * (d0 * nx + d1 * U[0]); out[1] += k * (d0 * ny + d1 * U[1]); out[2] += k * (d0 * nz + d1 * U[2]);
+    out[0] += w * (d0 * nx + d1 * U[0]); out[1] += w * (d0 * ny + d1 * U[1]); out[2] += w * (d0 * nz + d1 * U[2]);
   }
 }
 
-/**
- * d(p) at a rest-space point (m). `glass`: include the glass-only terms (semilunar cusps). Writes and
- * returns `out` (3 numbers).
- */
-export function displace(D: Drive, x: number, y: number, z: number, out: Float64Array | number[], glass = false): Float64Array | number[] {
+/** Valves (glass layer only, in rest space): the AV leaflets close, the semilunar cusps open. Adds to out. */
+function valves(D: Drive, x: number, y: number, z: number, out: Float64Array | number[]): void {
+  if (D.so !== 0) semilunar(D, x, y, z, out);
+  if (D.avc !== 0) {
+    for (let j = 0; j < 2; j++) {
+      const k = -D.avc * avClosure(j, x, y, z, true);
+      if (k !== 0) { out[0] += k * AVR[0]; out[1] += k * AVR[1]; out[2] += k * AVR[2]; }
+    }
+  }
+}
+
+/** Every layer's displacement at (x, y, z) (adds nothing outside the supports). Writes out. */
+function layers(D: Drive, x: number, y: number, z: number, out: Float64Array | number[]): void {
   out[0] = 0; out[1] = 0; out[2] = 0;
-  if (!(D.m > 0) || !inBox(SUPPORT_ALL, x, y, z)) return out;
+  if (!inBox(SUPPORT_ALL, x, y, z)) return;
   const S = SUPPORT;
   if (inBox(S.heart, x, y, z)) heart(D, x, y, z, out);
   if (D.br !== 0 && inBox(S.breath, x, y, z)) breathing(D, x, y, z, out);
   if (D.ao !== 0 && inBox(S.arteries, x, y, z)) arteries(D, x, y, z, out);
   if (D.ea !== 0 && inBox(S.eso, x, y, z)) esophagus(D, x, y, z, out);
   if (D.sa !== 0 && inBox(S.stomach, x, y, z)) stomach(D, x, y, z, out);
-  if (glass && D.so !== 0 && inBox(S.valves, x, y, z)) semilunar(D, x, y, z, out);
+}
+
+const VG = new Float64Array(3);
+
+/**
+ * d(p) at a rest-space point (m). `glass`: the glass layer — the valve leaflets / cusps first move in
+ * rest space (valves(): v, relative to the rest walls they hang in), then with every layer at the moved
+ * point: d = v + d_all(p + v). (Added at p instead, the cusps laid back against the REST sinus wall
+ * went through the wall the ventricular contraction had moved in by up to 4 mm; composed, a cusp point
+ * is inside the drawn lumen exactly when p + v is inside the rest lumen.) Writes and returns `out`.
+ */
+export function displace(D: Drive, x: number, y: number, z: number, out: Float64Array | number[], glass = false): Float64Array | number[] {
+  out[0] = 0; out[1] = 0; out[2] = 0;
+  if (!(D.m > 0) || !inBox(SUPPORT_ALL, x, y, z)) return out;
+  if (glass && (D.so !== 0 || D.avc !== 0) && inBox(SUPPORT.valves, x, y, z)) {
+    VG[0] = 0; VG[1] = 0; VG[2] = 0;
+    valves(D, x, y, z, VG);
+    const vx = VG[0], vy = VG[1], vz = VG[2];
+    layers(D, x + vx, y + vy, z + vz, out);
+    out[0] += vx; out[1] += vy; out[2] += vz;
+    return out;
+  }
+  layers(D, x, y, z, out);
   return out;
 }
+
+/**
+ * d(p) of the chordae tendineae (rest space; the shader applies it to the tendon vertices of the solid
+ * layer — tissue `tendon`, in the heart only the chordae): they first close towards the valve axis with
+ * the leaflets they hold (chordClosure; at their insertions exactly as the leaflet edge, fading out
+ * towards the papillary muscles), then move with every layer at the moved point — as the glass leaflets
+ * (displace): w + d_all(p + w). The space field (displace, the queries, every other vertex) is not
+ * changed by it: a closure that strong for every layer would squeeze the whole orifice and drag the
+ * inflow walls the leaflets hang next to. Writes and returns `out`.
+ */
+export function displaceChordae(D: Drive, x: number, y: number, z: number, out: Float64Array | number[]): Float64Array | number[] {
+  out[0] = 0; out[1] = 0; out[2] = 0;
+  if (!(D.m > 0) || !inBox(SUPPORT_ALL, x, y, z)) return out;
+  if (D.avc !== 0 && inBox(SUPPORT.valves, x, y, z)) {
+    let vx = 0, vy = 0, vz = 0;
+    for (let j = 0; j < 2; j++) {
+      const k = -D.avc * chordClosure(j, x, y, z);
+      if (k !== 0) { vx += k * AVR[0]; vy += k * AVR[1]; vz += k * AVR[2]; }
+    }
+    layers(D, x + vx, y + vy, z + vz, out);
+    out[0] += vx; out[1] += vy; out[2] += vz;
+    return out;
+  }
+  layers(D, x, y, z, out);
+  return out;
+}
+
+/** Box (rest space) outside which the chordae move as every layer (chordClosure is 0), within SUPPORT.valves. */
+export const CHORDAE_BOX: Box = (() => {
+  const ch = (c: V3, V: { U: V3; chH1: number }) => boxOf([c, add(c, mul(V.U, V.chH1))], F.chR1);
+  const b = boxJoin(ch(MV, F.mv), ch(TV, F.tv)), s = SUPPORT.valves;
+  return [Math.max(b[0], s[0]), Math.max(b[1], s[1]), Math.max(b[2], s[2]), Math.min(b[3], s[3]), Math.min(b[4], s[4]), Math.min(b[5], s[5])];
+})();
+
+/**
+ * Upper bound of |displaceChordae − displace| (m) anywhere in CHORDAE_BOX through the cycle at full
+ * amplitude (measured on a 0.5 mm grid: 20.4 mm, rounded up ≥ 20 %; tests/physio-valves.test.ts). Within
+ * maxDisplacementIn, which counts BOUND.valves for every layer there.
+ */
+export const BOUND_CHORDAE = 0.025;
 
 // ───────────────────────────── inverse map, local distortion ─────────────────────────────
 
@@ -495,9 +718,9 @@ const R = new Float64Array(3), DX = new Float64Array(3);
 
 /**
  * Rest point X with X + d(X) = p (the inverse of the drawn deformation): X₀ = p − d(p), one
- * fixed-point refinement X₁ = p − d(X₀), then Newton steps with the Jacobian (re-used within `reuse`
- * metres and the same epoch) until the residual is below `tol`. Writes out[0..2]; returns the final
- * residual (m).
+ * fixed-point refinement X₁ = p − d(X₀), then damped Newton steps with the Jacobian (re-used within
+ * `reuse` metres and the same epoch) until the residual is below `tol`. Writes out[0..2]; returns the
+ * final residual (m).
  */
 export function restPoint(D: Drive, x: number, y: number, z: number, out: Float64Array | number[], W: InverseWork, epoch: number, tol = 1e-11, reuse = 0.001): number {
   W.evals = 0;
@@ -513,18 +736,33 @@ export function restPoint(D: Drive, x: number, y: number, z: number, out: Float6
   displace(D, X0, X1, X2, R); W.evals++;
   X0 = x - R[0]; X1 = y - R[1]; X2 = z - R[2];
   let res = Infinity;
-  for (let it = 0; it < 6; it++) {
+  // (damped: a step that does not lower the residual is halved — the full step overshoots where the
+  // AV closure bends the map strongly, and plain Newton then cycles between two points)
+  let base = Infinity, b0 = 0, b1 = 0, b2 = 0, s0 = 0, s1 = 0, s2 = 0, halved = 0;
+  for (let it = 0; it < 12; it++) {
     displace(D, X0, X1, X2, R); W.evals++;
     DX[0] = X0 + R[0] - x; DX[1] = X1 + R[1] - y; DX[2] = X2 + R[2] - z;
     const r = Math.hypot(DX[0], DX[1], DX[2]);
     if (r < res) { res = r; out[0] = X0; out[1] = X1; out[2] = X2; }
     if (r <= tol) break;
-    if (!(W.epoch === epoch && Math.abs(W.jx - X0) < reuse && Math.abs(W.jy - X1) < reuse && Math.abs(W.jz - X2) < reuse)) {
+    if (r >= base && halved < 5) {
+      halved++; s0 *= 0.5; s1 *= 0.5; s2 *= 0.5;
+      X0 = b0 - s0; X1 = b1 - s1; X2 = b2 - s2;
+      W.jx = NaN; // (and a fresh Jacobian at the next point)
+      continue;
+    }
+    // a re-used Jacobian that no longer cuts the residual tenfold is refreshed
+    const slow = r > 0.1 * base;
+    halved = 0; base = r; b0 = X0; b1 = X1; b2 = X2;
+    if (slow || !(W.epoch === epoch && Math.abs(W.jx - X0) < reuse && Math.abs(W.jy - X1) < reuse && Math.abs(W.jz - X2) < reuse)) {
       jacobian(D, X0, X1, X2, W.J); W.evals += 6;
       W.jx = X0; W.jy = X1; W.jz = X2; W.epoch = epoch;
     }
     if (!solveIJ(W.J, DX)) break;
-    X0 -= DX[0]; X1 -= DX[1]; X2 -= DX[2];
+    // (at most 3 mm per step: where the map compresses strongly the linear step shoots far off)
+    const sl = Math.hypot(DX[0], DX[1], DX[2]), sk = sl > 0.003 ? 0.003 / sl : 1;
+    s0 = DX[0] * sk; s1 = DX[1] * sk; s2 = DX[2] * sk;
+    X0 -= s0; X1 -= s1; X2 -= s2;
   }
   return res;
 }

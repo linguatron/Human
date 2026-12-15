@@ -9,6 +9,9 @@
  *  5. trunk sections vs TORSO.sections, overall and face proportions (soft-tissue midline profile)
  *  6. body POIs are in free space
  * Exit code 1 if a hard requirement fails.
+ *
+ * The dense scans (4b, 5) only compare the field with thresholds: they use the hull pruned per 8 mm
+ * cell (tools/lib/cells.ts CellTree.settle), which compares exactly as the whole hull does.
  */
 import { buildAnatomy } from '../../registry';
 import { bodyModule } from '../body';
@@ -20,6 +23,7 @@ import {
   brainEnvelope, handLayout, footLayout, samplePolyline, mx,
 } from '../../landmarks';
 import { POCKET_BACK, UPPER_LIP_Y, LOWER_LIP_Y } from './head';
+import { CellTree } from '../../../../tools/lib/cells';
 
 const verbose = process.argv.includes('--verbose');
 let hard = 0, soft = 0;
@@ -36,6 +40,10 @@ const tBuild = performance.now() - t0;
 const A = buildAnatomy([bodyModule]);
 const hull = A.hull as CNode;
 const D = (p: V3) => evalD(hull, p[0], p[1], p[2]);
+/** D for sign tests only (compares with 0 exactly as D does). */
+const signHull = new CellTree(hull, { cell: 0.032, margin: 1e-4 });
+const S0 = [0];
+const Ds = (p: V3) => signHull.settle(p[0], p[1], p[2], S0);
 console.log('── build ──');
 for (const w of A.warnings) fail('build warning: ' + w);
 const hullLeaves = countLeaves(hull);
@@ -301,19 +309,23 @@ for (const r of reqs) {
   }
   const bad: V3[] = [];
   const st = 0.006;
+  // D for the band test only (compares with −0.6 / −4 mm exactly as D does)
+  const bandHull = new CellTree(hull, { cell: 0.024, margin: 0.005 });
+  const SB = [-0.0006, -0.0040];
+  const Db = (p: V3) => bandHull.settle(p[0], p[1], p[2], SB);
   for (let x = 0; x <= 0.40; x += st)
     for (let y = 0.0; y <= 1.76; y += st)
       for (let z = -0.15; z <= 0.13; z += st) {
-        const d = D([x, y, z]);
+        const d = Db([x, y, z]);
         if (!(d < -0.0006 && d > -0.0040)) continue;
-        if (!dirs.every((u) => D([x + u[0] * 0.012, y + u[1] * 0.012, z + u[2] * 0.012]) < 0)) continue;
+        if (!dirs.every((u) => Ds([x + u[0] * 0.012, y + u[1] * 0.012, z + u[2] * 0.012]) < 0)) continue;
         // candidate: estimate the true distance to the surface by marching along 120 directions
         let near = Infinity;
         for (let i = 0; i < 120 && near > 0.0055; i++) {
           const w = 1 - (2 * (i + 0.5)) / 120, rr = Math.sqrt(1 - w * w), ph = i * 2.399963;
           const u: V3 = [rr * Math.cos(ph), rr * Math.sin(ph), w];
           for (let t = 0.0005; t < near && t <= 0.012; t += 0.0005)
-            if (D([x + u[0] * t, y + u[1] * t, z + u[2] * t]) > 0) { near = t; break; }
+            if (Ds([x + u[0] * t, y + u[1] * t, z + u[2] * t]) > 0) { near = t; break; }
         }
         if (near > 0.0055) bad.push([x, y, z]);
       }
@@ -327,8 +339,8 @@ for (const r of reqs) {
 console.log('── trunk sections (actual vs TORSO.sections) ──');
 const march = (o: V3, dir: V3, max = 0.4) => {
   let t = 0;
-  if (D(o) > 0) return NaN;
-  while (t < max && D([o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t]) < 0) t += 0.0005;
+  if (Ds(o) > 0) return NaN;
+  while (t < max && Ds([o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t]) < 0) t += 0.0005;
   return t;
 };
 for (const s of TORSO.sections) {
@@ -342,23 +354,23 @@ for (const s of TORSO.sections) {
 }
 {
   let top = 1.8;
-  while (top > 1.6 && D([0, top, HEAD.vertex[2]]) > 0) top -= 0.0005;
+  while (top > 1.6 && Ds([0, top, HEAD.vertex[2]]) > 0) top -= 0.0005;
   let shoulder = 0;
   for (let y = 1.30; y <= 1.47; y += 0.01) for (let z = -0.06; z <= 0.04; z += 0.01) { const m = march([0.12, y, z], [1, 0, 0]); if (m === m) shoulder = Math.max(shoulder, m + 0.12); }
   let chinY = HEAD.chin[1];
-  while (chinY > 1.45 && D([0, chinY, HEAD.chin[2] - 0.012]) < 0) chinY -= 0.0005;
+  while (chinY > 1.45 && Ds([0, chinY, HEAD.chin[2] - 0.012]) < 0) chinY -= 0.0005;
   const headH = top - chinY;
   console.log(`  height ${top.toFixed(3)} m, head (vertex→menton) ${mm(headH)} → ${(top / headH).toFixed(2)} heads; bideltoid width ${mm(2 * shoulder)} = ${(2 * shoulder / headH).toFixed(2)} head heights`);
 
   // face proportions on the midline soft-tissue profile (adult ranges, soft warnings)
-  const zF = (y: number) => { for (let z = 0.135; z > 0; z -= 0.00025) if (D([0, y, z]) < 0) return z; return NaN; };
+  const zF = (y: number) => { for (let z = 0.135; z > 0; z -= 0.00025) if (Ds([0, y, z]) < 0) return z; return NaN; };
   let nasY = 0, nasZ = 1;
   for (let y = HEAD.eyeL[1] + 0.002; y < HEAD.eyeL[1] + 0.025; y += 0.00025) { const z = zF(y); if (z < nasZ) { nasZ = z; nasY = y; } }
   const sn = HEAD.subnasale, stomion = (HEAD.upperLipY + HEAD.lowerLipY) / 2;
   // columella underside (lowest skin point at depth z) fitted over 1.5–5.5 mm in front of the subnasale
   const cz: number[] = [], cy: number[] = [];
   for (let z = sn[2] + 0.0015; z <= sn[2] + 0.0055; z += 0.00025) {
-    for (let y = sn[1] - 0.004; y < sn[1] + 0.012; y += 0.00005) if (D([0, y, z]) < 0) { cz.push(z); cy.push(y); break; }
+    for (let y = sn[1] - 0.004; y < sn[1] + 0.012; y += 0.00005) if (Ds([0, y, z]) < 0) { cz.push(z); cy.push(y); break; }
   }
   const mz = cz.reduce((a, b) => a + b, 0) / cz.length, my = cy.reduce((a, b) => a + b, 0) / cy.length;
   const slope = cz.reduce((a, z, i) => a + (z - mz) * (cy[i] - my), 0) / cz.reduce((a, z) => a + (z - mz) ** 2, 0);

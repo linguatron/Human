@@ -12,14 +12,16 @@
 import type { FiberSpec, M3, SdfNode, V3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { LIMBS, handLayout } from '../../landmarks';
-import { skinBackZ, HUMERAL_HEAD_R } from '../skeleton/shoulder';
-import { ribcageBackZ } from '../skeleton/thorax';
+import { HUMERAL_HEAD_R } from '../skeleton/shoulder';
+import { bladeZ } from '../skeleton/thorax';
 import {
   add, sub, mul, norm, lerp, cross, dot, limbFrame, wedge, axisBelly, axisCone, spindle, roundSpindle, tendon,
   flatTendon, halfSpace, skinClip, ortho, muscle, assemble, envOf, pruneNode, nodeBox, nodeBoxes, channelsNear, GAP, APONEUROSIS, MUSCLE, PRUNE_SAFETY,
   type LimbFrame, type MPart, type Seg,
 } from './util';
-import type { SkinRegions } from './skin';
+import { skinRegions, type SkinRegions } from './skin';
+import { corridors } from './channels';
+import { ribCageKeepout, scapulaCostal } from './keepouts';
 
 export const UA = limbFrame(LIMBS.shoulder, LIMBS.elbow);
 export const FA = limbFrame(LIMBS.elbow, LIMBS.wrist);
@@ -40,10 +42,12 @@ export function frameAlong(d: V3, xHint: V3): M3 {
 
 // ───────────────────────── scapula reference points (as skeleton/shoulder.ts places them) ─────────────────────────
 
-/** Point on the scapular blade (centre plane) at (x, y). */
+/**
+ * Point at (x, y) of the centre plane of the scapular blade (skeleton/thorax.ts bladeZ()) moved back by
+ * `gap` − 5.5 mm (a smaller gap: in front of the plane, towards the ribs).
+ */
 export function bladeAt(x: number, y: number, gap = 0.0055): V3 {
-  const zr = ribcageBackZ(x, y) - 0.0047 - gap;
-  return [x, y, Math.max(zr, skinBackZ(x, y) + 0.0080)];
+  return [x, y, bladeZ(x, y) - (gap - 0.0055)];
 }
 /** Posterior normal of the blade (approximate, left). */
 export const BLADE_N: V3 = norm([0.35, 0.05, -1]);
@@ -155,6 +159,25 @@ function sector(label: string, F: LimbFrame, key: string, s0: number, s1: number
 
 // ───────────────────────── shoulder ─────────────────────────
 
+/** Floor of the subscapularis: this far outside the bed of the rib cage (under the blade the serratus
+ * anterior lies between them, trunk.ts chest()). */
+export const SUBSC_OFF = 0.0021;
+/** Depth of the subscapular fossa the subscapularis fills: from the centre plane of the blade towards the ribs (to its floor). */
+const SUBSC_FOSSA = 0.016;
+/**
+ * The body of the subscapularis before its floor: it fills the subscapular fossa — the space on the costal
+ * face of the blade (keepouts.ts scapulaCostal(), its back face inside the bone), 2 mm short of the
+ * borders of the blade — and converges on the lesser tubercle in front of the shoulder joint (a fan of
+ * spindles from the fossa). Built once.
+ */
+export function subscapBody(): SdfNode {
+  if (sscBody) return sscBody;
+  const fan = [bladeAt(0.0850, 1.3100, -0.0045), bladeAt(0.0820, 1.3750, -0.0045), bladeAt(0.1060, 1.3400, -0.0035)]
+    .map((p) => spindle(p, add(HUM.lesserTubercle, [-0.003, -0.002, -0.004]), 0.040, 0.007, BLADE_N, 0.004));
+  return (sscBody = S.smooth(0.006, ...fan, scapulaCostal(SUBSC_FOSSA, -0.002)));
+}
+let sscBody: SdfNode | null = null;
+
 function shoulder(sk: SkinRegions, segs: Seg[], chestSegs: Seg[]): { nodes: SdfNode[]; deltEnv: SdfNode } {
   const T = add(HUM.deltoidTuberosity, mul(UA.dir(90), 0.004));
   const m = frameAlong(UA.d, UA.dir(90));
@@ -186,6 +209,10 @@ function shoulder(sk: SkinRegions, segs: Seg[], chestSegs: Seg[]): { nodes: SdfN
   const tmA = add(SCAP.inferior, mul(BLADE_N, 0.002));
   const tmB = add(HUM.crestLesser, mul(UA.dir(200), 0.004));
   const tmMid = add(lerp(tmA, tmB, 0.45), [0.004, 0.006, -0.006]);
+  // (the teres major, the long head of the triceps and the supraspinatus pass close over the ribs at the
+  // back: like the trunk muscles they lie on the bed of the rib cage, keepouts.ts ribCageKeepout(), never
+  // inside it)
+  const cage = ribCageKeepout();
   const superficial = assemble([
     delt,
     muscle('musc_teres_minor', [spindle(add(bladeAt(0.1130, 1.3200, 0.0110), mul(BLADE_N, 0.003)), add(gt, add(mul(UA.dir(175), 0.009), mul(UA.d, 0.018))), 0.020, 0.014, BLADE_N, 0.004)],
@@ -193,17 +220,20 @@ function shoulder(sk: SkinRegions, segs: Seg[], chestSegs: Seg[]): { nodes: SdfN
     muscle('musc_teres_major', [S.smooth(0.008, roundSpindle(tmA, tmMid, 0.017, 0.006), roundSpindle(tmMid, tmB, 0.0135, 0.004))], { labelParts: notDelt }),
     // long head of the triceps: infraglenoid tubercle → between the teres muscles into the arm
     muscle('musc_triceps', [roundSpindle(add(SCAP.infraglenoid, [0.002, -0.006, -0.004]), UA.at(0.26, 215, 0.022), 0.011, 0.006)], { labelParts: notDelt }),
-  ], { clip: skinClip(sk.full), segs: [...segs, ...chestSegs] });
+  ], { clip: skinClip(sk.full), segs: [...segs, ...chestSegs], floor: cage });
   // supraspinatus: supraspinous fossa → under the acromion → top of the greater tubercle (under the trapezius)
   const ssA: V3 = [0.0840, 1.4170, -0.0600], ssB: V3 = [0.1320, 1.4340, -0.0440];
   const supra = assemble([
     muscle('musc_supraspinatus', [S.smooth(0.006, spindle(ssA, ssB, 0.028, 0.016, [0, 0.4, -1]),
       roundSpindle(lerp(ssA, ssB, 0.6), add(gt, [-0.002, 0.006, 0]), 0.0080))], { labelParts: notDelt }),
-  ], { clip: skinClip(sk.trunk, 0.0045), segs });
-  // subscapularis: costal surface of the blade → lesser tubercle (between the scapula and the ribs)
-  const sscFan = [bladeAt(0.0850, 1.3100, -0.0045), bladeAt(0.0820, 1.3750, -0.0045), bladeAt(0.1060, 1.3400, -0.0035)]
-    .map((p) => spindle(p, add(HUM.lesserTubercle, [-0.003, -0.002, -0.004]), 0.040, 0.007, BLADE_N, 0.004));
-  const subscap = assemble([muscle('musc_subscapularis', [S.smooth(0.008, ...sscFan)])], { clip: skinClip(sk.full), segs: [...segs, ...chestSegs] });
+  ], { clip: skinClip(sk.trunk, 0.0045), segs, floor: cage });
+  // subscapularis: costal surface of the blade → lesser tubercle (between the scapula and the ribs; its
+  // body subscapBody()). Its floor is the bed of the rib cage grown by SUBSC_OFF: under it the serratus
+  // anterior lies on the bed (trunk.ts chest()), between it and the ribs — the subscapularis seen from the
+  // chest through a gap between the slips of the serratus, never in front of them (its name too)
+  const sscFloor = S.offset(cage, SUBSC_OFF);
+  const subscap = assemble([muscle('musc_subscapularis', [subscapBody()], { labelParts: [S.neg(sscFloor)] })],
+    { clip: skinClip(sk.full), segs: [...segs, ...chestSegs], floor: sscFloor });
   return { nodes: [...superficial, ...supra, ...subscap], deltEnv };
 }
 
@@ -355,6 +385,15 @@ function hand(sk: SkinRegions, segs: Seg[]): SdfNode[] {
 }
 
 /** All muscles of the left upper limb (with the muscles of the scapula). */
+/**
+ * The muscles of the shoulder (left: deltoid, teres major and minor, long head of the triceps,
+ * supraspinatus, subscapularis) assembled exactly as in upperLimbL(). For tests and tools.
+ */
+export function shoulderMuscles(): SdfNode[] {
+  const cor = corridors();
+  return shoulder(skinRegions(), cor.arm, cor.chest).nodes;
+}
+
 export function upperLimbL(sk: SkinRegions, segs: Seg[], chestSegs: Seg[] = []): SdfNode[] {
   const sh = shoulder(sk, segs, chestSegs);
   return [...sh.nodes, ...armAndForearm(sk, segs, sh.deltEnv), ...hand(sk, segs)];

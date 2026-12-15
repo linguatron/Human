@@ -2,6 +2,9 @@
 // each pose / tour stop (the pose the player teleports to: path point, observer size, the stop's own look
 // target), lets the LOD settle and posts the WebGL image. Loaded by ?devtool=http://127.0.0.1:5820/views.js
 // (re-runs after every Vite reload). The page renders only for this tool afterwards.
+// A job never depends on the layers the previous one left on screen: path stops are sized with every tour
+// layer (TourPlayer.poseAt → host.freeAll), and the logged `free` is measured after the shot's own layers
+// are applied (for a path stop: all layers — the free space its size was computed from).
 (() => {
   const S = 'http://127.0.0.1:5820'; // viewsrv.py substitutes its own address
   const V = (window.__views = window.__views || {});
@@ -44,12 +47,14 @@
     const ALL = Object.fromEntries(Object.keys(app.state.layers).map((k) => [k, true]));
     V.status = 'idle';
 
+    // free space at a point with the layers on screen
+    const free = (p) => { try { return P.host.free(p[0], p[1], p[2]); } catch { return null; } };
+
     const shotsOf = (job) => {
       const out = [];
-      const free = (p) => { try { return P.host.free(p[0], p[1], p[2]); } catch { return null; } };
       if (job.kind === 'poses') {
         for (const p of job.poses) {
-          out.push({ pose: { pos: p.pos, look: p.look, scale: p.scale, layers: p.layers ?? ALL, xray: !!p.xray }, meta: { name: p.name ?? '', pos: p.pos, look: p.look, scale: p.scale, free: free(p.pos) } });
+          out.push({ pose: { pos: p.pos, look: p.look, scale: p.scale, layers: p.layers ?? ALL, xray: !!p.xray }, meta: { name: p.name ?? '', pos: p.pos, look: p.look, scale: p.scale, free: null } });
         }
         return out;
       }
@@ -58,7 +63,7 @@
         for (const id of job.ids) {
           const p = res.ctx.pois.find((x) => x.id === id);
           if (!p) throw new Error(`no POI ${id}`);
-          out.push({ pose: { pos: p.pos, look: p.look, scale: p.scale, layers: p.layers ?? ALL, xray: !!p.xray }, meta: { poi: id, name: p.name, pos: p.pos, look: p.look, scale: p.scale, free: free(p.pos), lumen: res.ctx.lumenLabel(p.pos) } });
+          out.push({ pose: { pos: p.pos, look: p.look, scale: p.scale, layers: p.layers ?? ALL, xray: !!p.xray }, meta: { poi: id, name: p.name, pos: p.pos, look: p.look, scale: p.scale, free: null, lumen: res.ctx.lumenLabel(p.pos) } });
         }
         return out;
       }
@@ -74,7 +79,7 @@
             const t = P.poseAt(leg, st.s, st.title, st.look);
             pose = { pos: t.pos, look: t.look, scale: t.scale, layers: t.layers, xray: !!t.xray };
           }
-          out.push({ pose, meta: { stop: st.n + 1, title: st.title, label: st.key, leg: leg.kind === 'view' ? `view ${leg.poi.id}` : `path ${leg.pathId}`, s: +st.s.toFixed(5), pos: pose.pos.map((v) => +v.toFixed(5)), look: pose.look.map((v) => +v.toFixed(5)), scale: +pose.scale.toPrecision(3), free: free(pose.pos), lumen: res.ctx.lumenLabel(pose.pos), text: st.text } });
+          out.push({ pose, meta: { stop: st.n + 1, title: st.title, label: st.key, leg: leg.kind === 'view' ? `view ${leg.poi.id}` : `path ${leg.pathId}`, s: +st.s.toFixed(5), pos: pose.pos.map((v) => +v.toFixed(5)), look: pose.look.map((v) => +v.toFixed(5)), scale: +pose.scale.toPrecision(3), free: null, lumen: res.ctx.lumenLabel(pose.pos), text: st.text } });
         }
       }
       return out;
@@ -94,6 +99,8 @@
         for (let k = 0; k < shots.length; k++) {
           const sh = shots[k];
           app.controls.setPose(sh.pose);
+          // free space at the camera with this shot's layers (setPose applied them before placing the observer)
+          sh.meta.free = free(sh.pose.pos);
           let calm = 0, n = 0;
           const t1 = performance.now();
           while (n < 1500 && performance.now() - t1 < 60000) {
