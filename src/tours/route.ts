@@ -76,6 +76,8 @@ export class RouteResolver {
   private readonly splines = new Map<string, PathSpline>();
   private readonly ctrlLabels = new Map<string, (string | null)[]>();
   private readonly byKey = new Map<string, LabelDef>();
+  /** Paths given by a tour itself (TourPathSegment.points), by id. */
+  private readonly inline = new Map<string, PathDef>();
   /** Lumen-label evaluations so far (diagnostics). */
   evals = 0;
 
@@ -90,7 +92,7 @@ export class RouteResolver {
   spline(id: string): PathSpline {
     let sp = this.splines.get(id);
     if (sp) return sp;
-    const def = this.ctx.paths.find((p) => p.id === id);
+    const def = this.ctx.paths.find((p) => p.id === id) ?? this.inline.get(id);
     if (!def) throw new TourError(`нет маршрута «${id}»`);
     sp = new PathSpline(def.points);
     this.splines.set(id, sp);
@@ -119,7 +121,11 @@ export class RouteResolver {
         prevEnd = [poi.pos[0], poi.pos[1], poi.pos[2]];
         continue;
       }
-      const pathDef = this.ctx.paths.find((p) => p.id === seg.path);
+      if (seg.points && !this.inline.has(seg.path)) {
+        if (this.ctx.paths.some((p) => p.id === seg.path)) throw new TourError(`маршрут «${seg.path}» уже есть в анатомии`);
+        this.inline.set(seg.path, { id: seg.path, name: seg.title ?? seg.path, points: seg.points.map((q) => [q[0], q[1], q[2]] as V3) });
+      }
+      const pathDef = this.ctx.paths.find((p) => p.id === seg.path) ?? this.inline.get(seg.path);
       if (!pathDef) throw new TourError(`нет маршрута «${seg.path}»`);
       const sp = this.spline(seg.path);
       const s0 = this.anchor(seg.path, sp, seg.from ?? 'start', 0, sp.length, prevEnd);

@@ -16,6 +16,7 @@ import type { FlyControls } from '../controls/FlyControls';
 import type { V3 } from '../sdf/types';
 import { TOURS, type TourDef } from '../data/tours';
 import { Autopilot, DEFAULT_PILOT } from './autopilot';
+import { CinemaPilot, planCinema } from './cinema';
 import { Narrator } from './narrator';
 import { RouteResolver, TourError, dwellTime, type PathLeg, type Route, type RouteLeg, type RouteStop } from './route';
 
@@ -125,11 +126,17 @@ export class TourPlayer {
   voice = false;
   /** Multiplier of the reading time at stops (tests / automation). */
   dwellScale = 1;
+  /**
+   * Videos (tools/video): the whole tour as one continuous camera move (cinema.ts) instead of the autopilot
+   * and the fades — set before start(); a tour whose track cannot be planned falls back to the normal flight.
+   */
+  cinema = false;
   stats: TourStats = newStats('');
 
   private route: Route | null = null;
   private legIndex = -1;
   private pilot: Autopilot | null = null;
+  private cine: CinemaPilot | null = null;
   private phase: TourPhase | 'idle' = 'idle';
   private paused = false;
   private stop: RouteStop | null = null;
@@ -211,6 +218,7 @@ export class TourPlayer {
       return false;
     }
     this.halt();
+    this.cine = null;
     const s = this.host.state;
     // the flight model must collide and auto-scale during a tour (the paths are validated for it)
     const forced: string[] = [];
@@ -224,6 +232,7 @@ export class TourPlayer {
     this.paused = false;
     this.stats = newStats(id);
     this.phase = 'teleport';
+    if (this.cinema && this.startCinema(route)) { this.emit(); return true; }
     this.nextLeg();
     this.emit();
     return true;
@@ -233,6 +242,7 @@ export class TourPlayer {
   stopTour(message?: string): void {
     if (this.phase === 'idle') return;
     this.halt();
+    this.cine = null;
     this.route = null;
     this.phase = 'idle';
     this.host.onChange(null);
@@ -253,6 +263,7 @@ export class TourPlayer {
   /** At a stop: fly on now. While flying: jump to the next stop. */
   next(): void {
     if (this.phase === 'stop') { this.leaveStop(); return; }
+    if (this.cine) { if (this.phase === 'fly') this.cine.skip(); return; }
     if (this.phase !== 'fly' || !this.pilot) return;
     const leg = this.leg;
     if (!leg || leg.kind !== 'path') return;
@@ -310,6 +321,25 @@ export class TourPlayer {
       if (this.phase === 'fly') st.flyTime += dt;
       else if (this.phase === 'stop') st.stopTime += dt;
       else if (this.phase === 'teleport') st.teleportTime += dt;
+    }
+    const cine = this.cine;
+    if (cine && this.phase !== 'teleport') {
+      // the video camera: the pose of this frame, then its events (a stop reached, the end)
+      cine.paused = hold;
+      cine.speedFactor = this.speed;
+      const p = cine.update(dt);
+      this.host.controls.rig(p.pos, p.yaw, p.pitch, p.roll, p.scale);
+      if (!hold && this.phase === 'fly') {
+        const m = this.host.controls.model, f = m.lastFree;
+        if (Number.isFinite(f)) {
+          st.minClear = Math.min(st.minClear, f);
+          st.minClearRel = Math.min(st.minClearRel, f / Math.max(m.radius, 1e-12));
+        }
+      }
+      for (const e of cine.events.splice(0)) {
+        if (e.type === 'stop') this.enterStop(e.stop);
+        else if (this.phase !== 'done') this.finish();
+      }
     }
     if (ap && this.host.controls.pilot && this.phase === 'fly') {
       const m = this.host.controls.model;
@@ -401,6 +431,7 @@ export class TourPlayer {
     const r = this.route;
     if (!r) return 0;
     if (this.phase === 'done') return 1;
+    if (this.cine) return this.cine.progress;
     const leg = this.leg;
     let cur = 0;
     if (leg?.kind === 'path' && this.pilot && this.pilot.leg.spline === leg.spline && this.phase !== 'teleport') cur = Math.max(0, this.pilot.s - leg.s0);
@@ -462,6 +493,36 @@ export class TourPlayer {
     return { pos: p, look, scale, name, layers: TOUR_LAYERS, xray: false };
   }
 
+  /**
+   * The video camera: plan the track (the establishing shot TourDef.opening, the legs, the links between them),
+   * fade in at its start and hold there until the first stop or go(). False: cannot be planned (normal flight).
+   */
+  private startCinema(route: Route): boolean {
+    const free = (x: number, y: number, z: number) => this.host.freeAll(x, y, z);
+    let cine: CinemaPilot;
+    try {
+      const op = route.def.opening;
+      const opening = op ? this.host.resolver.ctx.pois.find((p) => p.id === op) ?? null : null;
+      if (op && !opening) console.warn(`[tours] cinema: no point «${op}» — no opening shot`);
+      cine = new CinemaPilot(planCinema(route, free, opening, { maxScale: TOUR_MAX_SCALE }), free, { maxScale: TOUR_MAX_SCALE });
+    } catch (e) {
+      console.warn('[tours] cinema: the track cannot be planned — normal flight', e);
+      return false;
+    }
+    this.cine = cine;
+    const p = cine.startPose();
+    const cp = Math.cos(p.pitch);
+    const look: V3 = [p.pos[0] - Math.sin(p.yaw) * cp * p.scale, p.pos[1] + Math.sin(p.pitch) * p.scale, p.pos[2] - Math.cos(p.yaw) * cp * p.scale];
+    const first = cine.track.marks[0].stop;
+    this.teleportTo({ pos: p.pos, look, scale: p.scale, name: route.legs[0]?.title ?? route.def.title, layers: TOUR_LAYERS, xray: false }, () => {
+      // keeps FlyControls in guided mode (no user input, no roll easing); the pose comes from rig() in update()
+      this.host.controls.pilot = { drive: (_dt, model, input) => { const w = input.world ?? (input.world = [0, 0, 0]); w[0] = w[1] = w[2] = 0; return model.scale; } };
+      if (first) this.enterStop(first);
+      else { this.phase = 'fly'; cine.go(); }
+    });
+    return true;
+  }
+
   private nextLeg(): void {
     const r = this.route;
     if (!r) return;
@@ -517,6 +578,7 @@ export class TourPlayer {
     this.speechDone = true;
     const leg = this.leg;
     this.stop = null;
+    if (this.cine) { this.phase = 'fly'; this.cine.go(); this.emit(); return; }
     if (!leg || leg.kind === 'view' || !this.pilot) { this.nextLeg(); this.emit(); return; }
     this.pilot.go();
     this.phase = 'fly';

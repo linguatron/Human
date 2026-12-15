@@ -17,7 +17,7 @@
   "about": "v2: native 1440p60 recording (decision D-06): cold open, labels, end-screen tail (rec.js), encoded and mastered by recserver.py; JPEG 0.95 frames (PNG at 1440p: ≈ 6 MB and slow to encode in the page)",
   "width": 2560, "height": 1440, "fps": 60,
   "keyint": 30, "crf": 14, "preset": "slow",
-  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 11, "limiter": 0.63,
+  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 15, "limiter": 0.63,
   "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
   "titleOverlay": [1.0, 4.0], "frameFormat": "jpeg", "jpegQuality": 0.95, "lodHeight": 720,
   "youtube": true

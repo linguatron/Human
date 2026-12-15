@@ -42,8 +42,13 @@ export interface TourStop {
 
 export interface TourPathSegment {
   kind: 'path';
-  /** PathDef id. */
+  /** PathDef id (or the id of `points`). */
   path: string;
+  /**
+   * The segment's own path (m), instead of a PathDef of the anatomy: a branch no module has a path for (checked
+   * for free space by tests/tours.test.ts like every path). `path` is then its id, unique among the paths.
+   */
+  points?: readonly (readonly [number, number, number])[];
   from?: TourAnchor;
   to?: TourAnchor;
   /** Speed multiplier of this segment (default 1). */
@@ -78,6 +83,11 @@ export interface TourDef {
   hook?: string;
   /** Videos only: the closing line after the last stop, ≤ 12 s — the answer to the hook and the next tour. */
   outro?: string;
+  /**
+   * Videos only (TourPlayer.cinema): the teleport point of the establishing shot — the video opens there and the
+   * camera flies in to the first segment without a cut (e.g. from the face into the nostril).
+   */
+  opening?: string;
   /** Organ system (accent colour). */
   system: SystemId;
   segments: TourSegment[];
@@ -93,6 +103,7 @@ export const TOURS: TourDef[] = [
     hook: 'Куда попадает воздух после вдоха? Пролетим с ним около 50 см дыхательных путей — от ноздри до альвеол, где кислород уходит в кровь.',
     outro: 'Вот и весь путь: нос очищает и согревает воздух, гортань охраняет вход, бронхи разводят его по лёгким, '
       + 'а в альвеолах кислород уходит в кровь. В следующей экскурсии — путь пищи.',
+    opening: 'outside_face',
     system: 'respiratory',
     segments: [
       {
@@ -127,8 +138,9 @@ export const TOURS: TourDef[] = [
       {
         kind: 'path', path: 'resp_nose_to_alveoli', title: 'Дыхательные пути',
         from: { label: 'resp_laryngopharynx', offset: 0.002 },
-        // ends at the mouth of the alveolar sac; the alveoli themselves get the micro view (stop 11)
-        to: { label: 'resp_alveoli', offset: -0.0012 },
+        // ends in a small bronchus 3 mm before the branch of the terminal bronchiole that leads to the sac of the
+        // micro view (bronchi.ts TOUR_SAC; the path itself goes on to another sac)
+        to: { label: 'resp_bronchus_small', offset: 0.025 },
         stops: [
           // in the vestibule ≈ 2 cm above the rima: both vocal folds and the glottis whole
           { at: { label: 'resp_subglottis', offset: -0.022 }, look: { poi: 'resp_larynx' }, label: 'resp_vocal_folds',
@@ -140,7 +152,25 @@ export const TOURS: TourDef[] = [
           // end of the intermediate bronchus: the fork into the middle- and lower-lobe bronchi
           { at: { label: 'resp_bronchus_lobar', offset: -0.010 }, look: { ahead: 0.0075 }, label: 'resp_bronchus_lobar',
             text: 'Бронхиальное дерево ветвится: главный бронх, долевые — по одному на каждую долю лёгкого, сегментарные и всё более мелкие. От трахеи до альвеол — около 23 поколений ветвлений.' },
-          { at: { label: 'resp_bronchiole', offset: 0.0005 }, label: 'resp_bronchiole',
+        ],
+      },
+      {
+        // the branch into the sac of the micro view: on along the small bronchus, into its terminal bronchiole and
+        // up to the mouth of the sac (found through the free space of the anatomy, smoothed; ≥ 0.65 mm clear), so
+        // the video flies on into the micro view without a cut
+        kind: 'path', path: 'resp_tour_sac_branch', title: 'Дыхательные пути', from: 'join',
+        points: [
+          [-0.042857, 1.280778, -0.034874], [-0.043027, 1.280442, -0.035203], [-0.043197, 1.280106, -0.035532],
+          [-0.043389, 1.279751, -0.035824], [-0.043611, 1.279330, -0.035956], [-0.043856, 1.278898, -0.035923],
+          [-0.044100, 1.278482, -0.035793], [-0.044339, 1.278082, -0.035614], [-0.044578, 1.277708, -0.035384],
+          [-0.044814, 1.277332, -0.035154], [-0.045038, 1.276963, -0.034900], [-0.045268, 1.276593, -0.034655],
+          [-0.045493, 1.276214, -0.034421], [-0.045709, 1.275844, -0.034164], [-0.045948, 1.275475, -0.033927],
+          [-0.046172, 1.275113, -0.033666], [-0.046407, 1.274737, -0.033436], [-0.046627, 1.274367, -0.033182],
+          [-0.046804, 1.273954, -0.032968], [-0.046867, 1.273483, -0.032816], [-0.046829, 1.273000, -0.032701],
+          [-0.046667, 1.272531, -0.032660], [-0.046539, 1.272247, -0.032656]
+        ],
+        stops: [
+          { at: { label: 'resp_bronchiole_terminal', offset: 0.0015 }, label: 'resp_bronchiole',
             text: 'Хряща в их стенке уже нет, просвет регулирует кольцевая гладкая мышца — её спазм вызывает приступ астмы. Воздух здесь почти останавливается, и дальше кислород движется в основном диффузией.' },
         ],
       },

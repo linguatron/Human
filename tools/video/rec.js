@@ -7,6 +7,9 @@
 // opening line (the tour's hook) read meanwhile; at every stop a short label of the structure while the narrator
 // speaks and a slow zoom while the camera holds; «N / M» progress; after the last stop the closing line (outro)
 // and a darkened end-screen tail of profile.tailS seconds without text, fading to black.
+// opts.cinema: the whole tour as ONE continuous camera move (src/tours/cinema.ts, TourPlayer.cinema): from the
+// tour's establishing shot (TourDef.opening) through every stop with no fade or cut; the camera itself pushes in
+// while holding (no digital zoom) and the opening line plays over the flight at its own speed (hookSpeed 1).
 //
 // In a FRESH tab of the dev page (http://localhost:5173), once the app has loaded:
 //   (new Function(await (await fetch('http://127.0.0.1:5810/rec.js')).text()))();
@@ -202,7 +205,7 @@
     const g = R.g, t = R.simNow, v = P.view();
     // slow zoom while the camera holds (a stop, the closing line, the tail): eased both ways
     const dt = DT / 1000, Z = L.hold;
-    const holding = !!R.tail || R.outroOn || (v && v.phase === 'stop');
+    const holding = !R.cinema && (!!R.tail || R.outroOn || (v && v.phase === 'stop'));
     R.zoomT = holding ? Math.min(Z.zoom, R.zoomT + (Z.zoom / Z.zoomS) * dt) : 0;
     R.zoom += (R.zoomT - R.zoom) * (1 - Math.exp(-dt / Z.easeS));
     const z = 1 + R.zoom, sw = W / z, sh = H / z;
@@ -237,11 +240,19 @@
     const t0 = performance.now();
     while (performance.now() - t0 < ms && app.lod.stats().pending > below) await tick();
   }
+  // between two recorded frames: longer while the observer's size changes fast (the cinema camera's dives: the
+  // finer levels must mesh before the frame, there is no fade to hide them behind)
+  async function settleFrame() {
+    const sc = app.state.effectiveScale, ch = Math.abs(Math.log(sc / (R.lastScale || sc)));
+    R.lastScale = sc;
+    await settle(R.cinema && ch > 0.004 ? 300 : (R.settleMs ?? 60));
+  }
 
   // start a tour off the record: the opening teleport, then (fromStop > 1) a jump to that stop
   async function startTour(id, tour, opts, fromStop) {
     P.setSpeed(opts.speed ?? 1);
     P.dwellScale = 1;
+    P.cinema = !!opts.cinema;
     if (opts.def) { app.controls.unlock(); P.start(opts.def); } else app.ui.actions.startTour(id);
     let guard = 0;
     while (P.view() && P.view().phase === 'teleport' && guard++ < 3000) { if (R.abort) throw new Error('aborted'); await frame(); await settle(30); }
@@ -268,6 +279,7 @@
     R.off = opts.stopOffset || 0; R.total = opts.stopTotal || 0;
     R.tour = tour; R.id = opts.key ?? id; R.n = 0; R.cap = null; R.speech = null; R.v0 = undefined;
     R.tail = null; R.outroOn = false; R.zoom = 0; R.zoomT = 0; R.holdSpeechUntil = 0; R.titleWin = [-1, -1]; R.restoreSpeed = undefined;
+    R.cinema = !!opts.cinema; R.lastScale = 0;
     R.extent = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
     R.kicker = `ПУТЕШЕСТВИЕ ПО ТЕЛУ ЧЕЛОВЕКА · ЭКСКУРСИЯ ${R.num?.[id] ?? ''}`.trim();
     await post(`/begin?tour=${R.id}`, '');
@@ -289,8 +301,9 @@
       R.holdSpeechUntil = R.v0 + j.dur * 1000 + 400;
       const [a, b] = R.prof.titleOverlay || [1.0, 4.0];
       R.titleWin = [R.v0 + a * 1000, R.v0 + b * 1000];
-      // fly slower under the opening line, so that it plays over the flight rather than over a stop
-      P.setSpeed((opts.speed ?? 1) * (opts.hookSpeed ?? 0.5));
+      // fly slower under the opening line, so that it plays over the flight rather than over a stop (the cinema
+      // camera's establishing flight is long enough as it is)
+      P.setSpeed((opts.speed ?? 1) * (opts.hookSpeed ?? (opts.cinema ? 1 : 0.5)));
       R.restoreSpeed = opts.speed ?? 1;
     }
     // the tour itself
@@ -300,7 +313,7 @@
       if (vv.stopNumber > toStop && vv.phase === 'fly') { if (!R.segEnd) R.segEnd = R.simNow + 1500; if (R.simNow >= R.segEnd) break; }
       if (R.abort) throw new Error('aborted');
       if (R.restoreSpeed !== undefined && R.simNow >= R.holdSpeechUntil) { P.setSpeed(R.restoreSpeed); R.restoreSpeed = undefined; }
-      await frame(); await settle(R.settleMs ?? 60); await emit();
+      await frame(); await settleFrame(); await emit();
       R.status = `${id}: frame ${R.n}, phase ${P.view()?.phase}, stop ${P.view()?.stopNumber}/${P.view()?.stopCount}`;
     }
     R.segEnd = 0;
@@ -309,7 +322,7 @@
       // the closing line over the held last view, then the end-screen tail (no text, darkened, fade to black)
       R.cap = null; R.outroOn = true;
       const run = async (until, what) => {
-        while (R.simNow < until) { if (R.abort) throw new Error('aborted'); await frame(); await settle(R.settleMs ?? 60); await emit(); R.status = `${id}: ${what} ${R.n}`; }
+        while (R.simNow < until) { if (R.abort) throw new Error('aborted'); await frame(); await settleFrame(); await emit(); R.status = `${id}: ${what} ${R.n}`; }
       };
       if (tour.outro) {
         await run(R.simNow + 400, 'outro');

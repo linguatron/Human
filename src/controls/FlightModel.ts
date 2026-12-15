@@ -279,6 +279,25 @@ export class FlightModel {
     if (Number.isFinite(f)) this.remember(f); else this.invalidate();
   }
 
+  /**
+   * Set the whole pose at once, as given (the video camera, tours/cinema.ts): a rest-space position (drawn
+   * where it is now), the view as yaw / pitch / roll and the observer size, with no motion, auto-scale or
+   * collision response — the camera's track is checked for free space when it is planned.
+   */
+  rig(pos: V3, yaw: number, pitch: number, roll: number, scale: number): void {
+    if (!(Number.isFinite(pos[0]) && Number.isFinite(pos[1]) && Number.isFinite(pos[2]))) return;
+    if (this.field.toDrawn) this.field.toDrawn(pos[0], pos[1], pos[2], this.pos);
+    else { this.pos[0] = pos[0]; this.pos[1] = pos[1]; this.pos[2] = pos[2]; }
+    if (Number.isFinite(yaw)) this.yaw = yaw;
+    if (Number.isFinite(pitch)) this.pitch = pitch;
+    if (Number.isFinite(roll)) this.roll = roll;
+    this.scale = clamp(Number.isFinite(scale) && scale > 0 ? scale : this.scale, this.params.minScale, this.params.maxScale);
+    this.stop();
+    this.contact = false;
+    this.ghost = false;
+    this.lastFree = this.query(this.pos[0], this.pos[1], this.pos[2]);
+  }
+
   /** Integrate one frame: input → velocity, auto-scale, collision → position. */
   update(dt: number, input: Readonly<MoveInput>, s: FlightSettings): void {
     this.queries = 0;

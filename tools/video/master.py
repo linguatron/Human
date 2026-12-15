@@ -16,9 +16,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PROFILES = json.load(open(os.path.join(HERE, 'profile.json')))
 COLOR_TAGS = 'setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709'
-# music: in the pauses this far under the voice's integrated loudness (LU); the ducking takes it ≈ 12 dB further
-# down while the narrator speaks (≥ 20 LU under the voice, R-19)
-MUSIC_UNDER_LU = 8
+# music: in the pauses this far under the voice's integrated loudness (LU); the ducking takes it further down while
+# the narrator speaks. Measured on Breath with momentary loudness: music − voice during speech is −31 LU median and
+# −21 LU at the 95th percentile (R-19 asks ≤ −20); the softer threshold 0.02 / ratio 8 / release 400 gave only −11 LU
+# at p95, the music swelling back between words. 11 LU puts the music in the pauses of the −14 LUFS master at about
+# −22 LUFS short-term (R-19: −20…−24); 8 LU gave −19 with Singularity's crescendo.
+MUSIC_UNDER_LU = 11
+MUSIC_DUCK = 'threshold=0.01:ratio=20:attack=20:release=800:makeup=1'
 MUSIC_FADE_IN_S = 2.0
 
 
@@ -87,7 +91,7 @@ def add_music(voice, music, E, P, fade_out, out):
     filt = (f'[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{E:.3f},volume={gain:.2f}dB,'
             f'afade=t=in:st=0:d={MUSIC_FADE_IN_S},afade=t=out:st={E - fade_out:.3f}:d={fade_out}[bed];'
             '[0:a]asplit=2[vo][sc];'
-            '[bed][sc]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400:makeup=1[duck];'
+            f'[bed][sc]sidechaincompress={MUSIC_DUCK}[duck];'
             '[vo][duck]amix=inputs=2:duration=first:normalize=0[mix]')
     run(['ffmpeg', '-y', '-v', 'error', '-i', voice, '-stream_loop', '-1', '-i', music, '-filter_complex', filt,
          '-map', '[mix]', '-c:a', 'pcm_s24le', '-ar', '48000', '-ac', '2', out])

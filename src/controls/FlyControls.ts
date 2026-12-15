@@ -289,6 +289,19 @@ export class FlyControls {
   }
 
   /**
+   * The video camera (tours/cinema.ts) sets the whole pose every frame: rest-space position, view, roll and
+   * size exactly as given — no flight model motion, no fade, no state events but the size.
+   */
+  rig(pos: V3, yaw: number, pitch: number, roll: number, scale: number): void {
+    const s = this.state;
+    this.model.rig(pos, yaw, pitch, roll, THREE.MathUtils.clamp(scale, MIN_SCALE, MAX_SCALE));
+    // the size the user ends up with when the tour stops (no state event, as under the autopilot)
+    s.userScale = this.model.scale;
+    this.applyCamera();
+    this.publish(false);
+  }
+
+  /**
    * Move the observer to `pos` (looking at `look`) without a fade, keeping the user's size and
    * the view settings. Used by the autopilot to put a stuck observer back on its validated path.
    */
