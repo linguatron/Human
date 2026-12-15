@@ -11,7 +11,8 @@ export const meta = {
 // args (paths absolute or relative to root; root must be the repository's absolute path — the agents read files
 // by absolute paths):
 //   { root: '/abs/path/to/repo', work: 'out/video-work', new: 'out/videos-new', old: 'out/videos',
-//     groups: [['01_dyhanie', '02_put_pishchi'], ...] }   // default: every video of tools/video/tours.json
+//     groups: [['01_dyhanie', '02_put_pishchi'], ...],   // default: every video of tools/video/tours.json
+//     notes: '…' }   // optional: the expected behaviour of this batch (format, camera mode), added to the context
 // (GROUPS below; tests/video-tours.test.ts checks it lists them all)
 const A = args || {}
 if (!A.root || !A.root.startsWith('/')) throw new Error('pass args.root: the absolute path of the repository')
@@ -49,7 +50,10 @@ Expected behaviour (NOT problems):
 - Outro: ≈2.5 s at the end fading to black with «Конец экскурсии «<title>»».
 - Long silent flights between stops are normal (the tour flies a long path); e.g. the intestine tour has a ≈65 s flight through the small intestine.
 
-Report as problems only things a viewer would notice as wrong: black/garbage/corrupted frames outside the expected fades; missing or half-built geometry (holes, popping chunks, empty void where an organ should be); camera stuck inside a wall or seeing nothing recognisable for a long time; a caption whose title/stop number does not match the clip being narrated at that time (use the timeline); caption visible during a flight long after narration ended, or missing while a stop is narrated; badge wrong; title card or outro missing/garbled; video ending abruptly; visibly worse than the published video at the same place. Be specific: video, time (s), what is visible, why it is wrong, severity: blocker (must re-record), minor (noticeable but acceptable), cosmetic.`
+Report as problems only things a viewer would notice as wrong: black/garbage/corrupted frames outside the expected fades; missing or half-built geometry (holes, popping chunks, empty void where an organ should be); camera stuck inside a wall or seeing nothing recognisable for a long time; a caption whose title/stop number does not match the clip being narrated at that time (use the timeline); caption visible during a flight long after narration ended, or missing while a stop is narrated; badge wrong; title card or outro missing/garbled; video ending abruptly; visibly worse than the published video at the same place. Be specific: video, time (s), what is visible, why it is wrong, severity: blocker (must re-record), minor (noticeable but acceptable), cosmetic.${A.notes ? `
+
+Notes for THIS batch (they override the expected behaviour above where they differ):
+${A.notes}` : ''}`
 
 const REVIEW_SCHEMA = {
   type: 'object',

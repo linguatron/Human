@@ -45,9 +45,15 @@ for tour in only:
     for old in glob.glob(os.path.join(R, 'sheets', f'{name}_*.jpg')) + [os.path.join(R, 'timeline', f'{name}.txt')]:
         if os.path.exists(old):
             os.remove(old)
-    # round=up: the tiles are the frames at exactly 0, 4, 8 … s (the default rounding picks ≈2 s later ones)
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', f, '-vf', 'fps=1/4:round=up,scale=480:-1,tile=4x4',
-                    os.path.join(R, 'sheets', f'{name}_%02d.jpg')], check=True)
+    # the tiles are the frames at exactly 0, 4, 8 … s: picked by frame number (fps=1/4 with round=up gave the
+    # frames at 4, 8, 12 … s — one tile late — and the default rounding ≈2 s late ones)
+    rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate',
+                           '-of', 'csv=p=0', f], capture_output=True, text=True).stdout.strip() or '30/1'
+    num, den = (rate.split('/') + ['1'])[:2]
+    fps = float(num) / float(den or 1)
+    step = max(1, round(4 * fps))
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', f, '-vf', f"select='not(mod(n\\,{step}))',scale=480:-1,tile=4x4",
+                    '-fps_mode', 'passthrough', os.path.join(R, 'sheets', f'{name}_%02d.jpg')], check=True)
     ev_file = os.path.join(args.work, tour, 'events.json')
     meta_file = os.path.join(args.work, tour, 'meta.json')
     if not os.path.exists(ev_file):
@@ -57,7 +63,7 @@ for tour in only:
         meta = json.load(open(meta_file)) if os.path.exists(meta_file) else {}
         with open(os.path.join(R, 'timeline', f'{name}.txt'), 'w', encoding='utf-8') as out:
             fr = meta.get('frames', 0)
-            out.write(f"{name}.mp4 — tour '{tour}' «{meta.get('title', '')}», {fr} frames at 30 fps ({fr / 30:.1f} s), "
+            out.write(f"{name}.mp4 — tour '{tour}' «{meta.get('title', '')}», {fr} frames at {fps:g} fps ({fr / fps:.1f} s), "
                       f"stops reached {meta.get('stops')}\n")
             out.write('Narration clips (video time in s; clip 0 = intro over the title card, then one clip per stop):\n')
             for e in ev:
