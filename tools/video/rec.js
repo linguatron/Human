@@ -99,7 +99,14 @@
     if (!it) throw new Error('no recording: ' + text.slice(0, 80));
     return it[0];
   };
-  const tick = () => new Promise((res) => { const c = new MessageChannel(); c.port1.onmessage = () => res(); c.port2.postMessage(0); });
+  // one macrotask without a timer (timers of a hidden page are throttled) through ONE reused channel: a new
+  // MessageChannel per tick leaves ≈50 B of heap and a native port pair each, and settle() spins ≈190 000 ticks
+  // a second — 3 MB a frame at a 300 ms wait, which crashed the tab within 10 s of the cinema camera's approach
+  if (!R.chan) {
+    R.chan = new MessageChannel(); R.wake = [];
+    R.chan.port1.onmessage = () => { const w = R.wake.shift(); if (w) w(); };
+  }
+  const tick = () => new Promise((res) => { R.wake.push(res); R.chan.port2.postMessage(0); });
 
   // ── drawing helpers (sizes: layout.js, shares of H) ──
   const font = (w, px) => `${w} ${Math.round(px)}px ${L.font}`;
@@ -176,10 +183,16 @@
   // ── one sim frame ──
   async function frame() {
     // the frame loop never idles, and the browser frees discarded mesh buffers only while the main
-    // thread is idle (without this the tab grows past 10 GB and crashes): idle ≈120 ms per 30 frames,
-    // waiting on the server (timers of a hidden page are throttled)
+    // thread is idle (without this the tab grows past 10 GB and crashes): idle ≈120 ms per 30 frames and at
+    // least every 1.5 s of work (slow frames: the cinema camera's continuous approach to the skin replaces
+    // meshes far faster than a flight inside — 1.2 GB in 10 s of video and a crash with the per-30 rule
+    // alone), longer while the heap is large; waiting on the server (timers of a hidden page are throttled)
     R.k = (R.k || 0) + 1;
-    if (R.k % 30 === 0) await post('/sleep?ms=120', '');
+    if (R.k % 30 === 0 || performance.now() - (R.idleAt || 0) > 1500) {
+      const heap = performance.memory?.usedJSHeapSize || 0;
+      await post(`/sleep?ms=${heap > 1.5e9 ? 600 : heap > 0.9e9 ? 300 : 120}`, '');
+      R.idleAt = performance.now();
+    }
     R.simNow += DT;
     const cbs = R.q.splice(0); for (const f of cbs) f();
     for (let k = 0; k < 4; k++) await null;
@@ -245,7 +258,7 @@
   async function settleFrame() {
     const sc = app.state.effectiveScale, ch = Math.abs(Math.log(sc / (R.lastScale || sc)));
     R.lastScale = sc;
-    await settle(R.cinema && ch > 0.004 ? 300 : (R.settleMs ?? 60));
+    await settle(R.cinema && ch > 0.004 ? 250 : (R.settleMs ?? 60));
   }
 
   // start a tour off the record: the opening teleport, then (fromStop > 1) a jump to that stop

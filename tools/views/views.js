@@ -12,7 +12,10 @@
   V.started = true;
   V.inst = Math.random().toString(36).slice(2);
   const W = 960, H = 540, DT = 1000 / 30;
-  const tick = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+  // one reused channel (a new MessageChannel per tick leaves heap and a native port pair each)
+  const chan = new MessageChannel(), wake = [];
+  chan.port1.onmessage = () => { const w = wake.shift(); if (w) w(); };
+  const tick = () => new Promise((r) => { wake.push(r); chan.port2.postMessage(0); });
   // timers of a hidden pane are throttled: wait on the server instead (also lets the browser collect garbage)
   const idle = (ms) => fetch(`${S}/sleep?ms=${ms}&id=${V.job ?? ''}`, { method: 'POST', body: '' }).catch(() => {});
 
