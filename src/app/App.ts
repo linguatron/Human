@@ -270,6 +270,12 @@ export class App {
     this.state.set('quality', q);
   }
 
+  /** Layer visibility to the meshing: as the state draws it, the X-ray counted while it is still fading out. */
+  private applyLayers(): void {
+    const s = this.state, v = { layers: s.layers, xray: s.xray || this.lod.xrayHold };
+    for (const l of LAYERS) this.lod.setLayerVisible(l, layerShown(v, l));
+  }
+
   private onStateChange(key: string): void {
     const s = this.state;
     switch (key) {
@@ -279,12 +285,14 @@ export class App {
         this.ui.toast(`Детализация: ${s.quality.name}`);
         break;
       case 'layers':
-        for (const l of LAYERS) this.lod.setLayerVisible(l, layerShown(s, l));
+        this.applyLayers();
         break;
       case 'xray':
-        // (X-ray hides the muscles: types.ts XRAY_HIDES)
-        for (const l of LAYERS) this.lod.setLayerVisible(l, layerShown(s, l));
+        // (X-ray hides the muscles: types.ts XRAY_HIDES.) Switched off, the body fades back first: the meshing
+        // keeps drawing as in X-ray (no occlusion culling, the muscles hidden) until it is opaque — see loop()
         this.materials.setXray(s.xray);
+        this.lod.xrayHold = !s.xray;
+        this.applyLayers();
         break;
     }
     if (key === 'narration' && !s.narration) this.narration.stop();
@@ -422,6 +430,8 @@ export class App {
     this.lod.update(this.camera, s);
     this.micro.update(this.camera, dt);
     this.materials.update(this.camera, s, this.time);
+    // the X-ray has faded out: the meshing and the muscles follow now (behind the opaque body)
+    if (this.lod.xrayHold && !s.xray && this.materials.xray <= 0) { this.lod.xrayHold = false; this.applyLayers(); }
     this.lighting.update(this.camera, s, dt);
     this.renderer.render(this.scene, this.camera);
 

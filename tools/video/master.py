@@ -24,6 +24,14 @@ COLOR_TAGS = 'setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_tr
 MUSIC_UNDER_LU = 11
 MUSIC_DUCK = 'threshold=0.01:ratio=20:attack=20:release=800:makeup=1'
 MUSIC_FADE_IN_S = 2.0
+# a track whose own loudness range is wider than this (LU) is levelled first: quiet passages between loud ones
+# (The Blue Pearl: 17 LU, short-term −16…−44 LUFS) would otherwise push the mix past the profile's LRA and the
+# master's loudnorm out of linear mode. A slow normaliser (≈ 20 s window: the long swells) and a gentle 3:1
+# compressor (the phrases) bring The Blue Pearl to 5.8 LU; loudnorm's own dynamic mode left 11.4. Singularity
+# (8 LU) is left as it is.
+MUSIC_MAX_LRA = 10
+MUSIC_LEVEL = ('dynaudnorm=f=500:g=41:p=0.5:m=15,'
+               'acompressor=threshold=0.06:ratio=3:attack=150:release=1500:knee=6')
 
 
 def run(cmd, **kw):
@@ -86,16 +94,27 @@ def add_music(voice, music, E, P, fade_out, out):
     """Music bed under the voice: looped to E s, MUSIC_UNDER_LU under the voice in the pauses, ducked by the voice
     (sidechain), faded in at the start and out with the picture."""
     vi = float(loudnorm_stats(voice, P)['input_i'])
-    mi = float(loudnorm_stats(music, P)['input_i'])
+    ms = loudnorm_stats(music, P)
+    mi, ml, level = float(ms['input_i']), float(ms['input_lra']), None
+    src = music
+    if ml > MUSIC_MAX_LRA:
+        src = os.path.join(os.path.dirname(out), 'music_level.wav')
+        run(['ffmpeg', '-y', '-v', 'error', '-i', music, '-af', MUSIC_LEVEL,
+             '-c:a', 'pcm_s24le', '-ar', '48000', '-ac', '2', src])
+        lv = loudnorm_stats(src, P)
+        mi, level = float(lv['input_i']), {'lra_before': ml, 'lra_after': float(lv['input_lra'])}
     gain = vi - MUSIC_UNDER_LU - mi
     filt = (f'[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{E:.3f},volume={gain:.2f}dB,'
             f'afade=t=in:st=0:d={MUSIC_FADE_IN_S},afade=t=out:st={E - fade_out:.3f}:d={fade_out}[bed];'
             '[0:a]asplit=2[vo][sc];'
             f'[bed][sc]sidechaincompress={MUSIC_DUCK}[duck];'
             '[vo][duck]amix=inputs=2:duration=first:normalize=0[mix]')
-    run(['ffmpeg', '-y', '-v', 'error', '-i', voice, '-stream_loop', '-1', '-i', music, '-filter_complex', filt,
+    run(['ffmpeg', '-y', '-v', 'error', '-i', voice, '-stream_loop', '-1', '-i', src, '-filter_complex', filt,
          '-map', '[mix]', '-c:a', 'pcm_s24le', '-ar', '48000', '-ac', '2', out])
-    return out, {'music': os.path.relpath(music, ROOT), 'music_gain_db': round(gain, 2), 'voice_i': vi, 'music_i': mi}
+    rep = {'music': os.path.relpath(music, ROOT), 'music_gain_db': round(gain, 2), 'voice_i': vi, 'music_i': mi}
+    if level:
+        rep['music_level'] = level
+    return out, rep
 
 
 def normalise(src, P, workdir):

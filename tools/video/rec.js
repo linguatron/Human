@@ -149,7 +149,9 @@
   function label(g, text, a) {
     if (a <= 0.01 || !text) return;
     const T = L.label;
-    const s = text.length > T.maxChars ? text.slice(0, T.maxChars - 1).trimEnd() + '…' : text;
+    // too long: the explanation in brackets goes first («Пилорическая (привратниковая) часть желудка»), then a cut
+    let s = text.length > T.maxChars ? text.replace(/\s*\([^)]*\)/g, '') : text;
+    if (s.length > T.maxChars) s = s.slice(0, T.maxChars - 1).trimEnd() + '…';
     g.save(); g.globalAlpha = a; g.textAlign = 'left'; g.font = font(700, T.size);
     const w = Math.min(T.maxW, g.measureText(s).width + 2 * T.pad), h = T.size * 1.2 + 2 * T.pad, x = T.x, y = T.top;
     plate(g, x, y, w, h, T.radius, 0.62);

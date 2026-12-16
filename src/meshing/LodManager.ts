@@ -708,6 +708,14 @@ export class LodManager {
   private quality: QualityPreset;
   private res: number;
 
+  /**
+   * Draw as in X-ray although the state's X-ray is off: the body is still fading back to opaque (App holds this
+   * until the fade is over). The occlusion culling, the under-skin layers and the thin layers' resolution switch
+   * only then — switched at once, the organs seen through the still translucent wall vanished in one frame.
+   */
+  xrayHold = false;
+  private xrayOn(state: AppState): boolean { return state.xray || this.xrayHold; }
+
   /** X-ray this frame (finer thin layers, see THIN_CELL) and the thin layers. */
   private xray = false;
   private readonly thin: boolean[] = LAYERS.map((l) => THIN_LAYERS.includes(l));
@@ -1187,7 +1195,7 @@ export class LodManager {
   private syncUnderSkin(state: AppState): void {
     if (!UNDER_SKIN.length) return;
     const A = this.anatomy, c = this.qcam;
-    const key = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('') + (state.xray ? 'x' : '');
+    const key = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('') + (this.xrayOn(state) ? 'x' : '');
     const eff = this.view.eps / EPS_SCALE;
     const moved = Math.hypot(c.x - this.usPos[0], c.y - this.usPos[1], c.z - this.usPos[2]) > Math.max(0.5 * eff, 1e-6);
     if (key === this.usKey && !moved && this.frame - this.usFrame < 30) return;
@@ -1195,7 +1203,7 @@ export class LodManager {
     this.usFrame = this.frame;
     this.usPos[0] = c.x; this.usPos[1] = c.y; this.usPos[2] = c.z;
     let hide = false;
-    if (A.hull && !state.xray && key === '11111') {
+    if (A.hull && !this.xrayOn(state) && key === '11111') {
       // (the occlusion update of this frame answered the same questions within a quarter of the
       // observer size: the hull and the lumens containing the camera)
       const o = this.occCam;
@@ -1424,9 +1432,9 @@ export class LodManager {
     if (this.disposed || !this.tops.length) return;
     this.tick++;
     this.residualMs = 0;
-    if (state.xray !== this.xray) {
+    if (this.xrayOn(state) !== this.xray) {
       // the thin layers change resolution: their meshes stay until the new ones arrive
-      this.xray = state.xray;
+      this.xray = this.xrayOn(state);
       this.skirtsDirty = true;
     }
     camera.updateMatrixWorld();
@@ -1504,8 +1512,8 @@ export class LodManager {
     this.probeCamera(state, effEye);
     const cullFree = this.tuning.cullBack && this.probeSolid > CULL_MARGIN * effEye;
     // the X-ray skin stops (or starts) writing depth: forget what it hid
-    if (state.xray !== this.lastXray) {
-      this.lastXray = state.xray;
+    if (this.xrayOn(state) !== this.lastXray) {
+      this.lastXray = this.xrayOn(state);
       this.culler.forget();
     }
     this.culler.enabled = this.tuning.queries;
@@ -2748,7 +2756,7 @@ export class LodManager {
   private updateOcclusion(state: AppState): void {
     const A = this.anatomy, cav = this.cav;
     const visKey = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('');
-    if (!cav || !A.hull || state.xray || visKey !== '11111') {
+    if (!cav || !A.hull || this.xrayOn(state) || visKey !== '11111') {
       this.occ = null;
       this.sight = null;
       this.occFrame = -100;
