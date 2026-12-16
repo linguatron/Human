@@ -188,6 +188,10 @@ export class Lighting {
   /** Waiting for the first depth measurement after a jump (snap the reach to it). */
   private reachSnap = true;
   private lastDepth: unknown = null;
+  /** Reach of the plain view (no X-ray; far 0: unknown) and where an X-ray began to fade out (xrayReach). */
+  private plainReach = { far: 0, strength: 0 };
+  private reachFade: { blend: number; far: number; strength: number } | null = null;
+  private reachXray = 0;
   /** Image-based metering (null without a WebGL2 renderer, e.g. in tests). */
   readonly meter: ExposureMeter | null = null;
   /** Meter capture registered with the frame output (removed on dispose). */
@@ -350,6 +354,7 @@ export class Lighting {
     // reach in large cavities (far walls from the depth meter)
     const d0 = Lighting.litDistance(this.exposure, s);
     this.updateReach(d0, s, lamp, dt, jumped);
+    this.xrayReach(d0, jumped, xray);
     const gain = Lighting.reachGain(this.reach, d0);
     LIGHT_REACH.value.set(d0, LIGHT.reachK, gain > 1.0001 ? gain : 0);
     const range = Math.max(s * LIGHT.rangeK, this.reach * LIGHT.reachRange);
@@ -472,6 +477,36 @@ export class Lighting {
     const rate = this.reachFast > 0 ? LIGHT.reachRateFast : LIGHT.reachRate;
     if (lamp >= 0.9) this.reachFast = Math.max(0, this.reachFast - dt);
     this.reachStrength = THREE.MathUtils.clamp(this.reachStrength + push * Math.max(dt, 0) / rate, 0, 1);
+    this.reach = d0 * Math.pow(Math.max(this.reachFar / d0, 1), this.reachStrength);
+  }
+
+  /**
+   * The reach and the X-ray: through the see-through body the depth meter sees the far walls and the dark view
+   * makes the meter push the reach strength up (≈ 0.6 behind the heart, 0 in the plain view). Fading back out,
+   * the opaque wall came back under that reach: the frame went to ≈ 2.3× its brightness and took over a second to
+   * settle (the meter cut the lamp, the strength shrank only to ≈ 0.35) — the pale flash after the left atrium in
+   * «Путь пищи». Fading out, the reach returns to the plain view's along with the fade, like the meter's
+   * correction (ExposureMeter.update).
+   */
+  private xrayReach(d0: number, jumped: boolean, xray: number): void {
+    const p = this.plainReach;
+    if (xray <= 0) {
+      if (this.reachXray > 0 && p.far > 0) { this.reachFar = p.far; this.reachStrength = p.strength; }
+      this.reachFade = null;
+      p.far = this.reachFar;
+      p.strength = this.reachStrength;
+    } else {
+      // a jump in the X-ray: the plain view there is unknown
+      if (jumped) p.far = 0;
+      if (xray < this.reachXray && p.far > 0) {
+        const f = this.reachFade
+          ?? (this.reachFade = { blend: this.reachXray, far: this.reachFar, strength: this.reachStrength });
+        const w = Math.pow(Math.min(1, xray / Math.max(f.blend, 1e-6)), METER.xrayFadePow);
+        this.reachFar = Math.exp(Math.log(p.far) + (Math.log(f.far) - Math.log(p.far)) * w);
+        this.reachStrength = p.strength + (f.strength - p.strength) * w;
+      } else if (xray >= this.reachXray) this.reachFade = null;
+    }
+    this.reachXray = Math.max(0, xray);
     this.reach = d0 * Math.pow(Math.max(this.reachFar / d0, 1), this.reachStrength);
   }
 

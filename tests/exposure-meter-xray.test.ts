@@ -1,10 +1,13 @@
 /**
- * The image meter of the endoscope lamp (src/render/exposureMeter.ts) and the X-ray: the dark X-ray view pushes
- * the lamp up; fading back out, the correction must return to the plain view's with the fade — not stay up and
- * wash the opaque wall out until the meter catches up (the flash after the left atrium in «Путь пищи»).
+ * The endoscope lamp and the X-ray: the dark see-through X-ray view pushes the image meter's correction
+ * (src/render/exposureMeter.ts) and the reach (src/render/lighting.ts) up; fading back out, both must return to
+ * the plain view's with the fade — not stay up and wash the opaque wall out until they adapt (the flash after the
+ * left atrium in «Путь пищи»).
  */
 import { describe, it, expect } from 'vitest';
-import { ExposureMeter } from '../src/render/exposureMeter';
+import * as THREE from 'three';
+import { ExposureMeter, METER } from '../src/render/exposureMeter';
+import { Lighting } from '../src/render/lighting';
 
 describe('exposure meter: X-ray fade-out', () => {
   it('brings the correction back to the plain view with the fade, monotonically', () => {
@@ -24,15 +27,59 @@ describe('exposure meter: X-ray fade-out', () => {
     for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeLessThanOrEqual(seen[i - 1] + 1e-9);
     expect(seen[0]).toBeGreaterThan(2.5);
     expect(seen.at(-1)).toBeCloseTo(plain, 6);
-    // halfway through the fade, halfway (in log) between the two
+    // halfway through the fade the lamp is mostly back: (½)^xrayFadePow of the way in log
     const mid = seen[Math.floor(seen.length / 2)];
-    expect(mid).toBeGreaterThan(plain * 1.3);
-    expect(mid).toBeLessThan(2.4);
+    const want = Math.exp(Math.log(plain) + Math.log(3 / plain) * Math.pow(0.5, METER.xrayFadePow));
+    expect(mid / want).toBeGreaterThan(0.9);
+    expect(mid / want).toBeLessThan(1.1);
+    expect(mid).toBeLessThan(Math.sqrt(3 * plain));
   });
 
   it('leaves the correction alone without an X-ray', () => {
     const m = new ExposureMeter(null);
     m.correction = m.goal = 1;
     for (let i = 0; i < 10; i++) expect(m.update(1 / 60, true, false, 0)).toBeCloseTo(1, 9);
+  });
+});
+
+describe('lamp reach: X-ray fade-out', () => {
+  type Reach = { xrayReach(d0: number, jumped: boolean, xray: number): void };
+  const d0 = 1e-3;
+
+  it('brings the reach back to the plain view with the fade', () => {
+    const L = new Lighting(new THREE.Scene());
+    const r = L as unknown as Reach;
+    L.reachFar = 0.01; L.reachStrength = 0;
+    r.xrayReach(d0, false, 0);
+    for (const x of [0.25, 0.5, 0.75, 1]) r.xrayReach(d0, false, x);
+    // the X-ray: the depth meter sees far, the meter pushes the strength up
+    L.reachFar = 0.03; L.reachStrength = 0.6;
+    r.xrayReach(d0, false, 1);
+    const top = L.reach;
+    const seen: number[] = [];
+    for (let x = 0.95; x > 0; x -= 0.05) { r.xrayReach(d0, false, x); seen.push(L.reach); }
+    r.xrayReach(d0, false, 0);
+    seen.push(L.reach);
+    expect(seen[0]).toBeLessThan(top);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeLessThanOrEqual(seen[i - 1] + 1e-12);
+    expect(L.reachStrength).toBe(0);
+    expect(L.reachFar).toBeCloseTo(0.01, 12);
+    expect(L.reach).toBeCloseTo(d0, 12);
+    L.dispose();
+  });
+
+  it('keeps the reach after a jump in the X-ray (the plain view there is unknown)', () => {
+    const L = new Lighting(new THREE.Scene());
+    const r = L as unknown as Reach;
+    L.reachFar = 0.01; L.reachStrength = 0;
+    r.xrayReach(d0, false, 0);
+    r.xrayReach(d0, false, 1);
+    r.xrayReach(d0, true, 1);
+    L.reachFar = 0.03; L.reachStrength = 0.6;
+    r.xrayReach(d0, false, 0.5);
+    r.xrayReach(d0, false, 0);
+    expect(L.reachStrength).toBe(0.6);
+    expect(L.reachFar).toBe(0.03);
+    L.dispose();
   });
 });

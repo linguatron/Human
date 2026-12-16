@@ -37,6 +37,13 @@ export const METER = {
    * clipping).
    */
   highTarget: 236,
+  /**
+   * X-ray fade-out: the lamp (correction, Lighting's reach) returns to the plain view's as (blend / blend at the
+   * start of the fade)^xrayFadePow. The lamp multiplies the whole frame while the pale opaque wall grows in front
+   * of the darker organ behind it: following the blend linearly (1) the frame brightened ×1.5 mid-fade behind
+   * the heart, with 2 by ≈ 10 %, with 3 it darkened by ≈ 12 %.
+   */
+  xrayFadePow: 2,
   /** Exponent from the highlight ratio to the exposure change (highlights are compressed by ACES). */
   highGain: 2.4,
   /** Rows sampled per measurement and the frame interval between measurements. */
@@ -304,7 +311,7 @@ export class ExposureMeter {
       this.plain = this.correction;
     } else if (xray < this.xrayLast) {
       const f = this.fadeOut ?? (this.fadeOut = { blend: this.xrayLast, correction: before });
-      const w = Math.min(1, xray / Math.max(f.blend, 1e-6));
+      const w = Math.pow(Math.min(1, xray / Math.max(f.blend, 1e-6)), METER.xrayFadePow);
       this.correction = this.goal = Math.exp(Math.log(this.plain) + (Math.log(f.correction) - Math.log(this.plain)) * w);
       this.push = 0;
     } else this.fadeOut = null;
