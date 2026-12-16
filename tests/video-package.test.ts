@@ -108,13 +108,17 @@ describe('title, description and tags', () => {
     expect(checkTitle(t)).toEqual([]);
     expect(checkTitle('СЕРДЦЕ ИЗНУТРИ | 3D-экскурсия №9')).toHaveLength(1);
   });
-  it('description: the point first, chapters, sources, the synthetic voice, 2–3 hashtags', () => {
+  it('description: the point first, chapters, sources, credits, 2–3 hashtags, nothing about the voice synthesis', () => {
     expect(checkDescription(desc)).toEqual([]);
     // a written lead first, then the whole narrated intro
     expect(desc.split('\n')[0]).toBe(SERIES.tours.coronary.lead);
     expect(desc).toContain(splitSentences(afterTitle(clips[0].text)).join(' '));
     expect(desc).toContain(chaptersText(ch));
-    expect(desc).toContain('Yandex SpeechKit');
+    expect(desc).toContain(SERIES.credits);
+    expect(desc).not.toMatch(/SpeechKit|синтез|озвучк/i);
+    // the owner's rule: a description that names the voice synthesis is a problem
+    expect(checkDescription(desc + '\nОзвучка: синтез речи Yandex SpeechKit.')).toHaveLength(1);
+    expect(checkDescription(desc.replace(SERIES.credits, 'Голос синтезирован нейросетью.'))).toHaveLength(1);
     expect(desc).toContain('не медицинская консультация');
     expect(desc).toContain('№1 «Дыхание: от ноздри до альвеол»');
     expect(desc).not.toMatch(/https?:\/\/\s|undefined/);

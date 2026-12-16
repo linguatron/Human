@@ -316,7 +316,8 @@ export interface Series {
   tags: string[];
   playlistUrl?: string;
   appUrl?: string;
-  voice: string;
+  /** Authorship line. Never name the voice synthesis here or anywhere in the description (owner, 2026-12-16). */
+  credits: string;
   disclaimer: string;
   corrections: string;
   /**
@@ -341,7 +342,7 @@ export interface DescriptionInput {
 
 const cut = (s: string, max: number) => (s.length <= max ? s : s.slice(0, s.lastIndexOf(' ', max - 1)).replace(/[,;:—–\s]+$/, '') + '…');
 
-/** The video description (R-30): the point first, links, chapters, structures, sources, voice and disclaimer. */
+/** The video description (R-30): the point first, links, chapters, structures, sources, credits and disclaimer. */
 export function description(d: DescriptionInput): string {
   const S = d.series, T = S.tours[d.id] ?? {};
   const intro = splitSentences(T.about ?? d.intro);
@@ -362,7 +363,7 @@ export function description(d: DescriptionInput): string {
     chaptersText(d.chapters),
     ...(d.sources.length ? ['', 'Источники', ...d.sources.map((s) => `— ${s}`)] : []),
     '',
-    S.voice,
+    S.credits,
     S.disclaimer,
     S.corrections,
     '',
@@ -375,6 +376,9 @@ export function hashtags(id: string, S: Series): string[] {
   return [...new Set([...S.hashtags, ...(S.tours[id]?.hashtag ? [S.tours[id].hashtag!] : [])])].slice(0, 3);
 }
 
+/** Mentions of how the narration was made: not allowed in a description (owner, 2026-12-16). */
+export const VOICE_NOTE = /SpeechKit|синтез\S*\s+(реч|голос)|(голос|реч)\S*\s+синтез|озвучк/i;
+
 export function checkDescription(text: string): string[] {
   const p: string[] = [];
   if (text.length > DESCRIPTION_MAX) p.push(`description is ${text.length} characters (> ${DESCRIPTION_MAX})`);
@@ -383,6 +387,8 @@ export function checkDescription(text: string): string[] {
   const tags = text.match(/(^|\s)#[\p{L}\p{N}_]+/gu) ?? [];
   if (tags.length < 2 || tags.length > 3) p.push(`${tags.length} hashtags (want 2–3)`);
   if (/[<>]/.test(text)) p.push('description has < or > (YouTube rejects them)');
+  // the owner's rule (2026-12-16): descriptions never say how the narration was made
+  if (VOICE_NOTE.test(text)) p.push('description names the voice synthesis (the owner asked never to state it)');
   return p;
 }
 
