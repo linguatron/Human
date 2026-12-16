@@ -279,7 +279,8 @@ export class Lighting {
   };
 
   /** Called every frame: blend outside studio lighting ↔ inside endoscope headlamp by state.insideness. */
-  update(camera: THREE.PerspectiveCamera, state: AppState, dt: number): void {
+  /** `xray`: the X-ray blend of the body this frame (Materials.xray), see ExposureMeter.update. */
+  update(camera: THREE.PerspectiveCamera, state: AppState, dt: number, xray = 0): void {
     dt = Math.min(Math.max(dt, 0), 0.1);
     const s = Math.max(state.effectiveScale, 1e-7);
 
@@ -344,7 +345,7 @@ export class Lighting {
     const r0 = LIGHT.lampSoft * s;
     LIGHT_SOFT.value = r0 * r0;
     this.updateExposure(state, s, lamp, dt, jumped);
-    const metered = this.meter ? this.meter.update(dt, lamp > 0.9, jumped) : 1;
+    const metered = this.meter ? this.meter.update(dt, lamp > 0.9, jumped, xray) : 1;
     const lampI = LIGHT.lampIrradiance * (ref * ref + r0 * r0) * this.exposure * metered;
     // reach in large cavities (far walls from the depth meter)
     const d0 = Lighting.litDistance(this.exposure, s);

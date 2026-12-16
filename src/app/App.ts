@@ -432,7 +432,7 @@ export class App {
     this.materials.update(this.camera, s, this.time);
     // the X-ray has faded out: the meshing and the muscles follow now (behind the opaque body)
     if (this.lod.xrayHold && !s.xray && this.materials.xray <= 0) { this.lod.xrayHold = false; this.applyLayers(); }
-    this.lighting.update(this.camera, s, dt);
+    this.lighting.update(this.camera, s, dt, this.materials.xray);
     this.renderer.render(this.scene, this.camera);
 
     this.fpsAcc += dt; this.fpsFrames++;

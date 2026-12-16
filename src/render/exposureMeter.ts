@@ -184,6 +184,11 @@ export class ExposureMeter {
   private frame = 0;
   private fast = 0;
   private active = false;
+  /** Correction of the plain view (no X-ray): the X-ray fades back out to it (update()'s `xray`). */
+  private plain = 1;
+  private xrayLast = 0;
+  /** Where the X-ray began to fade out: its blend and the correction then (null: not fading out). */
+  private fadeOut: { blend: number; correction: number } | null = null;
 
   constructor(gl: WebGL2RenderingContext | null) {
     this.gl = gl && typeof (gl as WebGL2RenderingContext).fenceSync === 'function' ? gl : null;
@@ -268,8 +273,13 @@ export class ExposureMeter {
   /**
    * Per frame. `active`: the lamp lights the scene (inside, headlamp on) — otherwise the correction
    * relaxes to 1. `snap`: the view jumped (teleport) — restart from neutral with fast adaptation.
+   * `xray`: the X-ray blend of the body (0…1). The X-ray view is dark (the body at a few % opacity, its
+   * light at 55 %), so the meter pushes the lamp up — to its maximum behind the heart. Fading back out,
+   * the opaque wall came back under that lamp: a washed-out flash for ≈ 0.5 s until the meter caught up
+   * (the «Путь пищи» video). Fading out, the correction returns to the plain view's along with the fade.
    */
-  update(dt: number, active: boolean, snap: boolean): number {
+  update(dt: number, active: boolean, snap: boolean, xray = 0): number {
+    const before = this.correction;
     this.active = active && !!this.gl;
     if (snap) {
       this.fast = METER.fastFor;
@@ -286,6 +296,19 @@ export class ExposureMeter {
     if (this.active) this.fast = Math.max(0, this.fast - dt);
     const k = 1 - Math.exp(-Math.max(dt, 0) / tau);
     this.correction = Math.exp(Math.log(this.correction) + (Math.log(this.goal) - Math.log(this.correction)) * k);
+    if (snap) this.plain = 1;
+    if (xray <= 0) {
+      // the plain view (again): straight back to its correction if an X-ray just ended
+      if (this.xrayLast > 0) { this.correction = this.goal = this.plain; this.push = 0; }
+      this.fadeOut = null;
+      this.plain = this.correction;
+    } else if (xray < this.xrayLast) {
+      const f = this.fadeOut ?? (this.fadeOut = { blend: this.xrayLast, correction: before });
+      const w = Math.min(1, xray / Math.max(f.blend, 1e-6));
+      this.correction = this.goal = Math.exp(Math.log(this.plain) + (Math.log(f.correction) - Math.log(this.plain)) * w);
+      this.push = 0;
+    } else this.fadeOut = null;
+    this.xrayLast = Math.max(0, xray);
     return this.correction;
   }
 
