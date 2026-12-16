@@ -137,6 +137,8 @@ export class TourPlayer {
   private legIndex = -1;
   private pilot: Autopilot | null = null;
   private cine: CinemaPilot | null = null;
+  /** The video camera turned the X-ray on for a view stop (its point asks for it); off again on leaving. */
+  private cineXray = false;
   private phase: TourPhase | 'idle' = 'idle';
   private paused = false;
   private stop: RouteStop | null = null;
@@ -456,12 +458,19 @@ export class TourPlayer {
 
   /** Detach the autopilot and silence everything (keeps the route). */
   private halt(): void {
+    this.cineXrayOff();
     this.detach();
     this.narrator.cancel();
     this.pilot = null;
     this.stop = null;
     this.afterTeleport = null;
     this.speechDone = true;
+  }
+
+  private cineXrayOff(): void {
+    if (!this.cineXray) return;
+    this.cineXray = false;
+    this.host.state.set('xray', false);
   }
 
   private teleportTo(t: TourTeleport, then: () => void): void {
@@ -554,6 +563,12 @@ export class TourPlayer {
   }
 
   private enterStop(stop: RouteStop): void {
+    // the video camera does not teleport into a view: a view whose point shows the organs through the X-ray
+    // wall (e.g. the left atrium from the oesophagus) fades the X-ray in on arrival and out on leaving
+    if (this.cine && !this.host.state.xray) {
+      const leg = this.route?.legs.find((l) => l.kind === 'view' && l.stops.includes(stop));
+      if (leg?.kind === 'view' && leg.poi.xray) { this.host.state.set('xray', true); this.cineXray = true; }
+    }
     this.stop = stop;
     this.lastN = Math.max(this.lastN, stop.n);
     this.phase = 'stop';
@@ -578,7 +593,7 @@ export class TourPlayer {
     this.speechDone = true;
     const leg = this.leg;
     this.stop = null;
-    if (this.cine) { this.phase = 'fly'; this.cine.go(); this.emit(); return; }
+    if (this.cine) { this.cineXrayOff(); this.phase = 'fly'; this.cine.go(); this.emit(); return; }
     if (!leg || leg.kind === 'view' || !this.pilot) { this.nextLeg(); this.emit(); return; }
     this.pilot.go();
     this.phase = 'fly';

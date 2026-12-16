@@ -59,9 +59,8 @@ describe('cinema: slerp', () => {
   });
 });
 
-describe('cinema: «Дыхание» as one move', () => {
-  it('plans a free track from the face to the alveoli and flies it without jumps', () => {
-    const def = TOURS.find((t) => t.id === 'breath')!;
+describe.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('cinema: «%s» as one move', (id, def) => {
+  it('plans a free track from the opening shot through every stop and flies it without jumps', () => {
     const route = new RouteResolver(ctx).resolve(def);
     const opening = ctx.pois.find((p) => p.id === def.opening) ?? null;
     expect(opening, 'opening point').not.toBeNull();
@@ -104,7 +103,7 @@ describe('cinema: «Дыхание» as one move', () => {
       }
       prev = p;
     }
-    console.log(`cinema breath: ${track.count} samples, ${route.stops.length} stops, flight ${flyT.toFixed(1)} s, `
+    console.log(`cinema ${id}: ${track.count} samples, ${route.stops.length} stops, flight ${flyT.toFixed(1)} s, `
       + `max accel ${maxAcc.toFixed(2)} sizes/s², max turn ${maxTurn.toFixed(2)} rad/s, max twist ${maxRollRate.toFixed(2)} rad/s, `
       + `min free ${minFree.toFixed(2)} × radius·size, min fit ${track.minFit.toFixed(2)}`);
     expect(ended).toBe(true);

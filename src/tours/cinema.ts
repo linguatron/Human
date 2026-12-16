@@ -119,6 +119,11 @@ export interface CinemaTrack {
   scale: Float64Array;
   u: Float64Array;
   pace: Float64Array;
+  /**
+   * Optical length without the pace (sizes from the start): the view looks a fixed number of sizes ahead in it,
+   * not in the paced length — a bend flown slowly keeps its look-ahead, the view does not follow every curl.
+   */
+  opt: Float64Array;
   count: number;
   /** In track order; the first is the start (a stop, the opening shot or a plain start). */
   marks: CinemaMark[];
@@ -363,7 +368,7 @@ export function planCinema(route: Route, free: Free, opening: Poi | null = null,
   if (!ms.length || ms[0].i !== 0) ms.unshift({ i: 0, stop: null, look: null });
   const last = pieces[pieces.length - 1];
   return {
-    pos: Float64Array.from(Q), scale: Float64Array.from(S), u, pace: W, count,
+    pos: Float64Array.from(Q), scale: Float64Array.from(S), u, pace: W, opt: U0, count,
     marks: ms.map((m) => ({ ...m, u: u[m.i] })), endDir: [...last.endDir] as V3, minFit,
   };
 }
@@ -468,7 +473,7 @@ export class CinemaPilot {
     let Ta = panT(angA, P.departT), Tb = 0, direct = false, need = T;
     if (b.look) {
       const pb = this.pointAt(b.u, [0, 0, 0]), lookB = norm3(sub(b.look, pb));
-      const arrive = norm3(sub(pb, this.pointAt(b.u - 2, [0, 0, 0])));
+      const arrive = norm3(sub(pb, this.pointAtOpt(this.optAt(b.u) - 2, [0, 0, 0])));
       Tb = panT(angle(arrive, lookB), P.approachT);
       if (a.look && dep && Ta + Tb > T) {
         direct = true;
@@ -582,7 +587,13 @@ export class CinemaPilot {
       out[0] = t.pos[k] + t.endDir[0] * (u - U) * sc; out[1] = t.pos[k + 1] + t.endDir[1] * (u - U) * sc; out[2] = t.pos[k + 2] + t.endDir[2] * (u - U) * sc;
       return out;
     }
-    const i = this.index(u), w = this.within(i, u);
+    const i = this.index(u);
+    return this.lerp(i, this.within(i, u), out);
+  }
+
+  /** Position at fraction w (of optical length) of segment i. */
+  private lerp(i: number, w: number, out: V3): V3 {
+    const t = this.track;
     // the size grows exponentially along the segment and the camera moves at its current size
     const r = t.scale[i + 1] / t.scale[i];
     const f = Math.abs(r - 1) > 1e-6 ? (Math.pow(r, w) - 1) / (r - 1) : w;
@@ -614,11 +625,35 @@ export class CinemaPilot {
     return Math.min(1, Math.max(0, x));
   }
 
-  /** Along the track: the mean direction to the points 3–5 sizes ahead. */
+  /** Optical length (unpaced) at paced length u; past the end the two run on together. */
+  private optAt(u: number): number {
+    const t = this.track, n = t.count, U = t.u[n - 1];
+    if (n === 1) return u;
+    if (u >= U) return t.opt[n - 1] + (u - U);
+    const i = this.index(u), w = this.within(i, u);
+    return t.opt[i] + (t.opt[i + 1] - t.opt[i]) * w;
+  }
+
+  /** Position at optical length o (unpaced); past the end on along the end direction. */
+  private pointAtOpt(o: number, out: V3): V3 {
+    const t = this.track, n = t.count, O = t.opt;
+    if (n === 1 || o > O[n - 1]) {
+      const k = (n - 1) * 3, sc = t.scale[n - 1], e = n === 1 ? 0 : o - O[n - 1];
+      out[0] = t.pos[k] + t.endDir[0] * e * sc; out[1] = t.pos[k + 1] + t.endDir[1] * e * sc; out[2] = t.pos[k + 2] + t.endDir[2] * e * sc;
+      return out;
+    }
+    let lo = 0, hi = n - 1;
+    if (o <= O[0]) hi = 1;
+    else while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (O[mid] <= o) lo = mid; else hi = mid; }
+    const du = O[hi] - O[lo];
+    return this.lerp(lo, du > 0 ? Math.min(1, Math.max(0, (o - O[lo]) / du)) : 0, out);
+  }
+
+  /** Along the track: the mean direction to the points 3–5 sizes ahead (optical length, not paced). */
   private aheadDir(u: number, p: V3): V3 {
-    const a = this.P.ahead, q: V3 = [0, 0, 0], d: V3 = [0, 0, 0];
+    const a = this.P.ahead, q: V3 = [0, 0, 0], d: V3 = [0, 0, 0], o = this.optAt(u);
     for (const k of [a - 1, a, a + 1]) {
-      this.pointAt(u + k, q);
+      this.pointAtOpt(o + k, q);
       const v = norm3(sub(q, p));
       d[0] += v[0]; d[1] += v[1]; d[2] += v[2];
     }
