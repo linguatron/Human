@@ -1,0 +1,1 @@
+{"asset": "restmap-mini.bin", "n": 320, "cols": "x(3) M(3) J(9, row-major) kmin(r) per radius", "radii": [0.0, 0.004, 0.008, 0.016, 1000000000.0]}

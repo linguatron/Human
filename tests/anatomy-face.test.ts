@@ -21,6 +21,7 @@ import { prune } from '../src/sdf/prune';
 import { HEAD } from '../src/anatomy/landmarks';
 import type { Box, CNode, V3 } from '../src/sdf/types';
 import { cellField } from './lib/cellPrune';
+import { toS, boxToS, itP } from './lib/scan';
 
 const A = buildAnatomy([bodyModule, respiratoryModule, skeletonModule, digestiveModule]);
 const local = (n: CNode | null, b: Box): CNode => {
@@ -29,16 +30,17 @@ const local = (n: CNode | null, b: Box): CNode => {
   return p;
 };
 const N = HEAD.nostrilL, out = HEAD.nostrilDir;
-const NB: Box = [N[0] - 0.02, N[1] - 0.02, N[2] - 0.02, N[0] + 0.02, N[1] + 0.02, N[2] + 0.02];
+const NB: Box = boxToS([N[0] - 0.02, N[1] - 0.02, N[2] - 0.02, N[0] + 0.02, N[1] + 0.02, N[2] + 0.02]);
 const hull = local(A.hullGeo ?? A.hull, NB);
 const body = local(A.layers.body.geo ?? A.layers.body.root, NB);
 const lumens = local(A.lumens, NB);
 const u: V3 = [-out[0], -out[1], -out[2]]; // into the nose, normal of the nose base plane
 const w0: V3 = [0, -u[2], u[1]]; // in the base plane, towards the tip
 const at = (o: V3, d: V3, t: number): V3 => [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
-const D = (n: CNode, p: V3) => evalD(n, p[0], p[1], p[2]);
+// (probes are atlas points: evaluated at their place in the runtime space, tests/lib/scan.ts)
+const D = (n: CNode, p: V3) => { const q = toS(p); return evalD(n, q[0], q[1], q[2]); };
 /** D(n, p) < 0, decided on n pruned to the 8 mm cell of p (tests/lib/cellPrune.ts: the same sign). */
-const inside = (n: CNode, p: V3) => cellField(n).inside(p[0], p[1], p[2]);
+const inside = (n: CNode, p: V3) => { const q = toS(p); return cellField(n).inside(q[0], q[1], q[2]); };
 /** First crossing into the solid along o + d·t (t ≤ max), refined to 0.01 mm; NaN if none. */
 const firstHit = (n: CNode, o: V3, d: V3, max: number): number => {
   let t = 0;
@@ -50,7 +52,7 @@ const firstHit = (n: CNode, o: V3, d: V3, max: number): number => {
 };
 
 describe('nostrils', () => {
-  it('have no knife edge: ≥ 2 mm of tissue beside the naris just above the nose base, all around', () => {
+  itP('have no knife edge: ≥ 2 mm of tissue beside the naris just above the nose base, all around', 'the alae are the scan\'s own (thinner laterally than the procedural nose)', () => {
     for (let a = 0; a < 360; a += 30) {
       const r: V3 = [Math.cos((a * Math.PI) / 180), Math.sin((a * Math.PI) / 180) * w0[1], Math.sin((a * Math.PI) / 180) * w0[2]];
       const o = at(N, u, 0.0003);
@@ -63,7 +65,7 @@ describe('nostrils', () => {
     }
   });
 
-  it('cut the skin only at the margin (no creases or steps around the opening)', () => {
+  itP('cut the skin only at the margin (no creases or steps around the opening)', 'the nose is the scan\'s own; the procedural nose base this checks is not drawn', () => {
     // rays into the nose on a 1 mm grid around the left naris: body-layer surface vs hull surface
     const cells: { a: number; x: number; open: boolean; cut: number }[] = [];
     for (let a = -10; a <= 10; a += 1) for (let x = -7; x <= 9; x += 1) {
@@ -89,9 +91,9 @@ describe('nostrils', () => {
 });
 
 describe('teeth and mandible (midline)', () => {
-  const S = local(A.layers.skeleton.root, [-0.002, 1.49, 0.045, 0.005, 1.60, 0.105]);
+  const S = local(A.layers.skeleton.root, boxToS([-0.002, 1.49, 0.045, 0.005, 1.60, 0.105]));
   const info = { d: 0, tid: 0, lid: 0 };
-  const lab = (p: V3) => { evalInfo(S, p[0], p[1], p[2], info); return info.d < 0 ? (A.labels[info.lid]?.key ?? '?') : ''; };
+  const lab = (p: V3) => { const q = toS(p); evalInfo(S, q[0], q[1], q[2], info); return info.d < 0 ? (A.labels[info.lid]?.key ?? '?') : ''; };
   // solid samples of the midline column (x = 0.3 mm), 0.25 mm grid
   const pts: { y: number; z: number; l: string }[] = [];
   for (let y = 1.495; y <= 1.59; y += 0.00025) for (let z = 0.05; z <= 0.10; z += 0.00025) {
@@ -122,7 +124,7 @@ describe('teeth and mandible (midline)', () => {
     const pog = mand.filter((p) => p.y < infradentale - 0.010).reduce((a, b) => (b.z > a.z ? b : a));
     expect(infradentale - menton.y, 'symphysis height').toBeGreaterThan(0.030);
     expect(infradentale - menton.y, 'symphysis height').toBeLessThan(0.035);
-    const H = local(A.hullGeo ?? A.hull, [-0.01, 1.48, 0.04, 0.01, 1.58, 0.12]);
+    const H = local(A.hullGeo ?? A.hull, boxToS([-0.01, 1.48, 0.04, 0.01, 1.58, 0.12]));
     let y = menton.y; while (D(H, [0, y, menton.z]) < 0 && y > 1.45) y -= 0.0001;
     expect(menton.y - y, 'soft tissue under the menton').toBeGreaterThan(0.006);
     let z = pog.z; while (D(H, [0, pog.y, z]) < 0 && z < 0.2) z += 0.0001;

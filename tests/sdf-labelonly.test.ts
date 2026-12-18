@@ -10,6 +10,7 @@ import { ChunkMesher, newTiming, type ChunkMeshData } from '../src/meshing/chunk
 import { buildAnatomy } from '../src/anatomy/registry';
 import { isCPrim, type Box, type CNode, type COp, type SdfNode, type V3 } from '../src/sdf/types';
 import type { AnatomyModule } from '../src/anatomy/types';
+import { PROCEDURAL } from './lib/scan';
 
 const TIS: Record<string, number> = { base: 1, cap: 2, other: 3 };
 const LAB: Record<string, number> = { base: 1, right: 2, top: 3, other: 4 };
@@ -236,7 +237,8 @@ describe('registry: compiled layers carry their geometry-only trees', () => {
       labels: ['lo_skin', 'lo_scalp', 'lo_base', 'lo_right'].map((key) => ({ key, name: key, system: 'general' as const, desc: '' })),
     }),
   };
-  const A = buildAnatomy([mod]);
+  // (a synthetic anatomy: the procedural space also in the scan test mode)
+  const A = buildAnatomy([mod], PROCEDURAL);
 
   it('geo / geoLeaves / hullGeo', () => {
     const L = A.layers.organs;

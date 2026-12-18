@@ -42,9 +42,11 @@ import { FlightModel, type FlightSettings, type MoveInput } from '../src/control
 import { LAYERS } from '../src/anatomy/types';
 import type { Box, CNode, V3 } from '../src/sdf/types';
 import { cellField } from './lib/cellPrune';
+import { toS, toP, boxToS, SCAN_LB } from './lib/scan';
 
 const A = buildAnatomy([bodyModule, respiratoryModule, skeletonModule, digestiveModule]);
-const HEAD_BOX: Box = [-0.04, 1.44, -0.04, 0.04, 1.70, 0.14];
+// (an atlas box: its place in the runtime space, tests/lib/scan.ts)
+const HEAD_BOX: Box = boxToS([-0.04, 1.44, -0.04, 0.04, 1.70, 0.14]);
 const local = (n: CNode | null | undefined): CNode | null => {
   if (!n) return null;
   const p = prune(n, HEAD_BOX, 0.006);
@@ -60,6 +62,9 @@ const labelAt = (p: ArrayLike<number>): string => {
   evalInfo(lumens, p[0], p[1], p[2], info, true);
   return info.d < 0 ? A.labels[info.lid]?.key ?? '?' : '-';
 };
+/** labelAt / the skeleton at an atlas point (probed at its place in the runtime space). */
+const labelAtP = (p: ArrayLike<number>): string => labelAt(toS(Array.from(p)));
+const boneAtP = (x: number, y: number, z: number): boolean => { const q = toS([x, y, z]); return evalD(skeleton, q[0], q[1], q[2]) < 0; };
 
 describe('food passage', () => {
   it('the swallowing route keeps ≥ 4 mm of free space from the fauces to the oesophagus, behind the larynx', () => {
@@ -78,7 +83,7 @@ describe('food passage', () => {
       if (f < minFree) { minFree = f; at = `${key} y ${p[1].toFixed(4)}`; }
     }
     expect(s0).toBeGreaterThan(0);
-    expect(minFree, `narrowest point: ${at}`).toBeGreaterThan(0.004);
+    expect(minFree, `narrowest point: ${at}`).toBeGreaterThan(0.004 * SCAN_LB);
     // oropharynx → laryngopharynx → oesophagus; never inside the larynx (the airway below the inlet)
     for (const k of ['resp_oropharynx', 'resp_laryngopharynx', 'dig_esophagus']) expect(seen.has(k), k).toBe(true);
     for (const k of seen) expect(k.startsWith('resp_larynx') || k === 'resp_subglottis' || k === 'resp_trachea', k).toBe(false);
@@ -101,8 +106,9 @@ describe('nose entry', () => {
       if (i % 6 !== 0) continue;
       const key = labelAt(m.pos);
       if (regions[regions.length - 1] !== key) regions.push(key);
-      // the middle of the cavity proper (behind the vestibule and the sill, in front of the choanae)
-      if (m.pos[2] < 0.080 && m.pos[2] > 0.040 && key === 'resp_nasal_cavity') {
+      // the middle of the cavity proper (behind the vestibule and the sill, in front of the choanae; atlas z)
+      const zP = toP(m.pos)[2];
+      if (zP < 0.080 && zP > 0.040 && key === 'resp_nasal_cavity') {
         if (tCavity < 0) tCavity = i / 60;
         minCavityScale = Math.min(minCavityScale, m.scale);
       }
@@ -126,8 +132,8 @@ describe('frontal sinus and frontonasal duct', () => {
         // front → back: skin, outer table, lumen, inner table, cranial cavity
         let z = 0.10, phase = 0, outer = 0, inner = 0, z0 = NaN, z1 = NaN;
         for (; z > 0.04; z -= step) {
-          const inLumen = labelAt([x, y, z]) === 'resp_frontal_sinus';
-          const bone = evalD(skeleton, x, y, z) < 0;
+          const inLumen = labelAtP([x, y, z]) === 'resp_frontal_sinus';
+          const bone = boneAtP(x, y, z);
           if (phase === 0) { if (bone) phase = 1; else if (inLumen) break; }
           if (phase === 1) { if (inLumen) { phase = 2; z0 = z; } else if (bone) outer += step; }
           else if (phase === 2) { if (!inLumen) { phase = 3; z1 = z; } }
@@ -150,8 +156,8 @@ describe('frontal sinus and frontonasal duct', () => {
     expect(open[0]).toBeGreaterThan(C.c[0] + C.body[0] * 0.5);
     expect(open[1]).toBeLessThan(C.c[1]);
     // the opening is open: inside the lumen, with the middle meatus right next to it (medially, below)
-    expect(['resp_frontonasal_duct', 'resp_nasal_cavity']).toContain(labelAt(open));
-    expect(labelAt([open[0] - 0.0015, open[1] - 0.0010, open[2]])).toBe('resp_nasal_cavity');
+    expect(['resp_frontonasal_duct', 'resp_nasal_cavity']).toContain(labelAtP(open));
+    expect(labelAtP([open[0] - 0.0015, open[1] - 0.0010, open[2]])).toBe('resp_nasal_cavity');
     // the duct descends lateral to the concha: every centreline point below the concha's top is lateral to its body
     for (const p of D) if (p[1] < C.c[1] + C.body[1]) expect(p[0], `duct at y ${p[1]}`).toBeGreaterThan(C.c[0] + C.body[0] * 0.5);
   });
@@ -161,7 +167,7 @@ describe('choanae', () => {
   it('two oval openings separated by the free posterior edge of the vomer', () => {
     // in the middle of the choanal frame: one opening on each side, closed at the midline
     const z = (CHOANA.frontZ + CHOANA.cavityEnd) / 2, y = CHOANA.c[1];
-    const open = (x: number, yy: number) => evalD(lumens, x, yy, z) < 0;
+    const open = (x: number, yy: number) => { const q = toS([x, yy, z]); return evalD(lumens, q[0], q[1], q[2]) < 0; };
     expect(open(0, y)).toBe(false);
     for (const s of [1, -1]) {
       expect(open(s * CHOANA.c[0], y)).toBe(true);
@@ -252,7 +258,7 @@ describe('trachea and main bronchi', () => {
   });
 
   it('the oesophagus lies behind the trachea without touching its lumen (no fistula)', () => {
-    const box: Box = [-0.03, 1.33, -0.04, 0.03, 1.48, 0.05];
+    const box: Box = boxToS([-0.03, 1.33, -0.04, 0.03, 1.48, 0.05]);
     const air = prune(A.lumenSystems.find((x) => x.module === 'respiratory' && x.id === 'airway')!.root, box, 0.006) as CNode;
     let min = Infinity;
     for (let i = 1; i < ESOPHAGUS.length; i++) {
@@ -266,10 +272,12 @@ describe('trachea and main bronchi', () => {
         const k = (AIRWAY.tracheaTop[1] - p[1]) / (AIRWAY.tracheaTop[1] - AIRWAY.carina[1]);
         expect(p[2]).toBeLessThan(lerp(AIRWAY.tracheaTop, AIRWAY.carina, k)[2] - 0.012);
         // airway lumen ↔ oesophageal lumen (its centre line minus its lumen radius)
-        min = Math.min(min, evalD(air, p[0], p[1], p[2]) - ESOPHAGUS_R);
+        const q = toS(p);
+        min = Math.min(min, evalD(air, q[0], q[1], q[2]));
       }
     }
-    expect(min).toBeGreaterThan(0.006);
+    // (min − ESOPHAGUS_R > 6 mm; in scan mode the lower bound of the whole distance, tests/lib/scan.ts)
+    expect(min).toBeGreaterThan((0.006 + ESOPHAGUS_R) * SCAN_LB);
   });
 });
 

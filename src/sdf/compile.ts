@@ -8,12 +8,18 @@
  *  - attach conservative bounding boxes to every node
  *  - re-express ellipsoids whose matrix is not a rotation (sheared / scaled frames) by their
  *    principal axes: the same solid, but a proper rotation, so bounds and distance estimates hold
+ *  - grid leaves: resolve the palette of label keys to label ids (lids) and copy the asset's certified
+ *    Lipschitz bound (L); the grid must be registered (sdf/grid.ts) before compiling
+ *  - warp nodes: σ and the Lipschitz bound of W from the registered rest map (sdf/restMap.ts), the S box
+ *    of the compiled (P-space) subtree
  */
-import type { SdfNode, CNode, CPrim, COp, Box, V3, Tube, M3, LabelOnly, CFiber, Prim } from './types';
+import type { SdfNode, CNode, CPrim, COp, Box, V3, Tube, M3, LabelOnly, CFiber, Prim, GridPrim } from './types';
 import { isPrim, isCPrim, INF_BOX } from './types';
 import { boxUnion, boxInter, boxExpand, dist, m3orthoError, m3inverse, m3transpose, symEigen3 } from './math';
 import { compileFiber, finishFiber, leafAxisFiber, EACH_LEAF } from './fiber';
 import { TISSUE_FIBERS, type TissueFiber } from './tissueFibers';
+import { getGrid, placedBox } from './grid';
+import { getRestMap, makeWarp } from './restMap';
 
 export interface Resolver {
   tissue(key: string | undefined): number;
@@ -74,6 +80,7 @@ export function compile(root: SdfNode, res: Resolver, opts: CompileOptions = {})
       const f = each ? leafAxisFiber(n) : fb ?? defaultFiber(n, tk, ovL ?? n.l ?? defL);
       // (a leaf with its own record under 'each' is a fibre source of its own: FiberMark.fs)
       if (n.k === 'tube') return compileTube(n, tid, lid, tubeChunk, f, each);
+      if (n.k === 'grid') return compileGrid(n, tid, lid, ovL !== undefined, res, f, each);
       const { t: _t, l: _l, ...rest } = n as typeof n & { t?: string; l?: string };
       const p = { ...rest, tid, lid, bb: [0, 0, 0, 0, 0, 0] as Box } as CPrim;
       if (f) { p.fb = f; if (each) p.fs = f; }
@@ -91,7 +98,8 @@ export function compile(root: SdfNode, res: Resolver, opts: CompileOptions = {})
         // what the spec left open comes from the subtree's bounds (origin, fan pole, ring radius);
         // the subtree is a fibre source (see FiberMark.fs)
         if (own && own !== EACH_LEAF) {
-          finishFiber(own, c.bb);
+          // (records live in the space of their leaves: below a warp that is P, the child's box)
+          finishFiber(own, !isCPrim(c) && c.op === 'warp' ? c.ch.bb : c.bb);
           c.fs = own;
         }
         // label-only: the compiled top of the subtree carries the marker ('tissue' wins over 'label'
@@ -150,6 +158,12 @@ export function compile(root: SdfNode, res: Resolver, opts: CompileOptions = {})
           op: 'disp', ch, fn: n.fn, amp: n.amp, freq: n.freq,
           axis: n.axis ?? [0, 1, 0], seed: n.seed ?? 0, bb: boxExpand(ch.bb, Math.abs(n.amp)),
         };
+      }
+      case 'warp': {
+        // the subtree compiles in P as usual (tags, labels and fibre records pass through); the node
+        // carries σ, the Lipschitz bound of W and its S box (sdf/restMap.ts)
+        const ch = rec(n.ch, ovT, ovL, defT, defL, fb);
+        return makeWarp(ch, getRestMap(n.map)) as CNode;
       }
     }
   }
@@ -261,6 +275,27 @@ function compileTube(n: Tube, tid: number, lid: number, chunk: number, fb: CFibe
   return makeUnion(leaves, 0, FANOUT);
 }
 
+/**
+ * A grid leaf: the palette resolved to label ids (slot 0 and empty keys: the leaf's own label; an
+ * enclosing tag's label overrides the whole palette), the asset's Lipschitz bound, its box.
+ */
+function compileGrid(
+  n: GridPrim, tid: number, lid: number, labelOverride: boolean, res: Resolver, fb: CFiber | null, source: boolean,
+): CNode {
+  const g = getGrid(n.id);
+  if (n.m && !(m3orthoError(n.m) < 1e-9)) throw new Error(`grid '${n.id}': m must be orthonormal`);
+  const p = { k: 'grid', id: n.id, tid, lid, bb: [0, 0, 0, 0, 0, 0] as Box, L: g.L } as Extract<CPrim, { k: 'grid' }>;
+  if (n.at) p.at = n.at;
+  if (n.m) p.m = n.m;
+  const keys = n.pal ?? g.palette;
+  if (!labelOverride && keys.length > 1 && keys.some((k, i) => i > 0 && !!k)) {
+    p.lids = keys.map((k, i) => (i === 0 || !k ? lid : res.label(k)));
+  }
+  if (fb) { p.fb = fb; if (source) p.fs = fb; }
+  p.bb = primBox(p);
+  return p;
+}
+
 // ───────── primitive frames ─────────
 /** Tolerance for treating a world→local matrix as a rotation. */
 const ORTHO_EPS = 1e-9;
@@ -367,6 +402,8 @@ export function primBox(p: CPrim): Box {
       return bb;
     }
     case 'plane': return INF_BOX;
+    // the grid's surface box (its field is ≥ the distance to it outside: sdf/grid.ts), placed
+    case 'grid': return placedBox(getGrid(p.id).header.bb, p.at, p.m);
   }
 }
 

@@ -26,8 +26,12 @@ import { bindLightUniforms, ChunkPatcher, LAMP_SPEC, LIGHTS_BEGIN_SETS, LIGHTS_M
 import { BAND_SKIP, NOISE_G, NOISE_P, NOISE_R, TRI_DROP, TRI_OFFSETS } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 // physiology animation (src/physio): vertex displacement d(p, t), uniform-branched (off: free)
-import { PHYSIO_FRAG_GLASS, PHYSIO_FRAG_PARS, PHYSIO_VERT_BEGIN, PHYSIO_VERT_PARS } from '../physio/glsl';
+import { PHYSIO_FRAG_GLASS, PHYSIO_FRAG_PARS, PHYSIO_VERT_BEGIN, physioVertPars } from '../physio/glsl';
 import { PHYSIO_UNIFORMS } from '../physio/uniforms';
+// the textured scan skin's own material chunks (render/skin)
+import { SKIN_FRAG_MATERIAL, SKIN_FRAG_PARS } from './skin/skinGlsl';
+// the eyes seen through the scan skin's lid fissures (scan mode; uniform-branched, off by default)
+import { EYE_LOOK_FRAG, EYE_LOOK_FRAG_PARS, EYE_LOOK_UNIFORMS } from './eyeLook';
 
 export interface TissueShaderOptions {
   /** Body layer: X-ray support (uTsXray). */
@@ -39,18 +43,38 @@ export interface TissueShaderOptions {
 // ───────────────────────────── vertex ─────────────────────────────
 
 export const TISSUE_VERT_PARS = /* glsl */ `
+#ifdef TS_NO_AMAT
+// geometry without per-vertex tissue parameters (the textured skin, render/skin): the value a missing
+// attribute reads, as a constant (no attribute slot, no chordae test in the physio hook)
+const vec4 aMat = vec4( 0.0, 0.0, 0.0, 1.0 );
+#else
 attribute vec4 aMat;
+#endif
+#ifdef TS_AREST
+// rest (atlas, P-space) position of each vertex, absolute metres (physio/glsl.ts PHYSIO_VERT_BEGIN)
+attribute vec3 aRest;
+#endif
 #ifdef TS_FIBERS
 attribute vec4 aFiber;
 flat varying float vTsFibId;
 #endif
+#if defined( TISSUE_XRAY ) && ! defined( TS_SKIN )
+// the body layer's hull depth for its underlay under the scan skin (TISSUE_FRAG_UNDERLAY)
+varying float vTsHullD;
+#endif
+#ifndef TS_SKIN
 varying vec4 vTsMat;
-varying vec3 vTsRel;
 varying vec4 vTsPatA;
 varying vec4 vTsPatB;
+#endif
+varying vec3 vTsRel;
 `;
 
 export const TISSUE_VERT_MAIN = /* glsl */ `
+#if defined( TISSUE_XRAY ) && ! defined( TS_SKIN )
+vTsHullD = aDepth;
+#endif
+#ifndef TS_SKIN
 #ifdef TS_FIBERS
 // muscle-fibre records (meshing/chunkMesh.ts aFiber): id lo, delta to hi (0: one record), weight of
 // hi; lo = 0: none, also the default of a missing attribute. (vTsMat.w - the pattern id, needed only
@@ -59,6 +83,7 @@ vTsMat = vec4( aMat.xyz, aFiber.w * ( 1.0 / 255.0 ) );
 vTsFibId = aFiber.x + 256.0 * aFiber.y + 65536.0 * aFiber.z; // lo + 65536 delta (exact in float)
 #else
 vTsMat = aMat;
+#endif
 #endif
 #if defined( TISSUE_GLASS ) && ! defined( FLAT_SHADED )
 // thin transparent film: shade both faces alike. Vertex normals of a membrane thinner than a mesh
@@ -70,11 +95,13 @@ if ( dot( vNormal, mvPosition.xyz ) > 0.0 ) vNormal = - vNormal;
 vTsRel = ( vec4( mvPosition.xyz, 0.0 ) * viewMatrix ).xyz;
 // (physio) relief at the rest position: it stays attached to the moving tissue
 vTsRel -= tsPhD;
+#ifndef TS_SKIN
 {
   float tsPid = floor( aMat.w + 0.5 );
   vTsPatA = vec4( equal( vec4( tsPid ), vec4( 1.0, 2.0, 3.0, 4.0 ) ) );
   vTsPatB = vec4( equal( vec4( tsPid ), vec4( 5.0, 6.0, 7.0, 8.0 ) ) );
 }
+#endif
 `;
 
 // ───────────────────────────── fragment ─────────────────────────────
@@ -264,16 +291,30 @@ uniform float uTsCoat;
 uniform float uTsTime;
 uniform float uTsScale;
 uniform vec3 uTsBackTint;
+// skin relief: weights of the furrow network (x) and the pores (y)
+uniform vec2 uTsSkinPat;
 // lamp disc radius, fill / studio highlight shares (shaderUtil.ts LAMP_SPEC)
 uniform vec4 uTsLampSpec;
 #ifdef TISSUE_XRAY
 uniform float uTsXray;
 uniform vec3 uTsXrayRim;
+#ifndef TS_SKIN
+uniform float uTsUnderlay;
+varying float vTsHullD;
 #endif
+#endif
+#ifdef TS_SKIN
+// the textured skin: tissue parameters per fragment from its surface classes, set at the start of the
+// material (render/skin/skinGlsl.ts SKIN_FRAG_MATERIAL) - plain globals under the varyings' names
+vec4 vTsMat;
+vec4 vTsPatA;
+vec4 vTsPatB;
+#else
 varying vec4 vTsMat;
-varying vec3 vTsRel;
 varying vec4 vTsPatA;
 varying vec4 vTsPatB;
+#endif
+varying vec3 vTsRel;
 #ifdef TS_FIBERS
 flat varying float vTsFibId;
 #endif
@@ -347,6 +388,19 @@ vec4 tsStep( vec4 n, float e0, float e1 ) {
 }
 
 ${FIBER_GLSL}
+`;
+
+/**
+ * The body layer under the scan skin (scan mode, TissueMaterials.setBodyUnderlay): while the textured skin
+ * covers the body, the body chunks of the face openings are still drawn, but only where they lie deeper than
+ * uTsUnderlay (m) inside the hull — the lumen and pocket walls beyond the ends of the scan's collars (the
+ * vestibules, the eye pockets, the ear canals, the mouth). The outer surface (hull depth ≈ 0: the scan's own
+ * surface, already drawn textured) and the collars' caps are dropped. 0: off (the atlas).
+ */
+export const TISSUE_FRAG_UNDERLAY = /* glsl */ `
+#if defined( TISSUE_XRAY ) && ! defined( TS_SKIN )
+if ( uTsUnderlay > 0.0 && vTsHullD > - uTsUnderlay ) discard;
+#endif
 `;
 
 /** Backface tint (inside of a cut tissue reads as flesh) — right after vertex colours are applied. */
@@ -577,7 +631,7 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
             // network of the skin surface, pores at the noise peaks
             vec4 tsA = tsBand( tsLvl, ivec3( 0, - 2, 0 ), tsLocal, tsTw, tsLod ) * 1.5;
             vec4 tsB = tsBand( tsLvl, ivec3( - 2, 0, 0 ), tsLocal, tsTw, tsLod ) * 1.5;
-            tsS += wSkin * ( - 0.13 * tsRidge( tsA, 10.0 ) - 0.13 * tsRidge( tsB, 10.0 ) - 0.45 * tsStep( tsN, 0.6, 0.95 ) + 0.06 * tsN );
+            tsS += wSkin * ( - 0.13 * uTsSkinPat.x * tsRidge( tsA, 10.0 ) - 0.13 * uTsSkinPat.x * tsRidge( tsB, 10.0 ) - 0.45 * uTsSkinPat.y * tsStep( tsN, 0.6, 0.95 ) + 0.06 * tsN );
           }
           // mucosa: soft rounded folds
           if ( wMuc > 1e-3 ) tsS += wMuc * ( 0.48 * tsN + 0.22 * tsRidge( tsN, 2.0 ) );
@@ -704,25 +758,30 @@ export interface ShaderLike {
   uniforms: Record<string, { value: unknown }>;
 }
 
-/** Patch a MeshPhysicalMaterial shader in place. Returns the include points that were not found. */
-export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, { value: unknown }>): string[] {
-  Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS, PHYSIO_UNIFORMS);
+/**
+ * Patch a MeshPhysicalMaterial shader in place. Returns the include points that were not found.
+ * `variant` 'skin': the textured scan skin (render/skin; defines TS_SKIN + TS_NO_AMAT) — its tissue
+ * parameters come from the surface-class mask and the roughness map (skinGlsl.ts) instead of aMat.
+ */
+export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, { value: unknown }>, variant: 'tissue' | 'skin' = 'tissue'): string[] {
+  const skin = variant === 'skin';
+  Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS, PHYSIO_UNIFORMS, EYE_LOOK_UNIFORMS);
   bindLightUniforms(shader.uniforms);
   shader.uniforms.uTsLampSpec = LAMP_SPEC;
 
   const v = new ChunkPatcher(shader.vertexShader);
-  v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS + PHYSIO_VERT_PARS);
+  v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS + physioVertPars());
   v.after('begin_vertex', PHYSIO_VERT_BEGIN);
   v.after('project_vertex', TISSUE_VERT_MAIN + CAVITY_VERT_MAIN);
 
   const f = new ChunkPatcher(shader.fragmentShader);
-  f.after('common', TISSUE_FRAG_PARS + CAVITY_FRAG_PARS + PHYSIO_FRAG_PARS);
-  f.after('clipping_planes_fragment', PHYSIO_FRAG_GLASS);
+  f.after('common', TISSUE_FRAG_PARS + CAVITY_FRAG_PARS + PHYSIO_FRAG_PARS + (skin ? SKIN_FRAG_PARS : '') + EYE_LOOK_FRAG_PARS);
+  f.after('clipping_planes_fragment', PHYSIO_FRAG_GLASS + TISSUE_FRAG_UNDERLAY);
   f.replace('lights_pars_begin', LIGHTS_PARS_SCALE_FREE);
   f.after('color_fragment', TISSUE_FRAG_COLOR);
-  f.replace('roughnessmap_fragment', TISSUE_FRAG_ROUGHNESS);
+  f.replace('roughnessmap_fragment', skin ? SKIN_FRAG_MATERIAL : TISSUE_FRAG_ROUGHNESS);
   f.after('normal_fragment_begin', TISSUE_FRAG_NORMAL_FIX);
-  f.after('normal_fragment_maps', TISSUE_FRAG_NORMAL);
+  f.after('normal_fragment_maps', TISSUE_FRAG_NORMAL + EYE_LOOK_FRAG);
   f.after('clearcoat_normal_fragment_begin', TISSUE_FRAG_CLEARCOAT_NORMAL);
   f.after('lights_physical_fragment', TISSUE_FRAG_MATERIAL);
   // light sets (define TS_LIGHTS, see shaderUtil.ts LIGHT_SETS): inactive lights compiled out;

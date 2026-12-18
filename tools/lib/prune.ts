@@ -16,7 +16,8 @@
  * cell memos of tools/lib/cells.ts). Contract (the one tools/lib/cells.ts states): the pruned tree
  * has the sign of the whole tree everywhere in the box; where |whole| ≤ margin the value is the same
  * up to rounding (fewer smooth-min terms: ~1e-17 m); where |whole| > margin the pruned value is
- * beyond ±margin on the same side (EMPTY / FULL: no surface within the margin in the box).
+ * beyond ±margin on the same side (EMPTY / FULL: no surface within the margin in the box). Warp nodes
+ * prune their P-space child for the P box containing M(q) with margin / σ (src/sdf/restMap.ts).
  */
 import type { Box, CNode, COp, CPrim, M3 } from '../../src/sdf/types';
 import { isCPrim } from '../../src/sdf/types';
@@ -24,6 +25,8 @@ import { boxGap, boxCenter, boxHalfDiag, m3orthoError, m3singular } from '../../
 import { primDist } from '../../src/sdf/prims';
 import { cullBound, TERM } from '../../src/sdf/bounds';
 import { marked } from '../../src/sdf/geometry';
+import { warpMapOf } from '../../src/sdf/restMap';
+import { gridLeafLip } from '../../src/sdf/grid';
 import { EMPTY, FULL, type Pruned } from '../../src/sdf/prune';
 
 export { EMPTY, FULL, type Pruned };
@@ -87,10 +90,13 @@ export function prune(n: CNode, q: Box, margin: number): Pruned {
         return n;
       }
       // Lipschitz test at the box centre (conservative for ellipsoids); tubes with ring
-      // modulation are slightly non-Lipschitz, widen by 25%; frames that are not rotations
-      // stretch local distances by up to σmax(m).
+      // modulation are slightly non-Lipschitz, widen by 25%; grids have their own certified
+      // Lipschitz bound over the query box (sdf/grid.ts gridLeafLip: the per-cell map of
+      // sdf/gridLip.ts, never above the leaf's global L; the segment from the centre stays in the
+      // box), as meshing/cull.ts; frames that are not rotations stretch local distances by up to σmax(m).
       const d = primDist(n, qc[0], qc[1], qc[2], true);
-      const R = qr * (n.k === 'tube' ? 1.25 : 1.0) * stretch(n);
+      const L = n.k === 'tube' ? 1.25 : n.k === 'grid' ? Math.max(1, gridLeafLip(n, q[0], q[1], q[2], q[3], q[4], q[5])) : 1.0;
+      const R = qr * L * stretch(n);
       if (d - R > m) return EMPTY;
       if (d + R < -m) return FULL;
       return n;
@@ -179,6 +185,14 @@ export function prune(n: CNode, q: Box, margin: number): Pruned {
       }
       case 'disp': {
         const r = rec(o.ch, m + Math.abs(o.amp));
+        if (r === EMPTY || r === FULL) return r;
+        return r === o.ch ? o : { ...o, ch: r };
+      }
+      case 'warp': {
+        // the child lives in P: prune it for a P box containing M(q), margin m / σ (σ·child within
+        // ±m ⟺ child within ±m/σ) — src/sdf/restMap.ts toP
+        const map = warpMapOf(o);
+        const r = map.identity ? rec(o.ch, m) : prune(o.ch, map.toP(q), m / o.s);
         if (r === EMPTY || r === FULL) return r;
         return r === o.ch ? o : { ...o, ch: r };
       }

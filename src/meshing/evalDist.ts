@@ -18,28 +18,29 @@
  *                                                                  hull (h = −∞ with hFull)
  *   hc (default 0): outward growth stops hc below the hull (inner layers must not reach the skin)
  *   sub with bFull:  b is −∞ over the evaluated region
+ *
+ * Warp nodes (sdf/restMap.ts): as sdf/evalBatch — the child is evaluated at M(x) in double precision
+ * (a second evaluator with Float64 scratch) and σ·child is rounded once; the identity map passes through.
  */
 import type { CNode } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
-import { primBatch } from '../sdf/evalBatch';
+import { primBatch, Pool, type FArr } from '../sdf/evalBatch';
 import { dispValue } from '../sdf/prims';
+import { warpMapOf } from '../sdf/restMap';
 import type { XSub } from './cull';
 
-class Pool {
-  private free = new Map<number, Float32Array[]>();
-  get(n: number): Float32Array {
-    const l = this.free.get(n);
-    return l && l.length ? l.pop()! : new Float32Array(n);
-  }
-  put(a: Float32Array): void {
-    let l = this.free.get(a.length);
-    if (!l) this.free.set(a.length, (l = []));
-    l.push(a);
-  }
-}
-
 export class DistEvaluator {
-  private readonly pool = new Pool();
+  private readonly pool: Pool;
+  /** The double-precision evaluator of warp children (this one if it is that already), on first use. */
+  private w64: DistEvaluator | null = null;
+  /** f64: scratch in double precision (the evaluator of warp children). */
+  constructor(private readonly f64 = false) {
+    this.pool = new Pool(f64);
+  }
+
+  private wide(): DistEvaluator {
+    return this.f64 ? this : (this.w64 ??= new DistEvaluator(true));
+  }
   private readonly idxFree: Int32Array[] = [];
   private idxLive = 0;
   /** Work counter: primitive evaluations (points × leaves) since construction. */
@@ -52,7 +53,7 @@ export class DistEvaluator {
     return a;
   }
 
-  dist(n: CNode, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number, out: Float32Array): void {
+  dist(n: CNode, X: FArr, Y: FArr, Z: FArr, cnt: number, out: FArr): void {
     if (isCPrim(n)) {
       primBatch(n, X, Y, Z, cnt, out);
       this.primEvals += cnt;
@@ -114,7 +115,7 @@ export class DistEvaluator {
           // h only matters where a lumen is within T of the wall (b < a + T): growth needs
           // b − T < a, and X can only exceed b if b < a + T. Evaluate it for those points only.
           const hc = x.hc ?? 0;
-          let th: Float32Array | null = null;
+          let th: FArr | null = null;
           let sel: Int32Array | null = null, m = 0;
           if (x.h) {
             sel = this.idx(out.length);
@@ -206,6 +207,20 @@ export class DistEvaluator {
           if (Math.abs(out[i]) > lim) continue;
           out[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed);
         }
+        return;
+      }
+      case 'warp': {
+        const map = warpMapOf(n);
+        if (map.identity) { this.dist(n.ch, X, Y, Z, cnt, out); return; }
+        const w = this.wide(), len = out.length, p = w.pool;
+        const PX = p.get(len) as Float64Array, PY = p.get(len) as Float64Array, PZ = p.get(len) as Float64Array, D = p.get(len);
+        map.applyBatch(X, Y, Z, cnt, PX, PY, PZ);
+        const e0 = w.primEvals;
+        w.dist(n.ch, PX, PY, PZ, cnt, D);
+        if (w !== this) this.primEvals += w.primEvals - e0;
+        // σ·child, or the map's local σ field (restMap.ts scale)
+        map.scaleBatch(X, Y, Z, cnt, D, out, n.s);
+        p.put(PX); p.put(PY); p.put(PZ); p.put(D);
         return;
       }
     }

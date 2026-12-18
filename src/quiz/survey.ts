@@ -260,7 +260,7 @@ export function surveyNow(anatomy: Anatomy, pois: readonly Poi[]): SurveyResult 
   }
 }
 
-/** Label ids used by the leaves of a compiled tree (shared subtrees visited once). */
+/** Label ids used by the leaves of a compiled tree (shared subtrees visited once; grid leaves: their palette too). */
 export function labelIds(root: object): Set<number> {
   const out = new Set<number>();
   const seen = new Set<object>();
@@ -271,6 +271,8 @@ export function labelIds(root: object): Set<number> {
     seen.add(n);
     const o = n as Record<string, unknown>;
     if (typeof o.lid === 'number' && o.lid > 0) out.add(o.lid);
+    // a grid leaf's point-dependent labels (sdf/grid.ts: its palette resolved to label ids)
+    if (Array.isArray(o.lids)) for (const l of o.lids) if (typeof l === 'number' && l > 0) out.add(l);
     for (const k of ['ch', 'a', 'b']) {
       const c = o[k];
       if (Array.isArray(c)) { for (const x of c) if (x && typeof x === 'object') stack.push(x); }

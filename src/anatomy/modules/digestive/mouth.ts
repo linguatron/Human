@@ -241,6 +241,15 @@ function horseshoe(ctrl: V3[], r: number | number[], o: { t: string; l: string }
   return S.tube([...right, ...left], [...rl.slice(1).reverse(), ...rl], o);
 }
 
+/**
+ * Spacing (m, along the arch) of the ellipsoids of the vestibule and occlusal bands. Each ellipsoid
+ * reaches ±4.6 mm along the arch, and the next one is wider and turned with the arch: at 4.5 mm their
+ * hard union left a crease every 4.5 mm on the inner surface of the lips and cheeks (terraces up to
+ * 2.7 mm deep, seen from the mouth opening). At 1.5 mm the union is the smooth envelope of the band
+ * (sags ≈ 9× shallower, steps 3× lower); a smooth union instead would widen the whole vestibule.
+ */
+const BAND_STEP = 0.0015;
+
 /** Band of oriented ellipsoids following an arch (vestibule, occlusal gap). */
 function archBand(
   arch: Arch, s0: number, s1: number, step: number,
@@ -416,7 +425,7 @@ export function buildMouth(): MouthParts {
   const OM = (l: string) => ({ t: 'oral_mucosa', l });
   const occMid = (u: number) => mixN((MOUTH.upperIncisalY + MOUTH.lowerIncisalY) / 2, (MOUTH.upperMolarY + MOUTH.lowerMolarY) / 2, u);
   const sEnd = 0.058;
-  const upperVest = archBand(ua, 0.0, sEnd, 0.0045, (u, s) => ({
+  const upperVest = archBand(ua, 0.0, sEnd, BAND_STEP, (u, s) => ({
     rIn: mixN(0.0021, 0.0040, u),
     // the lip rests ≈ 2.5 mm in front of the incisors (the cheeks further out at the molars)
     rOut: mixN(0.0056, 0.0094, Math.min(1, 1.6 * u)),
@@ -425,14 +434,14 @@ export function buildMouth(): MouthParts {
     yTop: ua.yAt(s) + mixN(0.0040, -0.0012, u),
     along: 0.0046,
   }), OM('dig_vestibule'));
-  const lowerVest = archBand(la, 0.0, sEnd - 0.002, 0.0045, (u, s) => ({
+  const lowerVest = archBand(la, 0.0, sEnd - 0.002, BAND_STEP, (u, s) => ({
     rIn: mixN(0.0016, 0.0034, u),
     rOut: mixN(0.0056, 0.0092, Math.min(1, 1.6 * u)),
     yBot: la.yAt(s) + mixN(0.0038, -0.0021, u),
     yTop: occMid(u) + 0.0015,
     along: 0.0046,
   }), OM('dig_vestibule'));
-  const occlusal = archBand(ua, 0.0, sEnd, 0.0045, (u) => ({
+  const occlusal = archBand(ua, 0.0, sEnd, BAND_STEP, (u) => ({
     rIn: -0.0085, rOut: 0.0094,
     yBot: occMid(u) - 0.0030, yTop: occMid(u) + 0.0030,
     along: 0.0048,

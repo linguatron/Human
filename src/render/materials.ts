@@ -35,6 +35,7 @@ import { LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil'
 import { CAVITY, updateCavity } from './cavity';
 import { getActiveRenderer } from './renderer';
 import { createFiberTable, syncFiberTable } from './fiberTable';
+import { SKIN_CLASS_BUMP, SKIN_CLASS_WET, SKIN_ROUGH } from './skin/skinGlsl';
 
 type U<T> = { value: T };
 
@@ -48,6 +49,11 @@ interface SharedUniforms {
   uTsTime: U<number>;
   uTsScale: U<number>;
   uTsBackTint: U<THREE.Color>;
+  /**
+   * Weights of the skin relief's two parts (TISSUE_FRAG_NORMAL): x the furrow network, y the pores. 1, 1 in
+   * the atlas; the scan mode keeps mostly the pores (setSkinRelief: its skin has the scan's own normal map).
+   */
+  uTsSkinPat: U<THREE.Vector2>;
   /** Baked relief noise (precision.ts bakeNoiseSlice). */
   uTsNoise: U<THREE.DataTexture>;
   /** Muscle-fibre table (fiberTable.ts; aFiber ids → fibre fields). */
@@ -80,11 +86,60 @@ export function bandsForQuality(id: string): number {
   return id === 'low' ? 2 : 3;
 }
 
+/**
+ * Maps of the textured scan skin (render/skin/scanSkin.ts). All optional: without them (Node tests, a
+ * GLB without images) the skin is drawn with the skin tissue's flat values.
+ */
+export interface SkinMaps {
+  /** Albedo (sRGB). */
+  map?: THREE.Texture | null;
+  /** Tangent-space normal map (decoded with the clusters' tangents, or the derivative frame without them). */
+  normalMap?: THREE.Texture | null;
+  /** The clusters carry vertex tangents (the program key and the prewarm geometry depend on it). */
+  tangents?: boolean;
+  normalScale?: THREE.Vector2 | null;
+  /** ORM: roughness in the green channel. */
+  roughnessMap?: THREE.Texture | null;
+  /** Surface classes (skinGlsl.ts: r skin, g lips, b eye; matte = the rest), same UV layout as map. */
+  mask?: THREE.Texture | null;
+}
+
+/** Prewarm geometry of the tissue chunk programs: one triangle with every chunk attribute. */
+export function chunkPrewarmGeometry(): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1e-3, 0, 0, 0, 1e-3, 0], 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+  g.setAttribute('aMat', new THREE.Float32BufferAttribute(new Array(12).fill(0.5), 4));
+  g.setAttribute('aDepth', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+  g.setAttribute('aOpen', new THREE.Float32BufferAttribute([2, 2, 2], 1));
+  g.setAttribute('aFiber', new THREE.BufferAttribute(new Uint8Array(12), 4));
+  return g;
+}
+
+/**
+ * Prewarm geometry of the skin program: the attributes of a skin cluster (position, normal, uv, and the
+ * tangent when the clusters have one: three's program key depends on it with a normal map).
+ */
+export function skinPrewarmGeometry(tangents = false): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1e-3, 0, 0, 0, 1e-3, 0], 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  if (tangents) g.setAttribute('tangent', new THREE.Float32BufferAttribute([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1], 4));
+  return g;
+}
+
 export class TissueMaterials {
   readonly layers: Record<LayerId, THREE.Material>;
 
   private readonly shared: SharedUniforms;
-  private readonly xrayU = { uTsXray: { value: 0 }, uTsXrayRim: { value: new THREE.Color(0.22, 0.5, 0.95).multiplyScalar(0.55) } };
+  private readonly xrayU = {
+    uTsXray: { value: 0 },
+    uTsXrayRim: { value: new THREE.Color(0.22, 0.5, 0.95).multiplyScalar(0.55) },
+    // the body layer's underlay under the scan skin (setBodyUnderlay; 0 = off)
+    uTsUnderlay: { value: 0 },
+  };
   private xrayTarget = 0;
   private bodyTransparent = false;
   private bands = 3;
@@ -111,6 +166,22 @@ export class TissueMaterials {
   missing: string[] = [];
   /** Cavity occlusion constants (live tuning from the console: app.materials.cavity.openStrength = 0). */
   readonly cavity = CAVITY;
+  /**
+   * The textured scan skin (render/skin/scanSkin.ts; null until createSkin): outside the layers (one
+   * program key per layer variant stays 3), but it shares the uniforms, the light sets, the relief bands,
+   * the X-ray (transparency switch and fade), the physio hook and the prewarm of the tissue programs.
+   */
+  skin: THREE.MeshPhysicalMaterial | null = null;
+  /** Per-class skin values (skinGlsl.ts; live-tunable from the console). */
+  readonly skinU = {
+    uTsSkinWet: { value: new THREE.Vector4(...SKIN_CLASS_WET) },
+    uTsSkinBump: { value: new THREE.Vector4(...SKIN_CLASS_BUMP) },
+    uTsSkinRough: { value: SKIN_ROUGH },
+    uTsSkinMask: { value: null as THREE.Texture | null },
+  };
+  private bodyDrawn = true;
+  /** The skin clusters carry tangents (SkinMaps.tangents: the prewarm geometry). */
+  private skinTangents = false;
 
   constructor(anatomy: Anatomy) {
     const back = anatomy.tissues.find((t) => t.key === 'subcutis');
@@ -125,6 +196,7 @@ export class TissueMaterials {
       uTsScale: { value: 0.25 },
       // a darker, redder variant of the subcutis colour for the inside of cut tissue
       uTsBackTint: { value: new THREE.Color(bc[0] * 0.55, bc[1] * 0.22, bc[2] * 0.18) },
+      uTsSkinPat: { value: new THREE.Vector2(1, 1) },
       uTsNoise: { value: createNoiseTexture() },
       uTsFib: { value: createFiberTable() },
     };
@@ -227,6 +299,142 @@ export class TissueMaterials {
     return m;
   }
 
+  /**
+   * The textured scan skin's material (render/skin): a MeshPhysicalMaterial patched by the tissue shader
+   * (variant 'skin', skinGlsl.ts) - FrontSide, no vertex colours, X-ray like the body layer. Created once;
+   * a second call replaces its maps.
+   */
+  createSkin(maps: SkinMaps = {}): THREE.MeshPhysicalMaterial {
+    const m = this.skin ?? new THREE.MeshPhysicalMaterial({
+      name: 'tissue:skin-scan',
+      vertexColors: false,
+      side: THREE.FrontSide,
+      color: 0xffffff,
+      roughness: 1,
+      metalness: 0,
+      ior: 1.38,
+      specularIntensity: 1,
+      clearcoat: 1,
+      clearcoatRoughness: 0.1,
+      // a soft, warm retro-reflective sheen (the vellus hair and the stratum corneum's scatter): at grazing angles
+      // the scanned skin reads as skin, not as a lacquered surface
+      sheen: 0.35,
+      sheenRoughness: 0.5,
+      sheenColor: new THREE.Color(0.55, 0.38, 0.3),
+      envMapIntensity: 1,
+      transparent: this.bodyTransparent,
+      depthWrite: !this.bodyTransparent,
+      opacity: 1,
+    });
+    m.map = maps.map ?? null;
+    m.normalMap = maps.normalMap ?? null;
+    if (maps.normalScale) m.normalScale.copy(maps.normalScale);
+    m.roughnessMap = maps.roughnessMap ?? null;
+    if (this.skinTangents !== !!maps.tangents) {
+      this.skinTangents = !!maps.tangents;
+      this.disposeDummy();
+    }
+    // the class mask is sampled with the albedo's UVs (vMapUv)
+    const mask = !!(maps.mask && maps.map);
+    this.skinU.uTsSkinMask.value = mask ? maps.mask! : null;
+    m.defines = {
+      TISSUE_BUMP: '', TS_BANDS: this.bands, TS_LIGHTS: this.lightSet, TISSUE_XRAY: '', TS_SKIN: '', TS_NO_AMAT: '',
+    };
+    if (mask) m.defines.TS_SKIN_MASK = '';
+    if (this.physio) m.defines.PHYSIO = '';
+    if (!this.skin) {
+      const uniforms: Record<string, { value: unknown }> = { ...this.shared, ...this.xrayU, ...this.skinU };
+      m.onBeforeCompile = (shader) => {
+        const missing = patchTissueShader(shader, uniforms, 'skin');
+        if (missing.length) {
+          this.missing = missing;
+          warnMissing('tissue:skin-scan', missing);
+        }
+      };
+      m.customProgramCacheKey = () =>
+        `tissue-v5|skin|${m.defines?.TS_BANDS}|${m.defines?.TS_LIGHTS}|${m.defines?.TS_SKIN_MASK === undefined ? 0 : 1}`;
+      this.skin = m;
+    }
+    m.needsUpdate = true;
+    // the light-set variants of the new program are pre-compiled with the others (prewarm)
+    this.warmKey = '';
+    return m;
+  }
+
+  /**
+   * Whether the body layer's chunks are drawn (material visibility; the meshing and its occlusion model
+   * are unchanged). Off while the textured skin stands in for the outer surface (render/skin).
+   */
+  setBodyDrawn(on: boolean): void {
+    if (this.bodyDrawn === on) return;
+    this.bodyDrawn = on;
+    const b = this.layers.body;
+    b.visible = on;
+    const twin = b.userData.fiberTwin as THREE.Material | undefined;
+    if (twin) twin.visible = on;
+  }
+
+  /**
+   * Weights of the skin relief's furrow network and pores (uTsSkinPat), for every program that draws skin:
+   * the chunks and the textured scan skin alike, so the handover at the openings keeps the look.
+   */
+  setSkinRelief(furrows: number, pores: number): void {
+    this.shared.uTsSkinPat.value.set(furrows, pores);
+  }
+
+  /**
+   * The body layer as an underlay of the scan skin (tissueShader.ts TISSUE_FRAG_UNDERLAY): its chunks draw
+   * only what lies deeper than `depth` (m) inside the hull — the walls of the openings beyond the scan's
+   * collars; 0 = the whole layer (default). LodManager.skinWindows limits them to the openings.
+   */
+  setBodyUnderlay(depth: number): void {
+    this.xrayU.uTsUnderlay.value = Math.max(depth, 0);
+  }
+
+  /** Whether the body layer's chunks are drawn (setBodyDrawn). */
+  get bodyChunksDrawn(): boolean {
+    return this.bodyDrawn;
+  }
+
+  /**
+   * Pre-compile the textured skin's programs: opaque and X-ray, every light set, so neither the first
+   * frame with the skin nor an X-ray switch or a skin crossing compiles in flight. Resolves when the
+   * variant in use is linked (KHR_parallel_shader_compile; at once without a renderer - tests).
+   */
+  async warmSkin(camera: THREE.Camera): Promise<void> {
+    const r = getActiveRenderer(), m = this.skin;
+    let scene: THREE.Object3D = camera;
+    while (scene.parent) scene = scene.parent;
+    if (!r || !m || !(scene as THREE.Scene).isScene) return;
+    const g = skinPrewarmGeometry(this.skinTangents);
+    const d = new THREE.Scene();
+    d.add(new THREE.Mesh(g, m));
+    try {
+      for (const tr of [false, true]) {
+        for (const ls of Object.values(LIGHT_SETS)) {
+          m.transparent = tr;
+          m.depthWrite = !tr;
+          m.defines!.TS_LIGHTS = ls;
+          m.needsUpdate = true;
+          r.compile(d, camera, scene as THREE.Scene);
+        }
+      }
+    } catch (e) {
+      console.warn('[render] skin program prewarm failed', e);
+    } finally {
+      m.transparent = this.bodyTransparent;
+      m.depthWrite = !this.bodyTransparent;
+      m.defines!.TS_LIGHTS = this.lightSet;
+      m.needsUpdate = true;
+    }
+    try {
+      await r.compileAsync(d, camera, scene as THREE.Scene);
+    } catch (e) {
+      console.warn('[render] skin program link failed', e);
+    }
+    g.dispose();
+  }
+
   /** X-ray: make the body (skin) layer semi-transparent (smooth fade). */
   setXray(on: boolean): void {
     this.xrayTarget = on ? 1 : 0;
@@ -241,10 +449,12 @@ export class TissueMaterials {
   private setBodyTransparent(t: boolean): void {
     if (this.bodyTransparent === t) return;
     this.bodyTransparent = t;
-    const m = this.layers.body;
-    m.transparent = t;
-    m.depthWrite = !t;
-    m.needsUpdate = true;
+    // (the textured skin switches in the same frame: it is the body's outer surface)
+    for (const m of this.skin ? [this.layers.body, this.skin] : [this.layers.body]) {
+      m.transparent = t;
+      m.depthWrite = !t;
+      m.needsUpdate = true;
+    }
   }
 
   /** Per-frame uniforms (camera distance–dependent bump frequency, time, observer scale). */
@@ -288,7 +498,9 @@ export class TissueMaterials {
 
   /** Every tissue program material (layers + the glass depth twin). */
   private all(): THREE.MeshPhysicalMaterial[] {
-    return [...Object.values(this.layers), this.glassDepth, ...this.fiberTwins] as THREE.MeshPhysicalMaterial[];
+    const all = [...Object.values(this.layers), this.glassDepth, ...this.fiberTwins] as THREE.MeshPhysicalMaterial[];
+    if (this.skin) all.push(this.skin);
+    return all;
   }
 
   private setDefine(key: string, value: number): void {
@@ -334,24 +546,12 @@ export class TissueMaterials {
     if (!r || !(scene as THREE.Scene).isScene) return;
     this.warmKey = key;
     const mats = this.all();
-    if (!this.dummy) {
-      // one tiny mesh per material, with every chunk attribute (they select program features)
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1e-3, 0, 0, 0, 1e-3, 0], 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
-      g.setAttribute('aMat', new THREE.Float32BufferAttribute(new Array(12).fill(0.5), 4));
-      g.setAttribute('aDepth', new THREE.Float32BufferAttribute([0, 0, 0], 1));
-      g.setAttribute('aOpen', new THREE.Float32BufferAttribute([2, 2, 2], 1));
-      g.setAttribute('aFiber', new THREE.BufferAttribute(new Uint8Array(12), 4));
-      this.dummy = new THREE.Scene();
-      for (const m of mats) this.dummy.add(new THREE.Mesh(g, m));
-    }
+    const dummy = this.prewarmScene(mats);
     try {
       for (const ls of Object.values(LIGHT_SETS)) {
         if (ls === this.lightSet) continue;
         for (const m of mats) { m.defines!.TS_LIGHTS = ls; m.needsUpdate = true; }
-        r.compile(this.dummy, camera, scene as THREE.Scene);
+        r.compile(dummy, camera, scene as THREE.Scene);
       }
     } catch (e) {
       console.warn('[render] tissue program prewarm failed', e);
@@ -360,15 +560,42 @@ export class TissueMaterials {
     }
   }
 
+  /**
+   * The prewarm scene: one tiny mesh per material, with the attributes of its geometry (they select
+   * program features) - chunk attributes for the layers, skin cluster attributes for the skin (see
+   * chunkPrewarmGeometry / skinPrewarmGeometry). Rebuilt when the set of materials changes.
+   */
+  private prewarmScene(mats: THREE.Material[]): THREE.Scene {
+    const d = this.dummy;
+    if (d && d.children.length === mats.length && d.children.every((c, i) => (c as THREE.Mesh).material === mats[i])) return d;
+    this.disposeDummy();
+    const g = chunkPrewarmGeometry();
+    let gs: THREE.BufferGeometry | null = null;
+    const s = new THREE.Scene();
+    for (const m of mats) s.add(new THREE.Mesh(m === this.skin ? (gs ??= skinPrewarmGeometry(this.skinTangents)) : g, m));
+    this.dummy = s;
+    return s;
+  }
+
+  /** The prewarm meshes (diagnostics / tests): material and geometry of each. */
+  prewarmMeshes(): readonly THREE.Mesh[] {
+    return this.prewarmScene(this.all()).children as THREE.Mesh[];
+  }
+
+  private disposeDummy(): void {
+    const gs = new Set((this.dummy?.children ?? []).map((c) => (c as THREE.Mesh).geometry));
+    for (const g of gs) g.dispose();
+    this.dummy = null;
+  }
+
   dispose(): void {
     LIGHT_SET.listeners.delete(this.onLightSet);
     for (const m of Object.values(this.layers)) m.dispose();
     this.glassDepth.dispose();
     for (const m of this.fiberTwins) m.dispose();
+    this.skin?.dispose();
     this.shared.uTsNoise.value.dispose();
     this.shared.uTsFib.value.dispose();
-    const d = this.dummy?.children[0] as THREE.Mesh | undefined;
-    d?.geometry.dispose();
-    this.dummy = null;
+    this.disposeDummy();
   }
 }

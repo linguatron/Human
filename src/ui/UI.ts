@@ -23,7 +23,7 @@
  * hint / help explain gestures instead of keys. `.hv-touch-only` (no fine pointer at all) also hides
  * keyboard hints. Both inputs keep working on hybrid devices.
  */
-import type { Anatomy } from '../anatomy/registry';
+import type { Anatomy, ScanSpace } from '../anatomy/registry';
 import type { LabelDef, LayerId, Poi } from '../anatomy/types';
 import type { AppState, QualityId } from '../app/state';
 import type { LodStats } from '../meshing/LodManager';
@@ -45,6 +45,7 @@ import { InfoCard } from './info';
 import { HINT_KEYS, TOUCH_HINT_KEYS } from './keys';
 import { LoadingScreen } from './loading';
 import { MiniMap } from './minimap';
+import { scanMapSpace } from './scanSilhouette';
 import { MorePanel } from './more';
 import { QuizBar, QuizPanel } from './quiz';
 import { SettingsPanel } from './settings';
@@ -731,6 +732,11 @@ export class UI {
   }
 
   /** Mini-map visibility (V). Persisted per browser. */
+  /** Scan mode (scan mode): the mini-map shows the scanned body (built when the map is first shown). */
+  setScanSpace(space: ScanSpace): void {
+    this.minimap.setSpace(() => scanMapSpace(space));
+  }
+
   setMinimap(on: boolean, announce = true, persist = true): void {
     this.minimap.setVisible(on);
     if (persist) {

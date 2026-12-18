@@ -45,6 +45,8 @@ import { buildAnatomy } from '../src/anatomy/registry';
 import type { CNode, V3 } from '../src/sdf/types';
 import type { LayerId } from '../src/anatomy/types';
 import { writePNG } from './lib/png';
+import { gridBuffers } from '../src/sdf/grid';
+import { restMapSpecs } from '../src/sdf/restMap';
 import { camera, type Opts, type SceneData, type VerifyStats } from './lib/renderCore';
 
 function parseArgs(argv: string[]): Opts {
@@ -190,6 +192,9 @@ const scene: SceneData = {
   hullGeo: o.slice ? (A.hullGeo ?? A.hull) : null,
   lumens: o.slice ? A.lumens : null,
   colors: A.tissues.map((t) => t.color),
+  // sampled SDF grids (none unless a module uses one): their bytes travel once with the scene
+  grids: gridBuffers(),
+  maps: restMapSpecs(),
 };
 // one serialisation, shared by every worker
 const ser = serialize(scene);

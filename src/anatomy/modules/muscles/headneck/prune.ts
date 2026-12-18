@@ -6,7 +6,8 @@
  * whose value certainly exceeds lvl + its blend radius on q cannot change the union there; smooth members matter
  * up to lvl + k/4). Label-only copies (tag with `lo`) are dropped. Null: nothing of n reaches q at level lvl.
  */
-import type { SdfNode, V3 } from '../../../../sdf/types';
+import type { GridPrim, SdfNode, V3 } from '../../../../sdf/types';
+import { gridLeafBox } from '../../../../sdf/grid';
 
 type Box6 = [number, number, number, number, number, number];
 /** Slack for approximate primitive distances (ellipsoids) in the pruning test. */
@@ -39,6 +40,8 @@ function primBox(n: SdfNode): Box6 | null {
       }
       return [c[0] - h[0], c[1] - h[1], c[2] - h[2], c[0] + h[0], c[1] + h[1], c[2] + h[2]];
     }
+    // a sampled grid: its surface box (its field is ≥ the distance to it), placed; null if unregistered
+    case 'grid': return gridLeafBox(n as GridPrim);
     default: return null;
   }
 }
@@ -80,6 +83,8 @@ export function pruneTo(n: SdfNode, q: number[], lvl = 0, kParent = 0): SdfNode 
       const c = pruneTo(o.ch as SdfNode, q, lvl, kParent);
       return c ? ({ ...(n as object), ch: c } as SdfNode) : null;
     }
+    // a warp's subtree lives in another space (sdf/restMap.ts): kept whole
+    case 'warp': return n;
     default: return n;
   }
 }

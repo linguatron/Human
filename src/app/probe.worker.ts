@@ -9,6 +9,8 @@ import { AnatomyRuntime } from '../anatomy/runtime';
 import type { LabelDef, LayerId } from '../anatomy/types';
 import { AppState } from './state';
 import { probeNow, type FromProbe, type ToProbe } from './probe';
+import { registerGridBuffers } from '../sdf/grid';
+import { registerRestMapSpecs } from '../sdf/restMap';
 
 interface WorkerScope {
   postMessage(msg: FromProbe): void;
@@ -23,6 +25,9 @@ scope.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'init') {
     const t0 = performance.now();
+    // the sampled SDF grids and rest maps the trees reference by id (sdf/grid.ts, sdf/restMap.ts)
+    registerGridBuffers(m.grids);
+    registerRestMapSpecs(m.maps);
     // labels: only the keys travel (answers carry label ids, the main thread owns the texts)
     const labels = m.labelKeys.map((key): LabelDef => ({ key, name: key, system: 'general', desc: '' }));
     const anatomy = { ...m.anatomy, labels } as unknown as Anatomy;

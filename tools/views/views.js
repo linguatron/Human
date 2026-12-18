@@ -24,6 +24,14 @@
     while (!(window.app && window.app.lod && window.app.tours) && performance.now() - t0 < 60000) await idle(200);
     const app = window.app;
     await idle(1500);
+    // the scan skin (the default scan body; ?skin=procedural turns it off, src/render/skin): no shot before it is loaded and compiled; a failed
+    // load answers every job with an error instead of shooting the procedural skin (app.skinReady is undefined
+    // in older builds)
+    let skinErr = '';
+    for (let i = 0; app.skinReady === false; i++) {
+      if (app.skinStatus === 'failed' || i > 600) { skinErr = `scan skin not ready (${app.skinStatus})`; V.status = `error: ${skinErr}`; break; }
+      await idle(200);
+    }
     // the first meshing after a (re)load: let it finish before taking jobs (a shot with pending chunks shows
     // coarse placeholder geometry)
     for (let i = 0; i < 300 && app.lod.stats().pending > 0; i++) await idle(200);
@@ -53,7 +61,7 @@
     // free space at a point with the layers on screen
     const free = (p) => { try { return P.host.free(p[0], p[1], p[2]); } catch { return null; } };
 
-    const shotsOf = (job) => {
+    const shotsOf = async (job) => {
       const out = [];
       if (job.kind === 'poses') {
         for (const p of job.poses) {
@@ -70,7 +78,15 @@
         }
         return out;
       }
-      const route = res.resolve(job.def);
+      // a resolver of its own: a candidate's inline paths must not stay in the app's cache (the player's
+      // resolver would fly them afterwards). In scan mode a known tour is taken from the app's
+      // own TOURS: those are mapped to S, the def shoot.ts sends is the atlas' (P).
+      let def = job.def;
+      if (app.skinReady !== undefined) {
+        const own = (await import('/src/data/tours.ts')).TOURS.find((t) => t.id === def.id);
+        if (own) def = own;
+      }
+      const route = new res.constructor(res.ctx).resolve(def);
       for (const leg of route.legs) {
         for (const st of leg.stops) {
           if (job.stops && !job.stops.includes(st.n + 1)) continue;
@@ -98,7 +114,8 @@
       V.status = `job ${job.id}`;
       V.job = job.id;
       try {
-        const shots = shotsOf(job);
+        if (skinErr) throw new Error(skinErr);
+        const shots = await shotsOf(job);
         for (let k = 0; k < shots.length; k++) {
           const sh = shots[k];
           app.controls.setPose(sh.pose);

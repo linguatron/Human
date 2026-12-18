@@ -6,9 +6,10 @@ import { h, nextId, prefersReducedMotion, s, setText, storage } from './dom';
 import { icon } from './icons';
 import { systemColor } from './format';
 import {
-  MAP_VIEWS, bodyShapes, computeWindows, lerpWindow, organShapes, project, shapePath, toPixels,
-  windowTransform, windowsClose, type MapView, type MapWindow, type PanelRect, type Vec2,
+  BODY_BOUNDS, MAP_VIEWS, bodyShapes, computeWindows, lerpWindow, organShapes, project, shapePath, toPixels,
+  windowTransform, windowsClose, type Bounds, type MapShape, type MapView, type MapWindow, type OrganShape, type PanelRect, type Vec2,
 } from './silhouette';
+import type { MapSpace } from './scanSilhouette';
 
 export type MiniMapMode = 'auto' | 'full' | 'zoom';
 const MODES: MiniMapMode[] = ['auto', 'full', 'zoom'];
@@ -34,6 +35,11 @@ export class MiniMap {
   private readonly content = {} as Record<MapView, SVGGElement>;
   private readonly markers = {} as Record<MapView, Marker>;
   private readonly routes = {} as Record<MapView, SVGPathElement>;
+  private readonly bodies = {} as Record<MapView, SVGGElement>;
+  private readonly organs = {} as Record<MapView, SVGGElement>;
+  /** The body's extent per view (the atlas', or the scan's: setSpace). */
+  private bounds: Record<MapView, Bounds> = BODY_BOUNDS;
+  private pendingSpace: (() => MapSpace) | null = null;
   private mode: MiniMapMode = 'auto';
   private visible = false;
   private cur: Record<MapView, MapWindow> | null = null;
@@ -62,16 +68,12 @@ export class MiniMap {
       // floor line (y = 0) — a reference when the observer is outside the body
       content.appendChild(s('path', { class: 'hv-mm-floor', d: 'M-20 0L20 0', 'vector-effect': 'non-scaling-stroke' }));
       const body = s('g', { class: 'hv-mm-body' });
-      for (const sh of bodyShapes(v)) body.appendChild(s('path', { d: shapePath(sh) }));
+      this.bodies[v] = body;
+      this.fillBody(v, bodyShapes(v), false);
       content.appendChild(body);
       const org = s('g', { class: 'hv-mm-organs' });
-      for (const o of organShapes(v)) {
-        const c = systemColor(o.system);
-        org.appendChild(s('path', {
-          d: shapePath(o), stroke: c, fill: o.closed ? c : 'none', 'fill-opacity': o.closed ? 0.1 : null,
-          'vector-effect': 'non-scaling-stroke',
-        }, s('title', null, o.name)));
-      }
+      this.organs[v] = org;
+      this.fillOrgans(org, organShapes(v));
       content.appendChild(org);
       // guided tour route (setRoute)
       const route = s('path', { class: 'hv-mm-route', d: '', 'vector-effect': 'non-scaling-stroke' });
@@ -104,10 +106,61 @@ export class MiniMap {
 
   get isVisible(): boolean { return this.visible; }
 
+  /**
+   * The body the map shows (scan mode: the scanned hull's silhouettes and the organs moved into its space,
+   * ui/scanSilhouette.ts; the camera positions update() gets are in the same space).
+   */
+  setSpace(space: MapSpace | (() => MapSpace)): void {
+    // (built when the map is first shown: tracing the scan's outlines takes ≈ 0.1 s)
+    if (typeof space === 'function') {
+      this.pendingSpace = space;
+      if (this.visible) this.resolveSpace();
+      return;
+    }
+    this.pendingSpace = null;
+    this.bounds = space.bounds;
+    for (const v of MAP_VIEWS) {
+      this.fillBody(v, space.body[v], true);
+      this.fillOrgans(this.organs[v], space.organs ? space.organs(v) : organShapes(v));
+    }
+    this.cur = null;
+    this.retarget();
+  }
+
+  private resolveSpace(): void {
+    const f = this.pendingSpace;
+    if (!f) return;
+    this.pendingSpace = null;
+    try {
+      this.setSpace(f());
+    } catch (e) {
+      console.warn('[minimap] the scan outline is unavailable, the atlas body is shown:', e);
+    }
+  }
+
+  /** The body silhouette: one path per shape (the atlas' overlapping limbs), or one even-odd path (traced outlines with holes). */
+  private fillBody(v: MapView, shapes: readonly MapShape[], evenOdd: boolean): void {
+    const g = this.bodies[v];
+    g.replaceChildren();
+    if (evenOdd) g.appendChild(s('path', { d: shapes.map((sh) => shapePath(sh)).join(''), 'fill-rule': 'evenodd' }));
+    else for (const sh of shapes) g.appendChild(s('path', { d: shapePath(sh) }));
+  }
+
+  private fillOrgans(g: SVGGElement, shapes: readonly OrganShape[]): void {
+    g.replaceChildren();
+    for (const o of shapes) {
+      const c = systemColor(o.system);
+      g.appendChild(s('path', {
+        d: shapePath(o), stroke: c, fill: o.closed ? c : 'none', 'fill-opacity': o.closed ? 0.1 : null,
+        'vector-effect': 'non-scaling-stroke',
+      }, s('title', null, o.name)));
+    }
+  }
+
   setVisible(on: boolean): void {
     this.visible = on;
     this.el.toggleAttribute('hidden', !on);
-    if (on) { this.cur = null; this.retarget(); }
+    if (on) { this.resolveSpace(); this.cur = null; this.retarget(); }
     else this.stop();
   }
 
@@ -155,7 +208,7 @@ export class MiniMap {
   private retarget(): void {
     if (!this.visible) return;
     const zoom = this.mode === 'zoom' || (this.mode === 'auto' && this.inside);
-    this.target = computeWindows(zoom ? 'zoom' : 'full', PANELS, this.cam);
+    this.target = computeWindows(zoom ? 'zoom' : 'full', PANELS, this.cam, this.bounds);
     if (!this.cur || prefersReducedMotion()) {
       this.cur = this.target;
       this.draw();

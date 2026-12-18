@@ -11,7 +11,7 @@
 import type { AnatomyModule, ModuleOutput } from '../types';
 import type { SdfNode } from '../../sdf/types';
 import * as S from '../../sdf/build';
-import { buildHead } from './body/head';
+import { buildHead, headCarves } from './body/head';
 import { buildTrunk } from './body/torso';
 import { buildArmL } from './body/arm';
 import { buildLegL } from './body/leg';
@@ -39,6 +39,8 @@ export const bodyModule: AnatomyModule = {
   build(): ModuleOutput {
     return {
       hull: [defaultTissue(buildBodyHull(), 'skin')],
+      // (already carved into the hull above; the scanned hull of scan mode gets them through the rest map)
+      hullCarves: [defaultTissue(headCarves(), 'skin')],
       labels: BODY_LABELS,
       pois: BODY_POIS,
     };

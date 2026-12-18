@@ -13,6 +13,8 @@ import type { LayerId } from '../anatomy/types';
 import type { Anatomy } from '../anatomy/registry';
 import type { AnatomyRuntime } from '../anatomy/runtime';
 import type { Region } from './state';
+import { gridBuffers, type GridBuffer } from '../sdf/grid';
+import { restMapSpecs, type RestMapSpec } from '../sdf/restMap';
 
 export interface ProbeQuery {
   p: V3;
@@ -118,7 +120,11 @@ function basis(d: V3): [V3, V3] {
 // ───────────────────────────── worker protocol ─────────────────────────────
 
 export type ToProbe =
-  | { type: 'init'; anatomy: ProbeAnatomy; labelKeys: string[] }
+  /**
+   * grids / maps: the sampled SDF grids and the rest maps of warp nodes the trees reference by id
+   * (sdf/grid.ts, sdf/restMap.ts), registered first.
+   */
+  | { type: 'init'; anatomy: ProbeAnatomy; labelKeys: string[]; grids?: GridBuffer[]; maps?: RestMapSpec[] }
   | { type: 'q'; id: number; q: ProbeQuery };
 export type FromProbe =
   | { type: 'ready'; ms: number }
@@ -177,6 +183,8 @@ export class Probe {
       w.postMessage({
         type: 'init', anatomy: { layers, hull: A.hull, hullGeo: A.hullGeo, lumens: A.lumens },
         labelKeys: A.labels.map((l) => l?.key ?? ''),
+        grids: gridBuffers(),
+        maps: restMapSpecs(),
       } satisfies ToProbe);
       this.worker = w;
     } catch (e) {

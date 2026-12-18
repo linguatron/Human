@@ -7,8 +7,17 @@
 import type { Anatomy } from '../anatomy/registry';
 import type { Poi } from '../anatomy/types';
 import { surveyNow, type SurveyResult } from './survey';
+import { registerGridBuffers, type GridBuffer } from '../sdf/grid';
+import { registerRestMapSpecs, type RestMapSpec } from '../sdf/restMap';
 
-export type ToSurvey = { type: 'run'; anatomy: Pick<Anatomy, 'layers' | 'hull' | 'hullGeo' | 'lumens' | 'labels' | 'paths'>; pois: Poi[] };
+/**
+ * grids / maps: the sampled SDF grids and the rest maps of warp nodes the trees reference by id
+ * (sdf/grid.ts, sdf/restMap.ts), registered first.
+ */
+export type ToSurvey = {
+  type: 'run'; anatomy: Pick<Anatomy, 'layers' | 'hull' | 'hullGeo' | 'lumens' | 'labels' | 'paths'>; pois: Poi[];
+  grids?: GridBuffer[]; maps?: RestMapSpec[];
+};
 export type FromSurvey = { type: 'done'; result: SurveyResult } | { type: 'error'; message: string };
 
 interface WorkerScope {
@@ -21,6 +30,8 @@ scope.onmessage = (e) => {
   const m = e.data;
   if (m.type !== 'run') return;
   try {
+    registerGridBuffers(m.grids);
+    registerRestMapSpecs(m.maps);
     scope.postMessage({ type: 'done', result: surveyNow(m.anatomy as Anatomy, m.pois) });
   } catch (err) {
     scope.postMessage({ type: 'error', message: String((err as Error)?.message ?? err) });

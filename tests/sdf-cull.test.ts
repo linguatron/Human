@@ -10,6 +10,7 @@ import { compile } from '../src/sdf/compile';
 import { evalD, evalInfo, evalBelow, BELOW_SLACK, smin, smax } from '../src/sdf/evalScalar';
 import { primDist, dispValue } from '../src/sdf/prims';
 import { prune } from '../src/sdf/prune';
+import { warpMapOf } from '../src/sdf/restMap';
 import { frameY, frameZ } from '../src/sdf/math';
 import type { Box, CNode, SdfNode, V3 } from '../src/sdf/types';
 import { isCPrim } from '../src/sdf/types';
@@ -44,6 +45,12 @@ function ref(n: CNode, x: number, y: number, z: number): number {
       const d = ref(n.ch, x, y, z);
       if (Math.abs(d) > Math.abs(n.amp) * 4 + 1e-9) return d;
       return d - n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed);
+    }
+    case 'warp': {
+      const p = [0, 0, 0];
+      const m = warpMapOf(n);
+      m.apply(x, y, z, p, 0);
+      return m.scale(x, y, z, ref(n.ch, p[0], p[1], p[2]), n.s);
     }
   }
 }

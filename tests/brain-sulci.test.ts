@@ -15,6 +15,7 @@ import { DistEvaluator } from '../src/meshing/evalDist';
 import { compile } from '../src/sdf/compile';
 import * as S from '../src/sdf/build';
 import type { CNode, V3 } from '../src/sdf/types';
+import { toS } from './lib/scan';
 
 const A = buildAnatomy([nervousModule], { only: ['nervous'] });
 const root = A.layers.nervous.root as CNode;
@@ -26,7 +27,8 @@ const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
 const lerp = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const norm = (a: V3): V3 => mul(a, 1 / Math.hypot(a[0], a[1], a[2]));
-const d = (p: V3) => evalD(geo, p[0], p[1], p[2]);
+// (probes are atlas points: evaluated at their place in the runtime space, tests/lib/scan.ts)
+const d = (p: V3) => { const q = toS(p); return evalD(geo, q[0], q[1], q[2]); };
 
 /** Probes along every groove: on the axis of its channel and just below the channel floor (in the slit). */
 function probes(): { l: string; channel: V3; slit: V3; side: V3[] }[] {
@@ -81,11 +83,11 @@ describe('brain sulci', () => {
 
   it('stays exact under the mesher wall thickening (no rims along the mouths at coarse cells)', () => {
     // a body hull far around the head: outward growth is allowed everywhere near the brain
-    const hull = compile(S.sphere([0, 1.67, -0.01], 0.2), { tissue: () => 0, label: () => 0 });
+    const hull = compile(S.sphere(toS([0, 1.67, -0.01]), 0.2), { tissue: () => 0, label: () => 0 });
     const de = new DistEvaluator();
     for (const T of [0.0013, 0.0026]) {
       const thick = thickenTree(geo, T, hull, 0.005);
-      const pts = PROBES.flatMap((q) => [q.channel, ...q.side]);
+      const pts = PROBES.flatMap((q) => [q.channel, ...q.side]).map(toS);
       const X = new Float32Array(pts.length), Y = new Float32Array(pts.length), Z = new Float32Array(pts.length), out = new Float32Array(pts.length);
       pts.forEach((p, i) => { X[i] = p[0]; Y[i] = p[1]; Z[i] = p[2]; });
       de.dist(thick, X, Y, Z, pts.length, out);
@@ -111,8 +113,8 @@ describe('brain sulci', () => {
       let t = Math.hypot(...(p0.map((v, k) => v - c[k]) as V3)) + 0.01;
       let p = add(c, mul(u, t));
       for (let i = 0; i < 200 && Math.abs(d(p)) > 1e-6; i++) { t -= d(p) * 0.9; p = add(c, mul(u, t)); }
-      const g = norm(gradient(geo, p[0], p[1], p[2]) as V3);
-      const q = add(p, mul(g, -2e-5));
+      const pS = toS(p), g = norm(gradient(geo, pS[0], pS[1], pS[2]) as V3);
+      const q = add(pS, mul(g, -2e-5));
       expect(lab(evalInfo(root, q[0], q[1], q[2], { d: 0, tid: 0, lid: 0 }, true).lid)).toBe(want);
       expect(lab(evalInfo(root, q[0], q[1], q[2], { d: 0, tid: 0, lid: 0 }).lid)).toBe(want);
     }
@@ -127,7 +129,7 @@ describe('brain sulci', () => {
     let x = 0;
     const at = (s: number) => add(add(p, mul(n, 0.8 * CHANNEL * cs.r)), mul(sd, s));
     while (d(at(x)) > 1e-6 && x < 0.004) x += Math.max(d(at(x)) * 0.9, 1e-6);
-    const q = at(x + 2e-5);
+    const q = toS(at(x + 2e-5));
     expect(lab(evalInfo(root, q[0], q[1], q[2], { d: 0, tid: 0, lid: 0 }).lid)).toBe('nerv_central_sulcus');
   });
 });

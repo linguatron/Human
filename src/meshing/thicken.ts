@@ -34,6 +34,7 @@ import type { Box, CNode, COp } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { cull, EMPTY, FULL, type XSub } from './cull';
 import { DistEvaluator } from './evalDist';
+import { warpMapOf } from '../sdf/restMap';
 
 export type SubKind = 'closed' | 'open' | 'carve';
 
@@ -218,54 +219,64 @@ const grow = (b: Box, e: number): Box => [b[0] - e, b[1] - e, b[2] - e, b[3] + e
  * layers underneath).
  */
 export function thickenTree(root: CNode, T: number, hull: CNode | null = null, growClip = 0): CNode {
-  if (!(T > 0)) return root;
-  const rec = (n: CNode, top: boolean): CNode => {
-    if (isCPrim(n)) return n;
-    const o = n as COp;
-    switch (o.op) {
-      case 'union': case 'inter': {
-        let changed = false;
-        const ch = o.ch.map((c) => {
-          const t = rec(c, false);
-          if (t !== c) changed = true;
-          return t;
-        });
-        return changed ? { ...o, ch } : o;
-      }
-      case 'sub': {
-        if (top) {
-          // the lumens (b) are cavities: their own subtractions (chordae, conchae, ossicles carved
-          // out of a lumen) must not be thickened — that would grow the cavity
-          const r: XSub = { ...o, a: rec(o.a, false), T };
-          // outward growth within the skin band reaches up to T beyond a's box
-          if (hull) { r.h = hull; r.bb = grow(o.bb, T); }
-          if (hull && growClip) r.hc = growClip;
-          return r;
-        }
-        const a = rec(o.a, false), b = rec(o.b, false);
-        const kind = classifySub(o);
-        if (kind === 'closed') return { ...o, a, b, T } as XSub;
-        if (kind === 'open' && hull) {
-          const r: XSub = { ...o, a, b, T, h: hull, out: true, bb: grow(o.bb, T) };
-          if (growClip) r.hc = growClip;
-          return r;
-        }
-        return a === o.a && b === o.b ? o : { ...o, a, b };
-      }
-      case 'shell': {
-        const ch = rec(o.ch, false);
-        const t = Math.max(o.t, T / 2), e = t - o.t;
-        if (ch === o.ch && e === 0) return o;
-        return { ...o, ch, t, bb: [o.bb[0] - e, o.bb[1] - e, o.bb[2] - e, o.bb[3] + e, o.bb[4] + e, o.bb[5] + e] };
-      }
-      case 'offset':
-        // lumen walls are offset(lumen tree): the lumen's own carvings stay exact (as in the lumens)
-        return o;
-      case 'neg': case 'disp': {
-        const ch = rec(o.ch, false);
-        return ch === o.ch ? o : ({ ...o, ch } as CNode);
-      }
+  return T > 0 ? thick(root, true, T, hull, growClip) : root;
+}
+
+/** thickenTree's recursion (`top`: n is the layer's root). */
+function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: number): CNode {
+  if (isCPrim(n)) return n;
+  const o = n as COp;
+  switch (o.op) {
+    case 'union': case 'inter': {
+      let changed = false;
+      const ch = o.ch.map((c) => {
+        const t = thick(c, false, T, hull, growClip);
+        if (t !== c) changed = true;
+        return t;
+      });
+      return changed ? { ...o, ch } : o;
     }
-  };
-  return rec(root, true);
+    case 'sub': {
+      if (top) {
+        // the lumens (b) are cavities: their own subtractions (chordae, conchae, ossicles carved
+        // out of a lumen) must not be thickened — that would grow the cavity
+        const r: XSub = { ...o, a: thick(o.a, false, T, hull, growClip), T };
+        // outward growth within the skin band reaches up to T beyond a's box
+        if (hull) { r.h = hull; r.bb = grow(o.bb, T); }
+        if (hull && growClip) r.hc = growClip;
+        return r;
+      }
+      const a = thick(o.a, false, T, hull, growClip), b = thick(o.b, false, T, hull, growClip);
+      const kind = classifySub(o);
+      if (kind === 'closed') return { ...o, a, b, T } as XSub;
+      if (kind === 'open' && hull) {
+        const r: XSub = { ...o, a, b, T, h: hull, out: true, bb: grow(o.bb, T) };
+        if (growClip) r.hc = growClip;
+        return r;
+      }
+      return a === o.a && b === o.b ? o : { ...o, a, b };
+    }
+    case 'shell': {
+      const ch = thick(o.ch, false, T, hull, growClip);
+      const t = Math.max(o.t, T / 2), e = t - o.t;
+      if (ch === o.ch && e === 0) return o;
+      return { ...o, ch, t, bb: [o.bb[0] - e, o.bb[1] - e, o.bb[2] - e, o.bb[3] + e, o.bb[4] + e, o.bb[5] + e] };
+    }
+    case 'offset':
+      // lumen walls are offset(lumen tree): the lumen's own carvings stay exact (as in the lumens)
+      return o;
+    case 'neg': case 'disp': {
+      const ch = thick(o.ch, false, T, hull, growClip);
+      return ch === o.ch ? o : ({ ...o, ch } as CNode);
+    }
+    case 'warp': {
+      // the child lives in P: walls of P thickness T/σ are ≥ T thick in S (W shrinks lengths by at
+      // most σ). The hull is an S field, so below a warp its modes are off (a root subtraction grows
+      // inwards only, open hollowings stay exact).
+      // (the same P length: the refined vertices follow the thickened walls, and T/σ — σ ≈ 1/3 for the
+      // fitted scan map — drew every vessel wall three times as thick; see inflate.ts)
+      const ch = thick(o.ch, top, T, null, 0);
+      return ch === o.ch ? o : ({ ...o, ch, bb: warpMapOf(o).toS(ch.bb) } as CNode);
+    }
+  }
 }

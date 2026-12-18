@@ -21,12 +21,15 @@ import { CPA, IAM } from '../src/anatomy/modules/ear/geom';
 import { stemPoint, BS_UP, BS_VENT, IV_SUP } from '../src/anatomy/modules/nervous/brain';
 import { evalD, evalInfo } from '../src/sdf/evalScalar';
 import type { V3 } from '../src/sdf/types';
+import { toS } from './lib/scan';
 
 const A = buildAnatomy([nervousModule, earModule]);
 const NERV = A.footprints.find((f) => f.id === 'nervous')!.node!;
 const LUMENS = A.lumens!;
-const label = (p: V3) => A.labels[evalInfo(NERV, p[0], p[1], p[2]).lid]?.key ?? '';
-const inBrain = (p: V3) => evalD(NERV, p[0], p[1], p[2]) < 0;
+// (probes are atlas points: evaluated at their place in the runtime space, tests/lib/scan.ts)
+const dS = (n: typeof NERV, p: V3) => { const q = toS(p); return evalD(n, q[0], q[1], q[2]); };
+const label = (p: V3) => { const q = toS(p); return A.labels[evalInfo(NERV, q[0], q[1], q[2]).lid]?.key ?? ''; };
+const inBrain = (p: V3) => dS(NERV, p) < 0;
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -101,7 +104,7 @@ describe('VII and VIII across the cerebellopontine angle', () => {
         const rr = [q.p, ...ring(q.p, q.t, q.r)];
         const hit = rr.find(inBrain);
         if (hit) bad.push(`${at}: in ${label(hit)}`);
-        if (rr.some((p) => evalD(LUMENS, p[0], p[1], p[2]) < 0)) bad.push(`${at}: in a lumen`);
+        if (rr.some((p) => dS(LUMENS, p) < 0)) bad.push(`${at}: in a lumen`);
       }
     }
     expect(bad).toEqual([]);
@@ -137,7 +140,7 @@ describe('VII and VIII across the cerebellopontine angle', () => {
     // ≤ 20° from the outward normal of the brainstem surface there (gradient of the nervous SDF)
     const n = CPA.iRoot8, t = nrm(sub(CPA.p8[n - 3], CPA.p8[n]));
     expect((Math.asin(-t[1]) * 180) / Math.PI).toBeLessThan(35);
-    const h = 0.0003, g = (d: V3) => evalD(NERV, CPA.rez8[0] + d[0], CPA.rez8[1] + d[1], CPA.rez8[2] + d[2]);
+    const h = 0.0003, g = (d: V3) => dS(NERV, [CPA.rez8[0] + d[0], CPA.rez8[1] + d[1], CPA.rez8[2] + d[2]]);
     const nrmV = nrm([g([h, 0, 0]) - g([-h, 0, 0]), g([0, h, 0]) - g([0, -h, 0]), g([0, 0, h]) - g([0, 0, -h])]);
     expect((Math.acos(dot(t, nrmV)) * 180) / Math.PI).toBeLessThan(20);
   });

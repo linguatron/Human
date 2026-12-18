@@ -14,7 +14,8 @@
  * (primitives: exact distances ≥ the distance to their box's circumsphere; ellipsoids: primDist()
  * returns ≥ |p − c| − rmax outside; frames that are not rotations: s = σmin as in bounds.ts; unions:
  * the sphere around the children's, e + the smooth chain drop; intersections: the tightest child's;
- * subtractions: the minuend's; offset / shell / displacement: e + r / t / |amp|; complements: none).
+ * subtractions: the minuend's; offset / shell / displacement: e + r / t / |amp|; complements: none;
+ * warps: from their own static terms, whose boxes lie in their S box).
  * A child is skipped when max(static bound, sphere bound) proves it irrelevant — exactly evalD's rule.
  *
  * Results equal evalD's up to rounding, not bitwise: hard unions are bitwise the same (a minimum does
@@ -26,7 +27,8 @@
 import type { CNode, COp, CPrim } from '../../src/sdf/types';
 import { isCPrim } from '../../src/sdf/types';
 import { primDist, dispValue } from '../../src/sdf/prims';
-import { lowerBound, atLeast, cullBound, chainDrop } from '../../src/sdf/bounds';
+import { lowerBound, atLeast, cullBound, chainDrop, TERM } from '../../src/sdf/bounds';
+import { warpMapOf } from '../../src/sdf/restMap';
 import { smin, smax, BELOW_SLACK } from '../../src/sdf/evalScalar';
 
 /** Sphere bound of a node: [cx, cy, cz, R, s, e] (R = Infinity: none). */
@@ -59,7 +61,8 @@ function compute(n: CNode): SB {
       return Float64Array.of(p.c[0], p.c[1], p.c[2], rmax * (1 + 1e-9) + 1e-12, 1, 0);
     }
     // exact distances (× σmin of a frame that is not a rotation: bounds.ts's slope) ≥ the distance to
-    // the circumsphere of the primitive's box
+    // the circumsphere of the primitive's box; sampled grids (src/sdf/grid.ts) are ≥ the distance to
+    // their box by construction, so the same sphere bound holds for them
     const t = cullBound(p);
     return boxSphere(p.bb, t[6]);
   }
@@ -92,6 +95,19 @@ function compute(n: CNode): SB {
     case 'shell': return shiftE(sb(o.ch), o.t);
     case 'disp': return shiftE(sb(o.ch), Math.abs(o.amp)); // |f| ≤ 1 for every displacement function
     case 'neg': return NONE_SB;
+    case 'warp': {
+      // the child's sphere is in P: use the warp's own static terms (src/sdf/bounds.ts) — outside the
+      // box U around their boxes B_i, value ≥ min s_i·dist(p, B_i) − e_i ≥ (min s)·dist(p, U) − (max e)
+      const t = cullBound(o);
+      let s = Infinity, e = -Infinity;
+      const U = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < t.length; i += TERM) {
+        s = Math.min(s, t[i + 6]); e = Math.max(e, t[i + 7]);
+        for (let a = 0; a < 3; a++) { U[a] = Math.min(U[a], t[i + a]); U[a + 3] = Math.max(U[a + 3], t[i + a + 3]); }
+      }
+      const b = boxSphere(U, s);
+      return b[3] < Infinity && Number.isFinite(e) ? shiftE(b, e) : NONE_SB;
+    }
   }
 }
 
@@ -159,8 +175,18 @@ export function evalFar(n: CNode, x: number, y: number, z: number): number {
       if (Math.abs(d) > Math.abs(n.amp) * 4 + 1e-9) return d;
       return d - n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed);
     }
+    case 'warp': {
+      // σ·child(M(x)), as evalD (src/sdf/restMap.ts)
+      const m = warpMapOf(n);
+      m.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      return m.scale(x, y, z, evalFar(n.ch, px, py, pz), n.s);
+    }
   }
 }
+
+/** Scratch for M(x). */
+const WP = new Float64Array(3);
 
 /** Hard union: children nearest-first by their bound, stop when the next bound cannot beat the minimum. */
 function hardUnion(ch: CNode[], x: number, y: number, z: number): number {

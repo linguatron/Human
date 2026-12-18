@@ -22,6 +22,7 @@ import type { Box, CNode, COp, CPrim } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { primBox } from '../sdf/compile';
 import type { XSub } from './cull';
+import { warpMapOf } from '../sdf/restMap';
 
 /** Smallest radius / half-extent of a primitive (Infinity: unbounded or not applicable). */
 export function primThickness(p: CPrim): number {
@@ -42,6 +43,8 @@ export function primThickness(p: CPrim): number {
       return m;
     }
     case 'plane': return Infinity;
+    // a sampled grid cannot be inflated (its thin parts are as the bake resolved them)
+    case 'grid': return Infinity;
   }
 }
 
@@ -84,7 +87,7 @@ export function inflatePrim(p: CPrim, R: number): CPrim | null {
       q = { ...base, r: p.r.map((r) => Math.max(r, rmin)) } as CPrim;
       break;
     }
-    case 'plane': return null;
+    case 'plane': case 'grid': return null;
   }
   q.bb = primBox(q);
   return q;
@@ -151,6 +154,15 @@ export function inflateThin(root: CNode, R: number): CNode {
       }
       case 'shell': case 'neg':
         return o;
+      case 'warp': {
+        // the child lives in P and is inflated by the same length. Inflation only keeps the sign grid
+        // connected (vertices are refined onto the un-inflated surface, within ±CLAMP of their cell):
+        // a P radius R is ≥ R/L in S (L = sup ‖J_M‖, ≈ 1–1.3 over most of the body for the fitted scan
+        // map). R/σ (σ = 1/L global, ≈ 1/3) — or even the local L — inflated thin vessels beyond the
+        // vertex clamp, and the coarse chunks of every superficial vessel were drawn 2–3 cells thick.
+        const ch = inflateThin(o.ch, R - acc);
+        return ch === o.ch ? o : opCopy(o, { ch, bb: boxUnion(o.bb, warpMapOf(o).toS(ch.bb)) } as Partial<typeof o>);
+      }
     }
   };
   return rec(root, 0);

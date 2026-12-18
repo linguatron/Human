@@ -73,6 +73,8 @@ import { DistEvaluator } from './evalDist';
 import { thickenTree } from './thicken';
 import { inflateThin } from './inflate';
 import { geometryOnly, materialTree } from '../sdf/geometry';
+import { treeGridLipschitzIn } from '../sdf/grid';
+import { makeWarp, treeWarpLipschitz, warpMapOf } from '../sdf/restMap';
 
 export { thickenTree, inflateThin };
 import { IntList, QuadList, extractQuads, massPoints, resetCellVerts } from './surfaceNets';
@@ -232,12 +234,22 @@ export function encodeFiberPair(r: number, r2: number, g: number, blend: number,
 /** A fibre source (FiberMark.fs) of a material tree: its node, record, nesting depth, size. */
 interface FiberSource { node: CNode; id: number; tid: number; depth: number; leaves: number }
 
-/** Fibre sources per (material) tree (depth first; nested sources have a larger depth). */
+/**
+ * Fibre sources per (material) tree (depth first; nested sources have a larger depth). A source below
+ * warp nodes (sdf/restMap.ts) is a P-space subtree: it is wrapped in the same warps (innermost first),
+ * so its node is evaluated and bounded in S like the vertices.
+ */
 const FIBER_SOURCES = new WeakMap<CNode, FiberSource[]>();
 function fiberSources(root: CNode): FiberSource[] {
   let r = FIBER_SOURCES.get(root);
   if (!r) {
     const out: FiberSource[] = [];
+    const warps: Extract<COp, { op: 'warp' }>[] = [];
+    const inS = (n: CNode): CNode => {
+      let w = n;
+      for (let i = warps.length - 1; i >= 0; i--) w = makeWarp(w, warpMapOf(warps[i])) as CNode;
+      return w;
+    };
     const walk = (n: CNode, depth: number): void => {
       if (n.fs) {
         // the tissue of the source: that of its first leaf with this record
@@ -255,8 +267,9 @@ function fiberSources(root: CNode): FiberSource[] {
         find(n);
         // (an unbounded source — a complement, a half-space operand of an intersection — cannot tell
         // where its muscle is)
-        const b = n.bb, bounded = b[3] - b[0] < 2 && b[4] - b[1] < 2 && b[5] - b[2] < 2;
-        if (tid >= 0 && bounded) out.push({ node: n, id: n.fs[1], tid, depth, leaves: countLeavesCapped(n, 1 << 20) });
+        const node = warps.length ? inS(n) : n;
+        const b = node.bb, bounded = b[3] - b[0] < 2 && b[4] - b[1] < 2 && b[5] - b[2] < 2;
+        if (tid >= 0 && bounded) out.push({ node, id: n.fs[1], tid, depth, leaves: countLeavesCapped(n, 1 << 20) });
         depth++;
       }
       if (isCPrim(n)) return;
@@ -264,6 +277,7 @@ function fiberSources(root: CNode): FiberSource[] {
       switch (o.op) {
         case 'union': case 'inter': for (const c of o.ch) walk(c, depth); break;
         case 'sub': walk(o.a, depth); walk(o.b, depth); break;
+        case 'warp': warps.push(o); walk(o.ch, depth); warps.pop(); break;
         default: walk(o.ch, depth);
       }
     };
@@ -287,6 +301,21 @@ const SGROUP = 8;
 const SMALL_TREE = 8;
 /** Emptiness threshold factor: 0.87 ≈ √3/2 (half cell diagonal) × 1.5 safety for non-Lipschitz SDFs. */
 export const EMPTY_FACTOR = 0.87 * 1.5;
+/**
+ * Emptiness factor and culling margin (cells) of a tree whose grid leaves have Lipschitz bound L over the
+ * node's sample box (sdf/grid.ts treeGridLipschitzIn; 1 without grids): up to L = 1.5 the constants above; beyond it the
+ * half cell diagonal × L, and a margin 10 % above it (values within the margin are exact after
+ * culling, so a sample grid with no |d| below the factor has no surface). Warp nodes (sdf/restMap.ts)
+ * count with their map's warpLip: σ·child∘M is exactly as Lipschitz as the child, the local σ field of
+ * a fitted map adds its own slope (≈ 1.12, within the 1.5 safety); cull() maps the chunk box into the
+ * child's space itself.
+ */
+export function emptyFactor(L: number): number {
+  return L > 1.5 ? 0.87 * L : EMPTY_FACTOR;
+}
+export function marginCells(L: number): number {
+  return L > 1.5 ? Math.max(MARGIN, 0.87 * L * 1.1) : MARGIN;
+}
 /** Largest evaluation block edge (samples). */
 const MAX_BLOCK = 8;
 /**
@@ -529,7 +558,10 @@ export class ChunkMesher {
     // 1. chunk-level cull over the whole sample grid (+ vertex padding)
     const box = this.rangeBox(0, 0, 0, N, N, N, VPAD);
     const { sign, geo } = this.treesFor(root, cell, growClip);
-    this.margin = MARGIN * cell;
+    // sampled grids may be Lipschitz > 1 (sdf/grid.ts): the margin and emptiness widen with them, by their
+    // bound over this node's sample box (sdf/gridLip.ts: steep only near a few fades), not the global one
+    const lip = Math.max(treeGridLipschitzIn(sign, box), treeGridLipschitzIn(geo, box), treeWarpLipschitz(sign), treeWarpLipschitz(geo));
+    this.margin = marginCells(lip) * cell;
     this.fill = this.margin;
     const top = cull(sign, box, this.margin);
     const t1 = now();
@@ -553,7 +585,7 @@ export class ChunkMesher {
     if (timing) { timing.grid += t2 - t1; timing.samples += total; timing.blocks += this.blocks; }
 
     // 3. emptiness
-    if (minAbs > EMPTY_FACTOR * cell) {
+    if (minAbs > emptyFactor(lip) * cell) {
       if (timing) timing.total += now() - t0;
       return { empty: true, mesh: null };
     }

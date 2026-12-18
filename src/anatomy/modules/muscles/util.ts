@@ -15,11 +15,13 @@
  * Every primitive inside a muscle is tagged with tissue 'muscle' (or 'tendon' / 'aponeurosis' for
  * the tendinous parts, outside the clip) and the whole muscle with its label.
  */
-import type { SdfNode, V3, M3, FiberSpec } from '../../../sdf/types';
+import type { SdfNode, V3, M3, FiberSpec, GridPrim, Box } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
 import { add, sub, mul, norm, cross, dot, lerp, len, frame, frameY } from '../../../sdf/math';
 import { compile } from '../../../sdf/compile';
 import { evalD } from '../../../sdf/evalScalar';
+import { gridLeafBox } from '../../../sdf/grid';
+import { getRestMap, hasRestMap } from '../../../sdf/restMap';
 
 export { add, sub, mul, norm, cross, dot, lerp, len, frame, frameY };
 
@@ -695,6 +697,8 @@ export function nodeBox(n: SdfNode): number[] | null {
         }
         return [c[0] - h[0], c[1] - h[1], c[2] - h[2], c[0] + h[0], c[1] + h[1], c[2] + h[2]];
       }
+      // a sampled grid: its surface box, placed (null while its asset is not registered)
+      case 'grid': return gridLeafBox(n as GridPrim);
       default: return null;
     }
   }
@@ -721,6 +725,11 @@ export function nodeBox(n: SdfNode): number[] | null {
     case 'sub': return nodeBox(o.a as SdfNode);
     case 'offset': { const b = nodeBox(o.ch as SdfNode); const r = o.r ?? 0; return b && [b[0] - r, b[1] - r, b[2] - r, b[3] + r, b[4] + r, b[5] + r]; }
     case 'tag': case 'disp': return nodeBox(o.ch as SdfNode);
+    // a warped (P-space) subtree: its box carried to S by the rest map (null while unregistered)
+    case 'warp': {
+      const b = nodeBox(o.ch as SdfNode), id = (o as unknown as { map: string }).map;
+      return b && hasRestMap(id) ? getRestMap(id).toS(b as Box) : null;
+    }
     default: return null;
   }
 }

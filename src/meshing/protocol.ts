@@ -2,6 +2,8 @@
  * Messages between LodManager (main thread) and the mesher workers.
  */
 import type { CNode, V3 } from '../sdf/types';
+import type { GridBuffer } from '../sdf/grid';
+import type { RestMapSpec } from '../sdf/restMap';
 import type { LayerId } from '../anatomy/types';
 import type { ChunkMeshData } from './chunkMesher';
 
@@ -23,6 +25,13 @@ export interface InitMsg {
   occFields?: CNode[];
   /** Sort faces into exposed / interior classes (hull + occFields 1…; see chunkMesher.ts). */
   exposure?: boolean;
+  /**
+   * Sampled SDF grids the trees reference by id (sdf/grid.ts gridBuffers): registered by the worker
+   * before anything is evaluated. Sent once per worker, never inside a tree.
+   */
+  grids?: GridBuffer[];
+  /** Rest maps of the trees' warp nodes (sdf/restMap.ts restMapSpecs), registered with the grids. */
+  maps?: RestMapSpec[];
 }
 
 /** Mesh the cubic node [min, min + size]³ with `res` cells per edge, for each listed layer. */

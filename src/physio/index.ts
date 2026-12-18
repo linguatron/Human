@@ -28,9 +28,9 @@ import {
 } from './cycle';
 import {
   ANCHORS, BOUND, BOUND_CHORDAE, CHORDAE_BOX, COMPONENTS, displace, ESO_LEN, inverseWork, jacobian, MAX_DISPLACEMENT, maxDisplacementIn, restPoint,
-  sigmaMin, STO_LEN, SUPPORT, SUPPORT_ALL, type ComponentId,
+  sigmaMin, STO_LEN, SUPPORT, SUPPORT_ALL, fieldBox, pushBound, restTable, type ComponentId,
 } from './field';
-import { PHYSIO_UNIFORMS } from './uniforms';
+import { PHYSIO_UNIFORMS, setMapTexture } from './uniforms';
 
 export { MAX_DISPLACEMENT } from './field';
 export { HEART_RATE, BREATH_RATE } from './cycle';
@@ -176,6 +176,8 @@ export class Physio implements DeformLike {
     const rx = fround(r[0]), ry = fround(r[1]), rz = fround(r[2]);
     U.uPhRef.value.set(rx, ry, rz);
     const P = U.uPhP.value;
+    // (the field's anchors and boxes are P-space constants, relative to the same reference point: in the scan
+    // space the shader evaluates the field at M̃(y) − ref, glsl.ts PHYSIO_MAP)
     for (let i = 0; i < ANCHORS.length; i++) { const a = ANCHORS[i]; P[i].set(fround(a[0] - rx), fround(a[1] - ry), fround(a[2] - rz)); }
     const B = U.uPhBox.value;
     const boxes: Box[] = [SUPPORT_ALL, ...COMPONENTS.map((c) => SUPPORT[c])];
@@ -183,6 +185,12 @@ export class Physio implements DeformLike {
       B[2 * i].set(fround(b[0] - rx), fround(b[1] - ry), fround(b[2] - rz));
       B[2 * i + 1].set(fround(b[3] - rx), fround(b[4] - ry), fround(b[5] - rz));
     });
+    // the scan space: the rest map's table (texture) and the reference in its node coordinates
+    const T = restTable();
+    if (T) {
+      setMapTexture(T);
+      U.uPhMapO.value.set((rx - T.o[0]) / T.h, (ry - T.o[1]) / T.h, (rz - T.o[2]) / T.h, 1 / T.h);
+    }
   }
 
   /** Rest point of a drawn point (identity while inactive). */
@@ -246,7 +254,8 @@ export class Physio implements DeformLike {
    * from the moving organs).
    */
   drift(x: number, y: number, z: number, r: number): number {
-    const R = r + MAX_POINT_DISPLACEMENT;
+    // (scan space: the drawn motion is the field's pushed forward, up to pushBound() times larger)
+    const R = r + MAX_POINT_DISPLACEMENT * pushBound();
     const b = this.dbox;
     b[0] = x - R; b[1] = y - R; b[2] = z - R; b[3] = x + R; b[4] = y + R; b[5] = z + R;
     return 2 * maxDisplacementIn(b);
@@ -352,16 +361,20 @@ const RQ = new Float64Array(3), RC = new Float64Array(3);
  * tendon vertices take displaceChordae, the box centre moves by d). Costly (≈ 50–150 µs for a box in
  * the heart): memoise per box.
  */
-export function physioResidual(box: Box | ArrayLike<number>, glass = false): number {
-  if (!boxesMeetAll(box)) return 0;
-  const cx = (box[0] + box[3]) / 2, cy = (box[1] + box[4]) / 2, cz = (box[2] + box[5]) / 2;
-  const hx = (box[3] - box[0]) / 2, hy = (box[4] - box[1]) / 2, hz = (box[5] - box[2]) / 2;
+export function physioResidual(qbox: Box | ArrayLike<number>, glass = false): number {
+  // (support tests in the field's space P: the box's rest points; displace() takes query-space points; in the
+  // scan space the bounds of the field's own shares grow by the push-forward's factor)
+  const box = fieldBox(qbox);
+  if (!box || !boxesMeetAll(box)) return 0;
+  const k = pushBound(qbox);
+  const cx = (qbox[0] + qbox[3]) / 2, cy = (qbox[1] + qbox[4]) / 2, cz = (qbox[2] + qbox[5]) / 2;
+  const hx = (qbox[3] - qbox[0]) / 2, hy = (qbox[4] - qbox[1]) / 2, hz = (qbox[5] - qbox[2]) / 2;
   let sum = 0;
   for (const { c, drives, glassOnly } of RES_COMPONENTS) {
     if (glassOnly && !glass) continue;
     const S = SUPPORT[c];
     if (!(box[0] <= S[3] && box[3] >= S[0] && box[1] <= S[4] && box[4] >= S[1] && box[2] <= S[5] && box[5] >= S[2])) continue;
-    if (glassOnly) { sum += 2 * BOUND[c]; continue; }
+    if (glassOnly) { sum += 2 * BOUND[c] * k; continue; }
     let m = 0;
     for (const D of drives) {
       displace(D, cx, cy, cz, RC);
@@ -375,10 +388,10 @@ export function physioResidual(box: Box | ArrayLike<number>, glass = false): num
         if (e > m) m = e;
       }
     }
-    sum += Math.min(1.25 * m + 0.0005, 2 * BOUND[c]);
+    sum += Math.min(1.25 * m + 0.0005, 2 * BOUND[c] * k);
   }
   const C = CHORDAE_BOX;
-  if (!glass && box[0] <= C[3] && box[3] >= C[0] && box[1] <= C[4] && box[4] >= C[1] && box[2] <= C[5] && box[5] >= C[2]) sum += BOUND_CHORDAE;
+  if (!glass && box[0] <= C[3] && box[3] >= C[0] && box[1] <= C[4] && box[4] >= C[1] && box[2] <= C[5] && box[5] >= C[2]) sum += BOUND_CHORDAE * k;
   return sum;
 }
 

@@ -30,11 +30,15 @@
  *  sub   : terms of a                       (smax(a, −b, k) ≥ a)
  *  offset: e += r      shell: e += t      disp: e += |amp|
  *  neg   : no bound
+ *  warp  : each child term (P box B, s, e) → (S box ⊇ W(B), σ·s / Lip(W), σ·e)   (sdf/restMap.ts): outside
+ *          that S box M(x) is outside B and dist(M(x), B) ≥ dist(x, W-box) / Lip(W); a map with a local σ
+ *          field keeps e (its value lies between σ·c and c)
  */
 import type { Box, CNode, COp, CPrim, M3 } from './types';
 import { isCPrim, INF_BOX } from './types';
 import { primDist } from './prims';
 import { m3orthoError, m3singular } from './math';
+import { warpAtLeast, warpMapOf } from './restMap';
 
 /** Floats per term: box (6), slope, offset. */
 export const TERM = 8;
@@ -115,7 +119,9 @@ function shift(t: Float64Array, de: number): Float64Array {
 /** Slope of a primitive's bound (0 = none): f ≥ slope · dist(p, bb) outside its box. */
 function primSlope(p: CPrim): number {
   // all other primitives are exact distances (tubes: |q| − r(h)·ring ≥ distance to the hull of
-  // their end spheres, which their box contains; planes are unbounded)
+  // their end spheres, which their box contains; planes are unbounded). Grids are not exact, but
+  // their field is max(signed distance to their surface box, …) (sdf/grid.ts), so ≥ dist(p, bb)
+  // outside it by construction: slope 1 (their own Lipschitz bound only matters to prune / cull)
   if (p.k === 'plane' || !(p.bb[3] - p.bb[0] < 1e8)) return 0;
   let s = p.k === 'ellipsoid' ? ellipsoidSlope(p.r) : 1;
   // a frame that is not a rotation (compile() fixes ellipsoids; boxes / tori / arcs keep theirs)
@@ -187,6 +193,24 @@ function interTerms(o: Extract<COp, { op: 'inter' }>): Float64Array {
   return term(bb, s / Math.sqrt(Math.min(3, owners.size)), e);
 }
 
+/** Terms of a warp node: its child's P terms mapped to S (see the module doc). */
+function warpTerms(o: Extract<COp, { op: 'warp' }>): Float64Array {
+  const c = termsOf(o.ch);
+  if (isNone(c)) return NONE;
+  const map = warpMapOf(o);
+  if (map.identity) return c;
+  // a local σ field (value ≥ min(σ·c, c)): child ≥ s·d − e gives value ≥ σ·s·d − e, so e stays unscaled
+  const s = map.local ? 1 : o.s, k = o.s / o.Li;
+  const out = new Float64Array(c.length);
+  for (let i = 0; i < c.length; i += TERM) {
+    const b = map.toS([c[i], c[i + 1], c[i + 2], c[i + 3], c[i + 4], c[i + 5]]);
+    out[i] = b[0]; out[i + 1] = b[1]; out[i + 2] = b[2]; out[i + 3] = b[3]; out[i + 4] = b[4]; out[i + 5] = b[5];
+    out[i + 6] = c[i + 6] * k;
+    out[i + 7] = c[i + 7] * s;
+  }
+  return out;
+}
+
 /** Terms of an operator node (computed once and cached on the node, see cache()). */
 export function cullBound(n: CNode): Float64Array {
   if (isCPrim(n)) return termsOf(n);
@@ -203,6 +227,7 @@ export function cullBound(n: CNode): Float64Array {
     case 'shell': t = shift(termsOf(o.ch), o.t); break;
     case 'disp': t = shift(termsOf(o.ch), Math.abs(o.amp)); break;
     case 'neg': t = NONE; break;
+    case 'warp': t = warpTerms(o); break;
   }
   cache(n, 'cb', t);
   return t;
@@ -262,5 +287,14 @@ export function atLeast(n: CNode, x: number, y: number, z: number, T: number): b
     case 'shell': return atLeast(o.ch, x, y, z, T + o.t);
     case 'disp': return atLeast(o.ch, x, y, z, T + Math.abs(o.amp));
     case 'neg': return false;
+    case 'warp': {
+      const m = warpMapOf(o);
+      m.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      return atLeast(o.ch, px, py, pz, warpAtLeast(m, T, o.s));
+    }
   }
 }
+
+/** Scratch for M(x). */
+const WP = new Float64Array(3);

@@ -14,6 +14,7 @@ import {
 import { PHYSIO_VERT_BEGIN, PHYSIO_VERT_INSTANCED, PHYSIO_VERT_PARS, PH_ANCHORS } from '../src/physio/glsl';
 import { MAX_POINT_DISPLACEMENT, Physio, PHYSIO_SPEEDS } from '../src/physio';
 import type { Box } from '../src/sdf/types';
+import { useProcedural } from './lib/scan';
 
 /** Deterministic pseudo-random numbers. */
 function rng(seed: number): () => number {
@@ -110,6 +111,8 @@ describe('physio: cycle timing', { timeout: 60_000 }, () => {
 });
 
 describe('physio: displacement field', { timeout: 120_000 }, () => {
+  // (the field's own definition in P: the support boxes are P boxes, also in the scan test mode)
+  useProcedural();
   it('is zero when off, outside the supports, and bounded per component', () => {
     const out = new Float64Array(3);
     const r = rng(7);

@@ -19,6 +19,7 @@ import { evalD, evalInfo } from '../src/sdf/evalScalar';
 import { LAYERS, type LabelDef, type PathDef, type Poi } from '../src/anatomy/types';
 import { assignHotkeys, BUILTIN_POIS } from '../src/data/pois';
 import { Narrator } from '../src/tours/narrator';
+import { SCAN_LB } from './lib/scan';
 
 const dist = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
@@ -498,7 +499,8 @@ describe('tours: definitions resolved against the anatomy', () => {
         seen.add(`${leg.pathId}|${leg.s0}|${leg.s1}`);
         let worst = Infinity;
         for (let s = leg.s0; s <= leg.s1; s += 0.002) worst = Math.min(worst, free(...leg.spline.pointAt(s)));
-        expect(worst, leg.pathId).toBeGreaterThan(0.0004);
+        // (scan mode: the field is a lower bound of the S distance, tests/lib/scan.ts SCAN_LB)
+        expect(worst, leg.pathId).toBeGreaterThan(0.0004 * SCAN_LB);
       }
     }
   }, 120_000);
@@ -566,6 +568,20 @@ function makeHost(field: { free(x: number, y: number, z: number): number }, path
   };
   return { player, controls, model, state, views, toasts, teleports, frame };
 }
+
+describe('tours: the video camera engages', () => {
+  // TourPlayer falls back to the normal flight (a console warning) when a cinema track cannot be planned:
+  // every tour filmed as one move (TourDef.opening) must really be flown by the video camera
+  it.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('«%s»', (_id, def) => {
+    const lumen = (p: V3) => { const info = { d: 0, tid: 0, lid: 0 }; evalInfo(A.lumens!, p[0], p[1], p[2], info, true); return info.d < 0 ? A.labels[info.lid]?.key ?? null : null; };
+    const h = makeHost({ free }, A.paths, assignHotkeys([...BUILTIN_POIS, ...A.pois]), A.labels.slice(1) as LabelDef[], lumen);
+    h.player.cinema = true;
+    expect(h.player.start(def)).toBe(true);
+    expect(h.player.cinemaFailure).toBeNull();
+    expect(h.player.cinemaActive).toBe(true);
+    h.player.stopTour();
+  }, 300_000);
+});
 
 describe('tours: player', () => {
   const path: V3[] = [[0, 0, 0], [0.06, 0, 0], [0.12, 0, 0]];

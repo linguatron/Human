@@ -15,8 +15,8 @@
  *
  * Removing a subtree means replacing it by an empty solid (+∞): a union drops the child (exact, also
  * for smooth unions: smin(a, +∞, k) = a), an intersection or the kept part of a subtraction becomes
- * empty, a subtracted part disappears (a − ∅ = a), offset / shell / displacement of ∅ are ∅. Under a
- * complement it would be the whole space, which no real tree needs (an error).
+ * empty, a subtracted part disappears (a − ∅ = a), offset / shell / displacement / warp of ∅ are ∅. Under
+ * a complement it would be the whole space, which no real tree needs (an error).
  *
  * Unchanged subtrees are shared with the input (same objects: per-node caches such as the static
  * culling bounds, cull.ts infos or thicken.ts verdicts stay valid); changed nodes are fresh copies
@@ -26,6 +26,7 @@
 import type { Box, CNode, COp, LabelOnly } from './types';
 import { isCPrim, INF_BOX } from './types';
 import { boxExpand, boxInter, boxUnion } from './math';
+import { warpMapOf } from './restMap';
 
 type Drop = (lo: LabelOnly) => boolean;
 
@@ -128,6 +129,14 @@ function strip(n: CNode, cache: WeakMap<object, CNode | null>, drop: Drop): CNod
         const grow: number = o.op === 'shell' ? o.t : o.op === 'offset' ? Math.max(o.r, 0) : Math.abs(o.amp);
         r = { ...o, ch: c, bb: boxExpand(c.bb, grow) as Box } as CNode;
       }
+      break;
+    }
+    case 'warp': {
+      // an empty solid stays empty through the map; a reduced child gets its own S box
+      const c = strip(o.ch, cache, drop);
+      if (!c) r = null;
+      else if (c === o.ch) r = o;
+      else r = { ...o, ch: c, bb: warpMapOf(o).toS(c.bb) } as CNode;
       break;
     }
   }

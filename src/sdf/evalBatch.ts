@@ -5,21 +5,36 @@
  *
  * Material channels (CH = 6 floats per point): r, g, b (linear), roughness, wetness, bump.
  * Plus a dominant tissue id per point, and optionally the global id of the winning leaf's fibre
- * record (CFiber[1], see sdf/fiber.ts; 0 = none).
+ * record (CFiber[1], see sdf/fiber.ts; 0 = none). Every leaf has one tissue (grid leaves too: their
+ * point-dependent labels only matter to evalInfo, sdf/evalScalar.ts).
+ *
+ * Warp nodes (sdf/restMap.ts): the P coordinates M(x) and the child's whole evaluation stay in DOUBLE
+ * precision (a second evaluator whose scratch arrays are Float64Array; the loops are the same), and
+ * only σ·child is rounded to the caller's float32 output — so a warp adds no rounding of its own and
+ * agrees bit for bit with the scalar evaluator wherever the child's batch evaluation does (primitives,
+ * hard unions, intersections and subtractions). The identity map passes the child straight through
+ * (bit for bit the unwarped tree).
  */
 import type { CNode, CPrim } from './types';
 import { isCPrim } from './types';
 import { primDist, dispValue, roundCone, ringShape } from './prims';
+import { gridDist, gridOf } from './grid';
+import { warpMapOf } from './restMap';
 
 export const CH = 6;
 
-class Pool {
-  private free = new Map<number, Float32Array[]>();
-  get(n: number): Float32Array {
+/** Point / value arrays of the batch evaluators: float32, or float64 below a warp (see the module doc). */
+export type FArr = Float32Array | Float64Array;
+
+/** Scratch arrays by length (float64 ones for the evaluator of warp children). */
+export class Pool {
+  private free = new Map<number, FArr[]>();
+  constructor(private readonly f64 = false) {}
+  get(n: number): FArr {
     const l = this.free.get(n);
-    return l && l.length ? l.pop()! : new Float32Array(n);
+    return l && l.length ? l.pop()! : this.f64 ? new Float64Array(n) : new Float32Array(n);
   }
-  put(a: Float32Array) {
+  put(a: FArr) {
     let l = this.free.get(a.length);
     if (!l) { l = []; this.free.set(a.length, l); }
     l.push(a);
@@ -27,14 +42,22 @@ class Pool {
 }
 
 export class BatchEvaluator {
-  private pool = new Pool();
+  private pool: Pool;
+  /** The double-precision evaluator of warp children (this one if it is that already), on first use. */
+  private w64: BatchEvaluator | null = null;
   /** Work counter: primitive evaluations (points × leaves) of mat() since construction. */
   primEvals = 0;
-  /** tissueChannels[tid*CH + c] */
-  constructor(private tissueChannels: Float32Array) {}
+  /** tissueChannels[tid*CH + c]; f64: scratch in double precision (the evaluator of warp children). */
+  constructor(private tissueChannels: Float32Array, private readonly f64 = false) {
+    this.pool = new Pool(f64);
+  }
+
+  private wide(): BatchEvaluator {
+    return this.f64 ? this : (this.w64 ??= new BatchEvaluator(this.tissueChannels, true));
+  }
 
   // ───────────────────────── distance only ─────────────────────────
-  dist(n: CNode, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number, out: Float32Array): void {
+  dist(n: CNode, X: FArr, Y: FArr, Z: FArr, cnt: number, out: FArr): void {
     if (isCPrim(n)) { primBatch(n, X, Y, Z, cnt, out); return; }
     switch (n.op) {
       case 'union': {
@@ -127,6 +150,19 @@ export class BatchEvaluator {
         }
         return;
       }
+      case 'warp': {
+        const map = warpMapOf(n);
+        if (map.identity) { this.dist(n.ch, X, Y, Z, cnt, out); return; }
+        // P coordinates and the child in double precision, σ·child rounded once into out
+        const w = this.wide(), len = out.length, p = w.pool;
+        const PX = p.get(len) as Float64Array, PY = p.get(len) as Float64Array, PZ = p.get(len) as Float64Array, D = p.get(len);
+        map.applyBatch(X, Y, Z, cnt, PX, PY, PZ);
+        w.dist(n.ch, PX, PY, PZ, cnt, D);
+        // σ·child, or the map's local σ field (restMap.ts scale)
+        map.scaleBatch(X, Y, Z, cnt, D, out, n.s);
+        p.put(PX); p.put(PY); p.put(PZ); p.put(D);
+        return;
+      }
     }
   }
 
@@ -142,8 +178,8 @@ export class BatchEvaluator {
    * corridor) keeps the fibres of what it clips.
    */
   mat(
-    n: CNode, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number,
-    outD: Float32Array, outC: Float32Array, outT: Float32Array, outF?: Float32Array,
+    n: CNode, X: FArr, Y: FArr, Z: FArr, cnt: number,
+    outD: FArr, outC: FArr, outT: FArr, outF?: FArr,
   ): void {
     if (isCPrim(n)) {
       primBatch(n, X, Y, Z, cnt, outD);
@@ -284,6 +320,31 @@ export class BatchEvaluator {
         }
         return;
       }
+      case 'warp': {
+        const map = warpMapOf(n);
+        if (map.identity) { this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT, outF); return; }
+        // as dist(): the child in double precision; channels, tissue and fibres are the child's at M(x)
+        const w = this.wide(), len = outD.length, p = w.pool;
+        const PX = p.get(len) as Float64Array, PY = p.get(len) as Float64Array, PZ = p.get(len) as Float64Array, D = p.get(len);
+        map.applyBatch(X, Y, Z, cnt, PX, PY, PZ);
+        const e0 = w.primEvals;
+        w.mat(n.ch, PX, PY, PZ, cnt, D, outC, outT, outF);
+        if (w !== this) this.primEvals += w.primEvals - e0;
+        const s = n.s;
+        map.scaleBatch(X, Y, Z, cnt, D, outD, s);
+        if (outF) {
+          // the runner-up gaps are child (P) distances: scaled like the distance at that point in S
+          const S = outF.length / 3;
+          for (let i = 0; i < cnt; i++) {
+            const g = 2 * S + i;
+            if (outF[g] === NO_GAP) continue;
+            const f = map.local && D[i] !== 0 ? outD[i] / D[i] : s;
+            outF[g] = (f > 0 ? f : s) * outF[g];
+          }
+        }
+        p.put(PX); p.put(PY); p.put(PZ); p.put(D);
+        return;
+      }
     }
   }
 }
@@ -301,7 +362,7 @@ function pickFiber(w: number, l: number): number {
 }
 
 /** Evaluate one primitive over many points (specialised loops for the hot primitive kinds). */
-export function primBatch(p: CPrim, X: Float32Array, Y: Float32Array, Z: Float32Array, cnt: number, out: Float32Array): void {
+export function primBatch(p: CPrim, X: FArr, Y: FArr, Z: FArr, cnt: number, out: FArr): void {
   switch (p.k) {
     case 'sphere': {
       const cx = p.c[0], cy = p.c[1], cz = p.c[2], r = p.r;
@@ -434,6 +495,12 @@ export function primBatch(p: CPrim, X: Float32Array, Y: Float32Array, Z: Float32
         const ox = Math.max(qx, 0), oy = Math.max(qy, 0), oz = Math.max(qz, 0);
         out[i] = Math.sqrt(ox * ox + oy * oy + oz * oz) + Math.min(Math.max(qx, qy, qz), 0) - rr;
       }
+      return;
+    }
+    case 'grid': {
+      // the scalar expression itself (sdf/grid.ts gridDist): bit-identical; the data resolved once
+      gridOf(p);
+      for (let i = 0; i < cnt; i++) out[i] = gridDist(p, X[i], Y[i], Z[i]);
       return;
     }
     default:

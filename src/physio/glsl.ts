@@ -16,7 +16,8 @@
  */
 import type { V3 } from '../sdf/types';
 import { TISSUES } from '../anatomy/tissues';
-import { A, ANCHORS, COMPONENTS, F, LINE_TAU, STO_LEN } from './field';
+import { A, ANCHORS, COMPONENTS, F, LINE_TAU, restMapOf, STO_LEN } from './field';
+import { DET_MIN } from './restTable';
 
 const n = (x: number): string => {
   const s = Number.isInteger(x) ? x.toFixed(1) : x.toPrecision(9);
@@ -296,24 +297,128 @@ vec3 physioChordae( vec3 p ) {
   }
   return physioLayers( p );
 }
+#ifdef PHYSIO_MAP
+// the scan space (physio/restTable.ts): the field is defined in P, the vertices are in S; y below is an S
+// position relative to uPhRef, the field is evaluated at the rest point M(y) - uPhRef = y + u(y) (the anchors
+// are P points relative to the same uPhRef) and its displacement pushed forward to S
+uniform highp sampler3D uPhMapT;
+uniform vec4 uPhMapO;
+uniform vec3 uPhMapC;
+// the table's node coordinates of y
+vec3 phMapF( vec3 y ) { return y * uPhMapO.w + uPhMapO.xyz; }
+// y is on the table (restTable.ts onTable: nothing moves elsewhere)
+bool phMapIn( vec3 y ) {
+  vec3 f = phMapF( y );
+  return all( greaterThanEqual( f, vec3( 0.0 ) ) ) && all( lessThanEqual( f, vec3( textureSize( uPhMapT, 0 ) - 1 ) ) );
+}
+// u(y) = M(y) - y, trilinear in the half-float nodes, clamped onto the table, and its gradient G (column a:
+// du / dx_a; 0 along an axis where y is clamped) (restTable.ts tableU)
+vec3 phMapU( vec3 y, out mat3 G ) {
+  ivec3 n = textureSize( uPhMapT, 0 );
+  vec3 r = phMapF( y );
+  vec3 f = clamp( r, vec3( 0.0 ), vec3( n - 1 ) );
+  vec3 g = vec3( equal( f, r ) ) * uPhMapO.w;
+  ivec3 i = min( ivec3( floor( f ) ), n - 2 );
+  vec3 t = f - vec3( i );
+  vec3 v000 = texelFetch( uPhMapT, i, 0 ).xyz, v100 = texelFetch( uPhMapT, i + ivec3( 1, 0, 0 ), 0 ).xyz;
+  vec3 v010 = texelFetch( uPhMapT, i + ivec3( 0, 1, 0 ), 0 ).xyz, v110 = texelFetch( uPhMapT, i + ivec3( 1, 1, 0 ), 0 ).xyz;
+  vec3 v001 = texelFetch( uPhMapT, i + ivec3( 0, 0, 1 ), 0 ).xyz, v101 = texelFetch( uPhMapT, i + ivec3( 1, 0, 1 ), 0 ).xyz;
+  vec3 v011 = texelFetch( uPhMapT, i + ivec3( 0, 1, 1 ), 0 ).xyz, v111 = texelFetch( uPhMapT, i + ivec3( 1, 1, 1 ), 0 ).xyz;
+  vec3 c00 = v000 + ( v100 - v000 ) * t.x, c10 = v010 + ( v110 - v010 ) * t.x;
+  vec3 c01 = v001 + ( v101 - v001 ) * t.x, c11 = v011 + ( v111 - v011 ) * t.x;
+  vec3 c0 = c00 + ( c10 - c00 ) * t.y, c1 = c01 + ( c11 - c01 ) * t.y;
+  vec3 ex0 = ( v100 - v000 ) + ( ( v110 - v010 ) - ( v100 - v000 ) ) * t.y;
+  vec3 ex1 = ( v101 - v001 ) + ( ( v111 - v011 ) - ( v101 - v001 ) ) * t.y;
+  G = mat3( ( ex0 + ( ex1 - ex0 ) * t.z ) * g.x, ( c10 - c00 + ( ( c11 - c01 ) - ( c10 - c00 ) ) * t.z ) * g.y, ( c1 - c0 ) * g.z );
+  return c0 + ( c1 - c0 ) * t.z + uPhMapC;
+}
+// ( I + G )^-1 b; b itself where | det | < DET_MIN (restTable.ts solveIG)
+vec3 phSolve( mat3 G, vec3 b ) {
+  mat3 A = mat3( 1.0 ) + G;
+  return abs( determinant( A ) ) >= ${n(DET_MIN)} ? inverse( A ) * b : b;
+}
+// the field's displacement d at the rest point pushed forward to S: y* - y with y* + u(y*) = y + u0 + d, the
+// linear step and one Newton step (restTable.ts pushForward); d = 0 stays 0
+vec3 phPush( vec3 y, vec3 u0, mat3 G0, vec3 d ) {
+  if ( d == vec3( 0.0 ) ) return d;
+  vec3 e = phSolve( G0, d );
+  mat3 G;
+  vec3 u = phMapU( y + e, G );
+  return e - phSolve( G, e + ( u - u0 ) - d );
+}
+// physioDisp / physioChordae of the vertex drawn at S position y (field.ts displace / displaceChordae)
+vec3 physioDispS( vec3 y, bool glass ) {
+  if ( ! phMapIn( y ) ) return vec3( 0.0 );
+  mat3 G;
+  vec3 u0 = phMapU( y, G );
+  return phPush( y, u0, G, physioDisp( y + u0, glass ) );
+}
+vec3 physioChordaeS( vec3 y ) {
+  if ( ! phMapIn( y ) ) return vec3( 0.0 );
+  mat3 G;
+  vec3 u0 = phMapU( y, G );
+  return phPush( y, u0, G, physioChordae( y + u0 ) );
+}
+#endif
 `;
+
+/** Defines line of the scan space (the field queried through a rest map: field.ts setRestMap). */
+export const PHYSIO_MAP_DEFINE = '#define PHYSIO_MAP\n';
+
+/**
+ * PHYSIO_VERT_PARS for a program compiled now: with the scan space's define while the field is queried
+ * through a rest map (set once at the start, before any program is compiled), else exactly PHYSIO_VERT_PARS.
+ */
+export function physioVertPars(): string {
+  return restMapOf() ? PHYSIO_MAP_DEFINE + PHYSIO_VERT_PARS : PHYSIO_VERT_PARS;
+}
+
+/** The hook's choice of the field (chordae / glass / every layer) at rest point tsPhP into tsPhD. */
+const PHYSIO_PICK = /* glsl */ `
+#ifdef TISSUE_GLASS
+  tsPhD = physioDisp( tsPhP, true );
+#elif defined( TS_NO_AMAT )
+  tsPhD = physioDisp( tsPhP, false );
+#else
+  if ( all( lessThan( abs( aMat - vec4( ${CHORDAE_MAT.map(n).join(', ')} ) ), vec4( ${CHORDAE_TOL.map(n).join(', ')} ) ) ) ) tsPhD = physioChordae( tsPhP );
+  else tsPhD = physioDisp( tsPhP, false );
+#endif`;
 
 /**
  * Tissue chunks, after <begin_vertex>: rest position = chunk origin (modelMatrix translation; the
  * subtraction of two nearby float32 values is exact) + local position. Leaves `tsPhD`. The tendon
  * vertices of the solid layers (aMat ≈ CHORDAE_MAT; within the valves' box only the chordae) take the
  * chordae's own motion, every other vertex the space field.
+ * Geometry without aMat (TS_NO_AMAT: the textured skin, render/skin) has no chordae: the space field.
+ * PHYSIO_MAP (the scan space, plan R2): the drawn position is in S, the rest point M̃(y) in P (restTable.ts)
+ * and the displacement is pushed forward to S. TS_AREST: the rest position is the per-vertex attribute aRest
+ * (absolute atlas metres) instead of M̃(y) (the push-forward still through the table); without PHYSIO_MAP
+ * the drawn vertex moves by d(aRest).
  */
 export const PHYSIO_VERT_BEGIN = /* glsl */ `
 vec3 tsPhD = vec3( 0.0 );
 #ifdef PHYSIO
 if ( uPhB.w > 0.5 ) {
-  vec3 tsPhP = ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed;
-#ifdef TISSUE_GLASS
-  tsPhD = physioDisp( tsPhP, true );
+#ifdef PHYSIO_MAP
+  vec3 tsPhY = ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed;
+  if ( phMapIn( tsPhY ) ) {
+    mat3 tsPhG;
+    vec3 tsPhU = phMapU( tsPhY, tsPhG );
+#ifdef TS_AREST
+    vec3 tsPhP = aRest - uPhRef;
 #else
-  if ( all( lessThan( abs( aMat - vec4( ${CHORDAE_MAT.map(n).join(', ')} ) ), vec4( ${CHORDAE_TOL.map(n).join(', ')} ) ) ) ) tsPhD = physioChordae( tsPhP );
-  else tsPhD = physioDisp( tsPhP, false );
+    vec3 tsPhP = tsPhY + tsPhU;
+#endif
+${PHYSIO_PICK}
+    tsPhD = phPush( tsPhY, tsPhU, tsPhG, tsPhD );
+  }
+#else
+#ifdef TS_AREST
+  vec3 tsPhP = aRest - uPhRef;
+#else
+  vec3 tsPhP = ( modelMatrix[ 3 ].xyz - uPhRef ) + transformed;
+#endif
+${PHYSIO_PICK}
 #endif
   transformed += tsPhD;
 }
@@ -324,7 +429,11 @@ if ( uPhB.w > 0.5 ) {
 export const PHYSIO_VERT_INSTANCED = /* glsl */ `
 #ifdef USE_INSTANCING
 if ( uPhB.w > 0.5 ) {
+#ifdef PHYSIO_MAP
+  vec3 phD = physioDispS( ( modelMatrix[ 3 ].xyz - uPhRef ) + instanceMatrix[ 3 ].xyz, false );
+#else
   vec3 phD = physioDisp( ( modelMatrix[ 3 ].xyz - uPhRef ) + instanceMatrix[ 3 ].xyz, false );
+#endif
   mvPosition.xyz += mat3( viewMatrix ) * phD;
   gl_Position = projectionMatrix * mvPosition;
 }

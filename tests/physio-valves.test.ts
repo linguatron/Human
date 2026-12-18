@@ -50,6 +50,16 @@ import { add, cross, dot, mul, norm, sub } from '../src/sdf/math';
 import { evalD, evalInfo } from '../src/sdf/evalScalar';
 import { geometryOnly } from '../src/sdf/geometry';
 import type { V3 } from '../src/sdf/types';
+import { useProcedural } from './lib/scan';
+import { defaultScanSpace } from '../src/anatomy/registry';
+
+/** The process's scan space (scan mode), taken before useProcedural() turns it off for this file. */
+const SCAN_SPACE = defaultScanSpace();
+
+// The physiology field is authored and evaluated in the atlas space P: these are checks of that model
+// against the atlas heart, the same in every mode. (Scan mode draws it in S through the rest map:
+// physio/restTable.ts, tests/physio-scan.test.ts; not what is tested here.)
+useProcedural();
 
 const H = buildHeart();
 const membrane = (l: string) => field(H.membranes.find((m) => (m as { l?: string }).l === l)!);
@@ -605,7 +615,8 @@ describe('respiratory neighbours and the micro_cilia point are current', { timeo
   });
 
   it('micro_cilia sits in the right main bronchus, 20–100 µm off its mucosa, looking at it', () => {
-    const R = buildAnatomy([respiratoryModule]);
+    // (BUILTIN_POIS are the app's: mapped to S in scan mode; checked against the anatomy of that mode)
+    const R = buildAnatomy([respiratoryModule], SCAN_SPACE ? { scan: SCAN_SPACE } : {});
     const airway = R.lumenSystems.find((s) => s.id === 'airway')!;
     const poi = BUILTIN_POIS.find((p) => p.id === 'micro_cilia')!;
     const pos = poi.pos as V3, look = poi.look as V3;

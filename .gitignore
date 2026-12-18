@@ -4,3 +4,5 @@ dist
 out/
 *.log
 __pycache__/
+# local scan-skin working sets and backups (the committed set is public/skin/)
+public/skin-dev/

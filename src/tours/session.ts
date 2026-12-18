@@ -27,6 +27,17 @@ export interface SessionHost {
   readonly ui: UI;
   /** App.teleport: fade, jump, apply the point's layers / x-ray in the dark, toast its name. */
   teleport(poi: Poi): void;
+  /**
+   * Links (#v=…) and bookmarks are kept in the atlas space P, the same in every mode; the scan space
+   * (scan mode, app/scanSpace.ts scanViewSpace) converts them to and from its runtime space S. Absent: P.
+   */
+  readonly viewSpace?: ViewSpace | null;
+}
+
+/** Conversion of saved views between the shared atlas space (links, bookmarks) and the runtime space. */
+export interface ViewSpace {
+  toApp(v: SavedView): SavedView;
+  toShared(v: SavedView): SavedView;
 }
 
 /**
@@ -148,12 +159,12 @@ export class TourSession {
       activeTourId: () => (p.active ? p.view()?.id ?? null : null),
       getBookmarks: () => this.bookmarks.list(),
       saveBookmark: (name) => {
-        try { return this.bookmarks.add(this.currentView(), name); } catch { return null; }
+        try { return this.bookmarks.add(this.sharedView(), name); } catch { return null; }
       },
       goBookmark: (b) => this.goView(b, b.name),
       renameBookmark: (id, name) => this.bookmarks.rename(id, name),
       deleteBookmark: (id) => this.bookmarks.remove(id),
-      viewLink: (b) => viewUrl(location.href, b ?? this.currentView()),
+      viewLink: (b) => viewUrl(location.href, b ?? this.sharedView()),
     };
   }
 
@@ -182,9 +193,9 @@ export class TourSession {
 
   /** L: copy a link to the current view. */
   copyLink(): void {
-    const url = viewUrl(location.href, this.currentView());
+    const url = viewUrl(location.href, this.sharedView());
     void this.host.ui.copyLink(url);
-    try { history.replaceState(null, '', encodeViewHash(this.currentView())); } catch { /* sandboxed */ }
+    try { history.replaceState(null, '', encodeViewHash(this.sharedView())); } catch { /* sandboxed */ }
   }
 
   /** The view on screen. */
@@ -197,13 +208,26 @@ export class TourSession {
     return { pos: [pose.pos[0], pose.pos[1], pose.pos[2]], yaw, pitch, scale: s.effectiveScale || s.userScale, layers, xray: s.xray };
   }
 
+  /** The view on screen in the shared space of links and bookmarks (SessionHost.viewSpace). */
+  sharedView(): SavedView {
+    const v = this.currentView(), s = this.host.viewSpace;
+    return s ? s.toShared(v) : v;
+  }
+
+  /** A link's / bookmark's view in the runtime space. */
+  private appView<T extends SavedView>(v: T): T {
+    const s = this.host.viewSpace;
+    return s ? { ...v, ...s.toApp(v) } : v;
+  }
+
   /**
    * Called once at start-up, after the default pose: a valid `#v=…` in the address replaces it
    * (no fade). Returns true when a view was applied.
    */
   applyInitialView(): boolean {
-    const v = decodeViewHash(location.hash);
-    if (!v) return false;
+    const h = decodeViewHash(location.hash);
+    if (!h) return false;
+    const v = this.appView(h);
     const d = viewDirection(v.yaw, v.pitch);
     this.host.controls.setPose({
       pos: v.pos, look: [v.pos[0] + d[0], v.pos[1] + d[1], v.pos[2] + d[2]], scale: v.scale, layers: v.layers, xray: v.xray,
@@ -212,16 +236,18 @@ export class TourSession {
   }
 
   private onHash(): void {
-    const v = decodeViewHash(location.hash);
-    if (!v) return;
+    const h = decodeViewHash(location.hash);
+    if (!h) return;
+    const v = this.appView(h);
     // our own replaceState does not fire hashchange; a pasted / edited link does
     const cur = this.currentView();
     if (Math.hypot(v.pos[0] - cur.pos[0], v.pos[1] - cur.pos[1], v.pos[2] - cur.pos[2]) < Math.max(1e-6, v.scale * 0.01)) return;
-    this.goView(v, 'Вид по ссылке');
+    this.goView(h, 'Вид по ссылке');
   }
 
-  private goView(v: SavedView | Bookmark, name: string): void {
+  private goView(shared: SavedView | Bookmark, name: string): void {
     this.interrupt();
+    const v = this.appView(shared);
     const d = viewDirection(v.yaw, v.pitch);
     this.host.teleport({
       id: 'view', name, group: 'outside', pos: v.pos, look: [v.pos[0] + d[0], v.pos[1] + d[1], v.pos[2] + d[2]],

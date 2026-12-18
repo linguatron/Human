@@ -16,7 +16,14 @@ import { backLightFactor, CAVITY, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT
 import { LAMP_SPEC, LIGHT_SET, LIGHT_SETS, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, setLightSet, wrapDirectionalDirect } from '../src/render/shaderUtil';
 import { BAND_SKIP, skipWeight } from '../src/render/precision';
 import { ExposureMeter, METER, meterStats, meterTarget } from '../src/render/exposureMeter';
-import { HEAD } from '../src/anatomy/landmarks';
+import { HEAD as HEAD_P } from '../src/anatomy/landmarks';
+import { landmarksS } from './lib/scan';
+
+// (the head's landmarks in the runtime space: mapped to S in the scan test mode, as the app places the cavity
+// lighting's eye centres and head ellipsoid; tests/lib/scan.ts)
+const HEAD = landmarksS(HEAD_P, ['nostrilDir']);
+/** The head ellipsoid of the back-light occlusion as the app places it (refitted to the mapped landmarks). */
+const headEllipsoidS = (): ReturnType<typeof headEllipsoid> => headEllipsoid(HEAD);
 
 const fakeAnatomy = { tissues: TISSUES } as unknown as Anatomy;
 
@@ -1108,7 +1115,7 @@ describe('back-light occlusion by the head (rim light on inner contours)', () =>
     expect(backLightFactor(HEAD.mouthCornerL, RIM, V)).toBeLessThan(0.1);
     expect(backLightFactor([HEAD.eyeL[0], HEAD.eyeL[1] + 0.01, HEAD.eyeL[2] + 0.01], RIM, V)).toBeLessThan(0.1);
     // the side of the head facing the light (silhouette seen from the front) keeps its rim light
-    const E = headEllipsoid();
+    const E = headEllipsoidS();
     expect(backLightFactor([E.c[0] + E.r[0], E.c[1] + 0.02, E.c[2]], RIM, V)).toBe(1);
     expect(backLightFactor([E.c[0], E.c[1] + E.r[1], E.c[2] - 0.02], RIM, V)).toBe(1);
     // the far side (away from the rim light) loses it: the head is in the way

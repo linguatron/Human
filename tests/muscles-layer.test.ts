@@ -12,6 +12,7 @@ import { compile } from '../src/sdf/compile';
 import * as S from '../src/sdf/build';
 import type { Anatomy } from '../src/anatomy/registry';
 import type { SdfNode } from '../src/sdf/types';
+import { PROCEDURAL } from './lib/scan';
 
 const ALL = Object.fromEntries(LAYERS.map((l) => [l, true])) as Record<LayerId, boolean>;
 
@@ -185,8 +186,9 @@ describe('muscles layer: registry', () => {
       id: 'm', name: 'm',
       build: () => ({ lumens: [lumen], solids: [{ layer: 'muscles' as const, node: S.sphere([0, 0, 0], 0.05, { t: 'muscle' }), outsideLumens }] }),
     });
-    const carved = buildAnatomy([mod(false)]).layers.muscles.root!;
-    const free = buildAnatomy([mod(true)]).layers.muscles.root!;
+    // (a synthetic anatomy: the procedural space also in the scan test mode)
+    const carved = buildAnatomy([mod(false)], PROCEDURAL).layers.muscles.root!;
+    const free = buildAnatomy([mod(true)], PROCEDURAL).layers.muscles.root!;
     // the centre of the sphere lies in the lumen: free space when carved, inside the solid when not
     expect(evalD(carved, 0, 0, 0)).toBeGreaterThan(0);
     expect(evalD(free, 0, 0, 0)).toBeLessThan(0);

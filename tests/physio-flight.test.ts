@@ -15,6 +15,7 @@ import { displace, ESO_LEN, STO_LEN } from '../src/physio/field';
 import type { V3 } from '../src/sdf/types';
 import { Autopilot } from '../src/tours/autopilot';
 import { PathSpline } from '../src/tours/spline';
+import { SCAN_LB } from './lib/scan';
 
 let A: Anatomy;
 let rt: AnatomyRuntime;
@@ -204,6 +205,7 @@ describe('physio: validator paths at peak deformation', () => {
     console.info('[physio] path clearance at peak deformation (mm)', JSON.stringify(Object.fromEntries(
       Object.entries(report).map(([k, v]) => [k, { peak: +(v.min * 1000).toFixed(2), rest: +(v.rest * 1000).toFixed(2), need: v.need * 1000, n: v.samples }]))));
     // flyable: at the peaks every path keeps ≥ 90 % of its required clearance (and of its rest clearance)
-    for (const [id, r] of Object.entries(report)) expect(r.min, id).toBeGreaterThanOrEqual(0.9 * Math.min(r.need, r.rest));
+    // (scan mode: the required clearance is an atlas distance, read through the field's lower bound: SCAN_LB)
+    for (const [id, r] of Object.entries(report)) expect(r.min, id).toBeGreaterThanOrEqual(0.9 * Math.min(r.need * SCAN_LB, r.rest));
   }, 300_000);
 });

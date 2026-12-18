@@ -166,6 +166,12 @@ export interface TissueDef {
 export interface ModuleOutput {
   /** Parts of the outer body shape (skin). Merged with a small smooth union. */
   hull?: SdfNode[];
+  /**
+   * Openings already carved into this module's hull parts (palpebral fissures with the eyeball pockets,
+   * the mouth slit). Not used by the default build; the scanned hull (scan mode, registry.ts) is carved
+   * by them through the rest map so the atlas structures behind them stay connected to the scan's openings.
+   */
+  hullCarves?: SdfNode[];
   lumens?: LumenSystem[];
   solids?: SolidPart[];
   /** Thin transparent pass-through structures (cornea, lens, eardrum, valves). Layer `glass`. */

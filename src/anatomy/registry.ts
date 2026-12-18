@@ -7,7 +7,7 @@
  *   glass    = ∪ membranes                                (not carved, not solid)
  *   wall(s)  = tag(offset(s.node, s.wall), s.wallTissue) [∩ hull if clipToHull]
  */
-import type { SdfNode, CNode, COp, Box } from '../sdf/types';
+import type { SdfNode, CNode, COp, Box, V3 } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { compile, countLeaves } from '../sdf/compile';
 import { prune } from '../sdf/prune';
@@ -20,9 +20,12 @@ import type {
 } from './types';
 import { LAYERS } from './types';
 import { TISSUES, hexToLinear } from './tissues';
+import { getRestMap, restForward, type RestMap } from '../sdf/restMap';
 
 export const SKIN_T = 0.004;
 export const HULL_K = 0.003;
+/** Smoothing of the face openings carved into the scanned hull (as body/head.ts SCAN_CARVE_K). */
+export const SCAN_CARVE_K = 0.0008;
 
 export interface CompiledLayer {
   id: LayerId;
@@ -73,11 +76,68 @@ export interface Anatomy {
   warnings: string[];
 }
 
+/**
+ * The scan space (the default scan body; ?skin=procedural turns it off; plan: out/tripo/design/plan.md, architecture R2). Everything the
+ * runtime sees lives in S, the scanned body's space: the outer hull is the scanned surface (a grid leaf),
+ * and the atlas anatomy, authored in P, is evaluated through a warp node of the fitted rest map M: S → P.
+ * Authored points (POIs, path points) are mapped to S once, through W = M⁻¹ (restForward).
+ */
+export interface ScanSpace {
+  /** Id of the registered grid of the scanned hull (S-space; sdf/grid.ts). */
+  grid: string;
+  /** Id of the registered rest map M: S → P (sdf/restMap.ts). */
+  map: string;
+  /**
+   * POIs placed in S by hand instead of through W (by id; app/scanSpace.ts SCAN_POI_OVERRIDES): views of the
+   * face whose subject is the scanned surface or one of its openings (the naris, the ear canal, the lips),
+   * which W maps exactly only where the scan and the atlas agree. Position and look point; the rest of the
+   * POI (name, text, scale) is kept.
+   */
+  pois?: Readonly<Record<string, { readonly pos: readonly number[]; readonly look: readonly number[] }>>;
+  /**
+   * Tissue look overrides (by tissue key; app/scanSpace.ts SCAN_TISSUE_OVERRIDES): tissues that must match
+   * the scanned person rather than the atlas' generic one (the iris colour of the scan's eyes).
+   */
+  tissues?: Readonly<Record<string, Partial<Pick<TissueDef, 'color' | 'rough' | 'wet' | 'bump'>>>>;
+}
+
 export interface BuildOptions {
   /** Only build these module ids (for tools). */
   only?: string[];
   /** Post-compile simplification of hard intersections (default true; tools may disable to compare). */
   optimize?: boolean;
+  /**
+   * Build in the scan space (see ScanSpace). undefined: the process default (setDefaultScanSpace; null
+   * unless a dev mode set it); null: the procedural atlas (P = S, today's app).
+   */
+  scan?: ScanSpace | null;
+}
+
+let defaultScan: ScanSpace | null = null;
+
+/** Default scan space of buildAnatomy (the app's scan mode, the default test mode); null: off. */
+export function setDefaultScanSpace(s: ScanSpace | null): void {
+  defaultScan = s;
+}
+
+/** The current default scan space (null: the procedural atlas). */
+export function defaultScanSpace(): ScanSpace | null {
+  return defaultScan;
+}
+
+/** W(p) = M⁻¹(p): a P-space point in S (Newton, double precision; unchanged outside the map's support). */
+export function pointToScan(map: RestMap, p: readonly number[] | V3): V3 {
+  const out: V3 = [0, 0, 0];
+  const r = restForward(map, p, out);
+  if (!r.ok && r.res > 1e-6) throw new Error(`rest map '${map.id}': W(${p.join(', ')}) did not converge (residual ${r.res})`);
+  return out;
+}
+
+/** A POI mapped to S (position and look point; the size is kept), or placed by the scan space's override. */
+export function poiToScan<T extends Poi>(map: RestMap, p: T, space?: ScanSpace | null): T {
+  const o = space?.pois?.[p.id];
+  if (o) return { ...p, pos: [o.pos[0], o.pos[1], o.pos[2]], look: [o.look[0], o.look[1], o.look[2]] };
+  return { ...p, pos: pointToScan(map, p.pos), look: pointToScan(map, p.look) };
 }
 
 const boxVol = (b: Box) => Math.max(0, b[3] - b[0]) * Math.max(0, b[4] - b[1]) * Math.max(0, b[5] - b[2]);
@@ -167,6 +227,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
 
   // ── gather parts ──
   const hullParts: SdfNode[] = [];
+  const carveParts: SdfNode[] = [];
   const systems: (LumenSystem & { module: string })[] = [];
   const solids: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [], muscles: [] };
   /** Solids that keep clear of every lumen (SolidPart.outsideLumens): not carved by allLumens. */
@@ -175,6 +236,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   const paths: (PathDef & { module: string })[] = [];
   for (const { mod, out } of outputs) {
     hullParts.push(...(out.hull ?? []));
+    carveParts.push(...(out.hullCarves ?? []));
     for (const s of out.lumens ?? []) systems.push({ ...s, module: mod.id });
     for (const p of out.solids ?? []) (p.outsideLumens ? lumenFree : solids)[p.layer].push(p.node);
     solids.glass.push(...(out.membranes ?? []));
@@ -188,6 +250,43 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   const wallOf = (s: LumenSystem): SdfNode => {
     const w = S.tag(S.offset(s.node, s.wall), s.wallTissue);
     return s.clipToHull && hull ? S.inter(w, hull) : w;
+  };
+
+  // ── the scan space (ScanSpace; null: P = S) ──
+  const scan = opts.scan === undefined ? defaultScan : opts.scan;
+  const map = scan ? getRestMap(scan.map) : null;
+  /** A P-space subtree in S. */
+  const W = (n: SdfNode): SdfNode => (scan ? S.warp(n, scan.map) : n);
+  /** The S-space hull: the scanned surface with the atlas' face openings (eyeball pockets, mouth slit) carved through M. */
+  const hullS: SdfNode | null = !scan || !hull ? hull : (() => {
+    const g = S.grid(scan.grid, { t: 'skin' });
+    return carveParts.length ? S.subtract(g, W(carveParts.length === 1 ? carveParts[0] : S.union(...carveParts)), SCAN_CARVE_K) : g;
+  })();
+  const lumenS: SdfNode | null = lumenAll ? W(lumenAll) : null;
+
+  /**
+   * A layer in S. The body layer is built around the scanned hull: its 4 mm shell, the lumen walls of the
+   * body layer warped and clipped to the scanned hull, everything carved by the warped lumens. Every other
+   * layer is the P-space layer (lumen walls clipped to the procedural hull, carved in P) through one warp.
+   */
+  const layerNodeS = (id: LayerId): SdfNode | null => {
+    if (id !== 'body') { const n = layerNode(id); return n ? W(n) : null; }
+    const parts: SdfNode[] = [];
+    if (hullS) parts.push(S.subtract(hullS, S.tag(S.offset(hullS, -SKIN_T), 'subcutis')));
+    const clipped: SdfNode[] = [], plain: SdfNode[] = [...solids.body];
+    for (const s of systems) {
+      if (s.wallLayer !== 'body') continue;
+      const w = S.tag(S.offset(s.node, s.wall), s.wallTissue);
+      (s.clipToHull && hullS ? clipped : plain).push(w);
+    }
+    const U = (a: SdfNode[]) => (a.length === 1 ? a[0] : S.union(...a));
+    if (clipped.length) parts.push(S.inter(W(U(clipped)), hullS!));
+    if (plain.length) parts.push(W(U(plain)));
+    const free = lumenFree.body;
+    if (!parts.length && !free.length) return null;
+    const u = parts.length ? U(parts) : null;
+    const carved = u && lumenS ? S.subtract(u, lumenS) : u;
+    return free.length ? S.union(...(carved ? [carved] : []), W(U(free))) : carved;
   };
 
   const layerNode = (id: LayerId): SdfNode | null => {
@@ -206,7 +305,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
 
   const layers = {} as Record<LayerId, CompiledLayer>;
   for (const id of LAYERS) {
-    let root = comp(layerNode(id));
+    let root = comp(scan ? layerNodeS(id) : layerNode(id));
     if (root && opts.optimize !== false) root = simplifyIntersections(root);
     const geo = root ? geometryOnly(root) : null;
     layers[id] = {
@@ -214,7 +313,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
       leaves: root ? countLeaves(root) : 0, geoLeaves: geo === root ? (root ? countLeaves(root) : 0) : geo ? countLeaves(geo) : 0,
     };
   }
-  const hullC = comp(hull);
+  const hullC = comp(hullS);
 
   const footprints: ModuleFootprint[] = outputs.map(({ mod, out }) => {
     const parts: SdfNode[] = [];
@@ -224,14 +323,15 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     const lum = (out.lumens ?? []).map((s) => s.node);
     return {
       id: mod.id,
-      node: comp(parts.length ? S.union(...parts) : null),
-      lumens: comp(lum.length ? S.union(...lum) : null),
+      node: comp(parts.length ? W(S.union(...parts)) : null),
+      lumens: comp(lum.length ? W(S.union(...lum)) : null),
     };
   });
 
   // ── tissue channels ──
   const tissueChannels = new Float32Array(tissues.length * CH);
   const tissuePatterns = new Uint8Array(tissues.length);
+  if (scan?.tissues) tissues.forEach((t, i) => { const o = scan.tissues![t.key]; if (o) tissues[i] = { ...t, ...o }; });
   tissues.forEach((t, i) => {
     const c = hexToLinear(t.color);
     tissueChannels.set([c[0], c[1], c[2], t.rough, t.wet, t.bump], i * CH);
@@ -245,14 +345,15 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     layers,
     hull: hullC,
     hullGeo: hullC ? geometryOnly(hullC) : null,
-    lumens: comp(lumenAll),
-    lumenSystems: systems.map((s) => ({ id: s.id, name: s.name, module: s.module, wall: s.wall, root: comp(s.node)! })),
+    lumens: comp(lumenS),
+    lumenSystems: systems.map((s) => ({ id: s.id, name: s.name, module: s.module, wall: s.wall, root: comp(W(s.node))! })),
     tissues,
     tissueChannels,
     tissuePatterns,
     labels,
-    pois,
-    paths,
+    // authored in P: the points are mapped to S once (exactly consistent with the warp's M)
+    pois: map ? pois.map((p) => poiToScan(map, p, scan)) : pois,
+    paths: map ? paths.map((p) => ({ ...p, points: p.points.map((q) => pointToScan(map, q)) })) : paths,
     footprints,
     warnings,
   };

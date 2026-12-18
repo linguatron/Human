@@ -12,6 +12,8 @@ import {
   createOcclusionCore, type FromOcc, type OccPanoMsg, type OccPanoResult, type OccViewMsg, type OccViewResult, type OccWarmResult, type ToOcc,
   type WarmItem,
 } from './occlusionCore';
+import { gridBuffers } from '../sdf/grid';
+import { restMapSpecs } from '../sdf/restMap';
 
 export interface OcclusionInit {
   hull: CNode;
@@ -53,7 +55,8 @@ export class OcclusionService {
           e.preventDefault?.();
           this.fallback(e.message || 'worker error');
         };
-        w.postMessage({ type: 'init', ...init, search: true } satisfies ToOcc);
+        // the sampled SDF grids and rest maps go along once (the trees reference them by id)
+        w.postMessage({ type: 'init', ...init, search: true, grids: gridBuffers(), maps: restMapSpecs() } satisfies ToOcc);
         this.worker = w;
         return;
       } catch (e) {

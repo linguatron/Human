@@ -93,6 +93,15 @@
     }
     throw new Error('post failed ' + path);
   };
+  // the scan skin (the default scan body; ?skin=procedural turns it off, src/render/skin): never record before it is loaded and compiled; a failed
+  // load aborts instead of recording the procedural skin (app.skinReady is undefined in older builds: ready)
+  const skinGate = async () => {
+    for (let i = 0; app.skinReady === false; i++) {
+      if (app.skinStatus === 'failed' || i > 900) throw new Error(`scan skin not ready (${app.skinStatus})`);
+      R.status = 'waiting for the scan skin';
+      await post('/sleep?ms=200', '');
+    }
+  };
   // the recording of a text (the same key and manifest the app's narrator uses)
   const clip = (text) => {
     const it = R.voice.items[R.vk(text)];
@@ -269,6 +278,9 @@
     P.dwellScale = 1;
     P.cinema = !!opts.cinema;
     if (opts.def) { app.controls.unlock(); P.start(opts.def); } else app.ui.actions.startTour(id);
+    // a cinema take must be flown by the video camera: the player falls back to the normal flight silently
+    // (a console warning) when the track cannot be planned
+    if (opts.cinema && !P.cinemaActive) throw new Error(`«${id}»: cinema requested but not engaged (${P.cinemaFailure ?? 'the tour did not start'})`);
     let guard = 0;
     while (P.view() && P.view().phase === 'teleport' && guard++ < 3000) { if (R.abort) throw new Error('aborted'); await frame(); await settle(30); }
     // skip stops: at a stop leave it at once; while flying jump (teleport) to the next stop, then let the pilot
@@ -379,6 +391,7 @@
         return { id, file: o.key && !ownFile ? `${file}_${o.key}` : file, opts: o, known: !!fileOf[id] || !!ownFile };
       });
       for (const j of jobs) if (!j.known) throw new Error(`unknown tour «${j.id}» (tools/video/tours.json)`);
+      await skinGate();
       R.vk = (await import('/src/tours/voicekey.ts')).voiceKey;
       R.voice = (await import('/src/data/voice.json')).default;
       for (const j of jobs) {
@@ -403,6 +416,7 @@
       if (t < 0) throw new Error(`unknown tour «${id}»`);
       const tour = (await import('/src/data/tours.ts')).TOURS.find((x) => x.id === id);
       const p = await profile(opts.profile || 'yt-v2-1440p60');
+      await skinGate();
       // reach the stop at a small size (a 4K frame takes ≈ 0.5 s), then render w×h with the LOD at the profile's
       // height (the video's geometry, only sharper)
       const tw = opts.w || 3840, th = opts.h || 2160, lodH = opts.lodH || p.lodHeight || th;

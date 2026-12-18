@@ -131,6 +131,11 @@ export class TourPlayer {
    * and the fades — set before start(); a tour whose track cannot be planned falls back to the normal flight.
    */
   cinema = false;
+  /**
+   * Why the last start() with cinema set fell back to the normal flight (the planner's error), null when the
+   * video camera is flying it (or cinema is off). tools/video/rec.js refuses to record such a fallback.
+   */
+  cinemaFailure: string | null = null;
   stats: TourStats = newStats('');
 
   private route: Route | null = null;
@@ -234,6 +239,7 @@ export class TourPlayer {
     this.paused = false;
     this.stats = newStats(id);
     this.phase = 'teleport';
+    this.cinemaFailure = null;
     if (this.cinema && this.startCinema(route)) { this.emit(); return true; }
     this.nextLeg();
     this.emit();
@@ -502,6 +508,11 @@ export class TourPlayer {
     return { pos: p, look, scale, name, layers: TOUR_LAYERS, xray: false };
   }
 
+  /** Whether the video camera (cinema) is flying the current tour. */
+  get cinemaActive(): boolean {
+    return this.cine !== null;
+  }
+
   /**
    * The video camera: plan the track (the establishing shot TourDef.opening, the legs, the links between them),
    * fade in at its start and hold there until the first stop or go(). False: cannot be planned (normal flight).
@@ -516,6 +527,7 @@ export class TourPlayer {
       cine = new CinemaPilot(planCinema(route, free, opening, { maxScale: TOUR_MAX_SCALE }), free, { maxScale: TOUR_MAX_SCALE });
     } catch (e) {
       console.warn('[tours] cinema: the track cannot be planned — normal flight', e);
+      this.cinemaFailure = e instanceof Error ? e.message : String(e);
       return false;
     }
     this.cine = cine;

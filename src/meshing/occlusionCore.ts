@@ -13,6 +13,8 @@
  */
 import type { Box, CNode, V3 } from '../sdf/types';
 import { evalD } from '../sdf/evalScalar';
+import { registerGridBuffers, type GridBuffer } from '../sdf/grid';
+import { registerRestMapSpecs, type RestMapSpec } from '../sdf/restMap';
 import { Cavities, type ContactResults } from './occlusion';
 import { castTexels } from './sight';
 
@@ -26,6 +28,10 @@ export interface OccInitMsg {
   clear?: CNode | null;
   /** Run the contact searches right away and answer with a 'contacts' message. */
   search: boolean;
+  /** Sampled SDF grids the trees reference by id (sdf/grid.ts), registered before anything else. */
+  grids?: GridBuffer[];
+  /** Rest maps of the trees' warp nodes (sdf/restMap.ts), registered with the grids. */
+  maps?: RestMapSpec[];
 }
 
 /** Panorama parameters (see sight.ts castPanorama). */
@@ -257,6 +263,8 @@ export function createOcclusionCore(
 
   return (m: ToOcc): void => {
     if (m.type === 'init') {
+      registerGridBuffers(m.grids);
+      registerRestMapSpecs(m.maps);
       cav = new Cavities(m.hull, m.systems, m.comp, m.clamp);
       hull = m.hull;
       clamp = m.clamp;

@@ -300,8 +300,8 @@ function fitScale(b: Bounds, p: PanelRect, pad = 0): number {
 const clamp = (x: number, a: number, b: number) => (a > b ? (a + b) / 2 : Math.min(b, Math.max(a, x)));
 
 /** Scale at which the whole body fits in both panels (same scale for both views). */
-export function bodyFitScale(panels: Record<MapView, PanelRect>): number {
-  return Math.min(fitScale(BODY_BOUNDS.front, panels.front, 0.02), fitScale(BODY_BOUNDS.side, panels.side, 0.02));
+export function bodyFitScale(panels: Record<MapView, PanelRect>, bounds: Record<MapView, Bounds> = BODY_BOUNDS): number {
+  return Math.min(fitScale(bounds.front, panels.front, 0.02), fitScale(bounds.side, panels.side, 0.02));
 }
 
 /**
@@ -310,18 +310,20 @@ export function bodyFitScale(panels: Record<MapView, PanelRect>): number {
  *   little (scale ≥ MAP_MIN_FULL × fit) so the observer stays on the map; the body always stays
  *   fully visible.
  * - 'zoom': MAP_ZOOM× close-up centred on the camera, clamped to the body bounds.
+ * `bounds`: the body's extent (default the atlas body's; the scan's in scan mode, ui/scanSilhouette.ts).
  */
 export function computeWindows(
   mode: 'full' | 'zoom',
   panels: Record<MapView, PanelRect>,
   cam: Record<MapView, Vec2> | null,
+  bounds: Record<MapView, Bounds> = BODY_BOUNDS,
 ): Record<MapView, MapWindow> {
-  const sBody = bodyFitScale(panels);
+  const sBody = bodyFitScale(panels, bounds);
   const out = {} as Record<MapView, MapWindow>;
   if (mode === 'zoom') {
     const s = sBody * MAP_ZOOM;
     for (const v of MAP_VIEWS) {
-      const B = BODY_BOUNDS[v], P = panels[v];
+      const B = bounds[v], P = panels[v];
       const hw = P.w / s / 2, hh = P.h / s / 2;
       const c = cam?.[v] ?? [(B.u0 + B.u1) / 2, (B.v0 + B.v1) / 2];
       let cu = clamp(c[0], B.u0 + hw, B.u1 - hw);
@@ -335,7 +337,7 @@ export function computeWindows(
   }
   // full: the whole body; the window may grow a little (down to MAP_MIN_FULL × scale) so an
   // observer hovering near the body stays on the map. Farther away the marker sits on the edge.
-  const ext: Record<MapView, Bounds> = { front: { ...BODY_BOUNDS.front }, side: { ...BODY_BOUNDS.side } };
+  const ext: Record<MapView, Bounds> = { front: { ...bounds.front }, side: { ...bounds.side } };
   if (cam) {
     for (const v of MAP_VIEWS) {
       const E = ext[v], m = 0.06;
@@ -347,7 +349,7 @@ export function computeWindows(
     Math.min(sBody, fitScale(ext.front, panels.front, 0.02), fitScale(ext.side, panels.side, 0.02)));
   const pad = 0.02;
   for (const v of MAP_VIEWS) {
-    const B = BODY_BOUNDS[v], E = ext[v], P = panels[v];
+    const B = bounds[v], E = ext[v], P = panels[v];
     const hw = P.w / s / 2, hh = P.h / s / 2;
     // centre on the extended bounds but never cut the body off
     out[v] = {

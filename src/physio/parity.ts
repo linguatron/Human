@@ -7,10 +7,14 @@
  *   await physioParity(app.renderer, app.physio, 4096, false, true)   // the chordae: physioChordae / displaceChordae
  *
  * Each sample is one point primitive in a float render target; the fragment writes d(p) in µm.
+ * Scan space (scan mode; field.ts setRestMap): the samples are S points where each component's support is
+ * drawn, the GPU side is the PHYSIO_MAP path (physioDispS / physioChordaeS: the rest map's table, the push-forward).
  */
 import * as THREE from 'three';
-import { CHORDAE_BOX, COMPONENTS, displace, displaceChordae, SUPPORT } from './field';
-import { PHYSIO_VERT_PARS } from './glsl';
+import { CHORDAE_BOX, COMPONENTS, displace, displaceChordae, restTable, SUPPORT } from './field';
+import { physioVertPars } from './glsl';
+import { tableSBox } from './restTable';
+import type { Box } from '../sdf/types';
 import type { Physio } from './index';
 
 export interface ParityResult {
@@ -30,16 +34,22 @@ export async function physioParity(renderer: THREE.WebGLRenderer, physio: Physio
   const comp: string[] = [];
   let seed = 12345;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const T = restTable();
   for (const c of chordae ? ['chordae' as const, ...COMPONENTS] : COMPONENTS) {
-    const b = c === 'chordae' ? CHORDAE_BOX : SUPPORT[c];
+    const bP = c === 'chordae' ? CHORDAE_BOX : SUPPORT[c];
+    const b: Box | null = T ? tableSBox(T, bP) : bP;
+    if (!b) continue;
     for (let i = 0; i < perComponent; i++) {
       pts.push(b[0] + (b[3] - b[0]) * rnd(), b[1] + (b[4] - b[1]) * rnd(), b[2] + (b[5] - b[2]) * rnd());
       comp.push(c);
     }
   }
   const n = comp.length, H = Math.ceil(n / W);
-  // the reference point: the physio's (camera rest point, float32); positions relative to it
+  // the reference point: the physio's (camera rest point, float32); positions relative to it. The drive and
+  // the uniforms as they are now (the render below is synchronous; the app's frames may move both before the
+  // pixels are read back)
   const U = physio.uniforms;
+  const drive = { ...physio.drive };
   const ref = U.uPhRef.value;
   const rel = new Float32Array(n * 3), pix = new Float32Array(n * 2);
   const P64 = new Float64Array(n * 3);
@@ -61,9 +71,9 @@ export async function physioParity(renderer: THREE.WebGLRenderer, physio: Physio
     vertexShader: /* glsl */ `
       in vec2 aPix;
       out vec3 vD;
-      ${PHYSIO_VERT_PARS}
+      ${physioVertPars()}
       void main() {
-        vD = ${chordae ? 'physioChordae( position )' : `physioDisp( position, ${glass ? 'true' : 'false'} )`} * 1e6;
+        vD = ${chordae ? `physioChordae${T ? 'S' : ''}( position )` : `physioDisp${T ? 'S' : ''}( position, ${glass ? 'true' : 'false'} )`} * 1e6;
         gl_Position = vec4( aPix, 0.0, 1.0 );
         gl_PointSize = 1.0;
       }`,
@@ -94,8 +104,8 @@ export async function physioParity(renderer: THREE.WebGLRenderer, physio: Physio
   let maxErr = 0, sum = 0, maxD = 0;
   const per: Record<string, number> = {};
   for (let i = 0; i < n; i++) {
-    if (chordae) displaceChordae(physio.drive, P64[3 * i], P64[3 * i + 1], P64[3 * i + 2], out);
-    else displace(physio.drive, P64[3 * i], P64[3 * i + 1], P64[3 * i + 2], out, glass);
+    if (chordae) displaceChordae(drive, P64[3 * i], P64[3 * i + 1], P64[3 * i + 2], out);
+    else displace(drive, P64[3 * i], P64[3 * i + 1], P64[3 * i + 2], out, glass);
     const o = 4 * i;
     const e = Math.hypot(buf[o] * 1e-6 - out[0], buf[o + 1] * 1e-6 - out[1], buf[o + 2] * 1e-6 - out[2]);
     maxErr = Math.max(maxErr, e);

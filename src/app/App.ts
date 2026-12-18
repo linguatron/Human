@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import { MODULES } from '../anatomy/modules';
-import { buildAnatomy, type Anatomy } from '../anatomy/registry';
+import { buildAnatomy, type Anatomy, type ScanSpace } from '../anatomy/registry';
 import { AnatomyRuntime } from '../anatomy/runtime';
 import type { LayerId, Poi } from '../anatomy/types';
 import { LAYERS, layerShown } from '../anatomy/types';
@@ -14,7 +14,7 @@ import { AimSelector, sameAim } from '../ui/aim';
 import { createRenderer, getActiveOutput, pixelRatioFor } from '../render/renderer';
 import { TissueMaterials } from '../render/materials';
 import { Lighting } from '../render/lighting';
-import { LodManager } from '../meshing/LodManager';
+import { FACE_BOX, LodManager } from '../meshing/LodManager';
 import { FlyControls, type Pose } from '../controls/FlyControls';
 import { MicroSystem } from '../micro/MicroSystem';
 import { UI, type UIActions } from '../ui/UI';
@@ -25,6 +25,15 @@ import { TourSession } from '../tours/session';
 import { Narration } from '../tours/narration';
 import { QuizSession, MODE_NAMES } from '../quiz/session';
 import { physio, physioBound } from '../physio';
+import { setRestMap } from '../physio/field';
+import { getRestMap } from '../sdf/restMap';
+import { EYE_LOOK_UNIFORMS } from '../render/eyeLook';
+import { ScanSkin, scanSkinRequested, scanSkinTier, scanSkinUrl, type SkinStatus } from '../render/skin/scanSkin';
+import type { ViewSpace } from '../tours/session';
+import { gridLipsReady } from '../sdf/gridLoad';
+import { loadScanSpace, mapAppToScan, SCAN_SKIN_RELIEF, SCAN_UNDERLAY_DEPTH, scanBox, scanViewSpace, scanWindows } from './scanSpace';
+import { TOURS } from '../data/tours';
+import { evalD } from '../sdf/evalScalar';
 
 /** «Где я» / «в прицеле» probe period (s) and main-thread slice while the probe worker starts (ms). */
 const PROBE_PERIOD = 0.15;
@@ -51,7 +60,25 @@ export class App {
   narration!: Narration;
   /** Physiology animation: heartbeat, breathing, peristalsis, blood flow (src/physio). */
   readonly physio = physio;
+  /** The textured scan skin (the default scan body; ?skin=procedural turns it off, render/skin/scanSkin.ts); null: the procedural skin only. */
+  skin: ScanSkin | null = null;
   pois: Poi[] = [];
+  /** Links and bookmarks: their conversion from the shared atlas space (TourSession; scan mode only). */
+  viewSpace: ViewSpace | null = null;
+
+  /** Loading state of the scan skin ('off' without the flag). */
+  get skinStatus(): SkinStatus {
+    return this.skin?.status ?? 'off';
+  }
+
+  /**
+   * False while the scan skin (scan mode) is loading or failed to load: tools that capture images
+   * (tools/views, tools/video/rec.js) wait for it. The app itself never waits (the first frames show
+   * the procedural skin).
+   */
+  get skinReady(): boolean {
+    return !this.skin || this.skin.status === 'ready';
+  }
 
   private readonly timer = new THREE.Timer();
   private fpsAcc = 0;
@@ -75,12 +102,32 @@ export class App {
     uiRoot.id = 'ui';
     this.container.appendChild(uiRoot);
 
+    // the scan space (the default scan body; ?skin=procedural turns it off): the scanned hull and the rest map load before the anatomy is
+    // built in S (the built-in POIs, the tours' points and the physiology field are mapped to S with it)
+    let builtins: Poi[] = BUILTIN_POIS;
+    let scan: ScanSpace | null = null;
+    if (scanSkinRequested(location.search)) {
+      const msg = document.createElement('div');
+      msg.className = 'fatal';
+      msg.textContent = 'Загрузка скана…';
+      this.container.appendChild(msg);
+      try {
+        scan = await loadScanSpace(import.meta.env.BASE_URL);
+        builtins = mapAppToScan(scan, BUILTIN_POIS, TOURS);
+        // the physiology field (defined in P) is queried and drawn through the rest map (physio/restTable.ts)
+        setRestMap(getRestMap(scan.map));
+      } catch (e) {
+        console.error('[scan] the scan space is unavailable, the procedural atlas is used:', e);
+        scan = null;
+      }
+      msg.remove();
+    }
     const t0 = performance.now();
-    this.anatomy = buildAnatomy(MODULES);
+    this.anatomy = buildAnatomy(MODULES, { scan });
     for (const w of this.anatomy.warnings) console.warn('[anatomy]', w);
-    console.info(`[anatomy] built in ${(performance.now() - t0).toFixed(0)} ms`,
+    console.info(`[anatomy] built in ${(performance.now() - t0).toFixed(0)} ms${scan ? ' (scan space)' : ''}`,
       Object.fromEntries(LAYERS.map((l) => [l, this.anatomy.layers[l].leaves])));
-    this.pois = assignHotkeys([...BUILTIN_POIS, ...this.anatomy.pois]);
+    this.pois = assignHotkeys([...builtins, ...this.anatomy.pois]);
 
     this.runtime = new AnatomyRuntime(this.anatomy, this.state);
     this.probe = new Probe(this.runtime, (a, q) => this.onProbe(a, q));
@@ -88,7 +135,22 @@ export class App {
     this.materials = new TissueMaterials(this.anatomy);
     this.lighting = new Lighting(this.scene);
     this.scene.add(this.camera);
+    // the textured scan skin (dev flag): loads in the background, never fails the start
+    if (scan) {
+      this.skin = new ScanSkin(this.materials);
+      this.scene.add(this.skin.group);
+      void this.skin.load(scanSkinUrl(location.search, import.meta.env.BASE_URL), this.camera, scanSkinTier(location.search));
+    }
+    // the hull grid's local Lipschitz map (computed by its decoder worker while the anatomy was built) goes to
+    // the mesher workers with the grid (sdf/gridLoad.ts): wait for it before they start
+    if (scan) await gridLipsReady();
     this.lod = new LodManager({ scene: this.scene, anatomy: this.anatomy, materials: this.materials, quality: this.state.quality });
+    if (scan) {
+      this.lod.skinWindows = scanWindows(scan);
+      this.lod.faceBox = scanBox(scan, FACE_BOX);
+      this.viewSpace = scanViewSpace(scan);
+      this.materials.setSkinRelief(SCAN_SKIN_RELIEF.furrows, SCAN_SKIN_RELIEF.pores);
+    }
     // teleport destinations: their cavity views and panoramas are precomputed while the occlusion worker idles
     this.lod.warm(this.pois);
     this.controls = new FlyControls(this.camera, canvas, this.runtime, this.state);
@@ -118,6 +180,7 @@ export class App {
       onResults: (r) => { this.ui.setQuizMask(false); this.ui.showQuizResults(r); },
     });
     this.ui = new UI(uiRoot, this.state, this.anatomy, this.actions());
+    if (scan) this.ui.setScanSpace(scan);
     // touch: the stick / buttons overlay and the touch ↔ mouse layout follow the controls
     this.ui.bindTouch(this.controls.touch);
     // teleport arrival: the LOD meshes the destination from the start of the fade-out, and the view
@@ -131,7 +194,7 @@ export class App {
     this.materials.setXray(this.state.xray);
     this.state.on((key) => this.onStateChange(key));
 
-    const start = this.pois.find((p) => p.id === 'overview') ?? BUILTIN_POIS[0];
+    const start = this.pois.find((p) => p.id === 'overview') ?? builtins[0];
     this.controls.setPose({ pos: start.pos, look: start.look, scale: start.scale });
     // the session starts at the overview with its recommended view (all layers, no x-ray), not with
     // whatever layer set the previous session ended in
@@ -406,10 +469,33 @@ export class App {
       s.wallDist = Number.isFinite(f) ? Math.max(0, Math.min(f, 10)) : 10;
     }
     // insideness every frame (one hull evaluation) so the outside/endoscope crossfade is crisp
+    const hd = this.runtime.hullD(rp[0], rp[1], rp[2]);
     {
-      const hd = this.runtime.hullD(rp[0], rp[1], rp[2]);
       const inside = THREE.MathUtils.clamp(-hd / Math.max(s.effectiveScale * 2, 0.002) + 0.5, 0, 1);
       s.insideness = THREE.MathUtils.lerp(s.insideness, inside, 1 - Math.exp(-dt * 12));
+    }
+    // the scan skin stands in for the body layer's outer surface while the camera is outside: the body
+    // chunks are not drawn then, and the muscles stay hidden whatever else is switched off
+    if (this.skin) {
+      // close-range handover (plan: OUTER chunk faces near the openings): in an opening of the scan (a window
+      // box of LodManager.skinWindows) and already inside a lumen — the nostril, the mouth, the ear canal,
+      // still outside the hull — the body chunks draw the walls (the scan's collars are coarse tubes, not
+      // meant to be seen from inside), so the skin gives way as if the camera were inside
+      let hs = hd;
+      if (hd > 0 && this.anatomy.lumens && this.lod.skinWindows?.some((b) =>
+        rp[0] >= b[0] && rp[0] <= b[3] && rp[1] >= b[1] && rp[1] <= b[4] && rp[2] >= b[2] && rp[2] <= b[5])) {
+        if (evalD(this.anatomy.lumens, rp[0], rp[1], rp[2]) < 0) hs = -hd;
+      }
+      const drawn = this.skin.update({ body: s.layers.body, hullD: hs, scale: s.effectiveScale });
+      // under the opaque skin the body chunks of the openings stay as its underlay: the walls beyond the scan's
+      // collars (LodManager.skinWindows, TissueMaterials.setBodyUnderlay); in X-ray the skin alone
+      const under = drawn && !s.xray && this.materials.xray === 0;
+      this.materials.setBodyDrawn(!drawn || under);
+      this.materials.setBodyUnderlay(under ? SCAN_UNDERLAY_DEPTH : 0);
+      this.lod.skinCover = drawn;
+      // the eyes seen through the scan's lid fissures: shaded from their analytic shape while the skin covers
+      // the body (render/eyeLook.ts), fading with the X-ray as the skin does
+      EYE_LOOK_UNIFORMS.uTsEyeLook.value.x = drawn ? 1 - this.materials.xray : 0;
     }
 
     // depth range follows the observer size (log depth buffer handles the ratio)
@@ -433,6 +519,8 @@ export class App {
     // the X-ray has faded out: the meshing and the muscles follow now (behind the opaque body)
     if (this.lod.xrayHold && !s.xray && this.materials.xray <= 0) { this.lod.xrayHold = false; this.applyLayers(); }
     this.lighting.update(this.camera, s, dt, this.materials.xray);
+    // (the X-ray switch and fade changed the skin's transparency this frame: its draw order follows)
+    this.skin?.syncOrder();
     this.renderer.render(this.scene, this.camera);
 
     this.fpsAcc += dt; this.fpsFrames++;

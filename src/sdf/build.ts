@@ -8,11 +8,12 @@
  */
 import type {
   SdfNode, V3, M3, Prim, Sphere, Ellipsoid, Capsule, Cone, BoxPrim, Torus, Arc, Cylinder, Tube, Plane,
-  DispNode, UnionNode, FiberSpec,
+  DispNode, UnionNode, FiberSpec, GridPrim, WarpNode,
 } from './types';
 import { isPrim } from './types';
-import { catmullRom, catmullRomRadii, mirrorM3, mirrorXv, frameY, norm } from './math';
+import { catmullRom, catmullRomRadii, mirrorM3, mirrorXv, frameY, norm, m3orthoError, IDENTITY } from './math';
 import { mapDet, mapFiberSpec } from './fiber';
+import { getGrid } from './grid';
 
 export interface Tags { t?: string; l?: string }
 
@@ -90,6 +91,56 @@ export const tube = (
 /** Half-space solid where dot(p, n) < o. */
 export const plane = (n: V3, o: number, t?: Tags): Plane => ({ k: 'plane', n: norm(n), o, ...tags(t) });
 
+/**
+ * A sampled SDF grid (sdf/grid.ts) registered in the grid store as `id` (load it before compiling the
+ * tree: sdf/gridLoad.ts in the browser, tools/grid/node.ts under Node). Placed by an isometry:
+ * local = m·(p − at) — `m` an orthonormal world→local matrix (a rotation or a reflection), `at` the
+ * world position of the grid's local origin. `pal` replaces the asset's palette of label keys (index 0:
+ * the leaf's own label `l`). Point-dependent labels come from the palette; the tissue `t` is constant.
+ */
+export const grid = (id: string, o?: Tags & { at?: V3; m?: M3; pal?: (string | null)[] }): GridPrim => {
+  const n: GridPrim = { k: 'grid', id, ...tags(o) };
+  if (o?.at) n.at = o.at;
+  if (o?.m) {
+    if (!(m3orthoError(o.m) < 1e-9)) throw new Error(`grid '${id}': m must be orthonormal (rigid placement only)`);
+    n.m = o.m;
+  }
+  if (o?.pal) n.pal = o.pal;
+  return n;
+};
+
+/**
+ * A grid leaf transformed by mapNode: only isometries (fp affine with the linear part fm, no scale).
+ * The local axes must map consistently: fp(at + s·rowᵢ(m)) = fp(at) + s·rowᵢ(fm(m)).
+ */
+function mapGrid(
+  n: GridPrim, p: GridPrim, fp: (p: V3) => V3, fm: (m: M3 | undefined) => M3 | undefined,
+  fl?: (l: string | undefined) => string | undefined, fs?: (s: number) => number,
+): GridPrim {
+  const fail = (why: string): never => { throw new Error(`grid '${n.id}': mapNode supports rigid transforms only (${why})`); };
+  if (fs && !(Math.abs(fs(1) - 1) < 1e-12)) fail('scaled');
+  const a0: V3 = n.at ?? [0, 0, 0], m0: M3 = n.m ?? IDENTITY;
+  const a1 = fp(a0), m1 = fm(m0) ?? m0;
+  if (!(m3orthoError(m1) < 1e-9)) fail('the frame is not orthonormal');
+  const S = 0.25;
+  for (let i = 0; i < 4; i++) {
+    // the three local axes and their diagonal
+    const d: V3 = i < 3 ? [m0[3 * i], m0[3 * i + 1], m0[3 * i + 2]] : [m0[0] + m0[3] + m0[6], m0[1] + m0[4] + m0[7], m0[2] + m0[5] + m0[8]];
+    const e: V3 = i < 3 ? [m1[3 * i], m1[3 * i + 1], m1[3 * i + 2]] : [m1[0] + m1[3] + m1[6], m1[1] + m1[4] + m1[7], m1[2] + m1[5] + m1[8]];
+    const q = fp([a0[0] + S * d[0], a0[1] + S * d[1], a0[2] + S * d[2]]);
+    const err = Math.hypot(q[0] - a1[0] - S * e[0], q[1] - a1[1] - S * e[1], q[2] - a1[2] - S * e[2]);
+    if (!(err < 1e-9 * (1 + Math.hypot(a1[0], a1[1], a1[2])))) fail('the point map is not the rigid motion of the frame');
+  }
+  const r: GridPrim = { ...p };
+  if (a1[0] !== 0 || a1[1] !== 0 || a1[2] !== 0) r.at = a1; else delete r.at;
+  if (m3orthoError(m1) === 0 && m1.every((v, i) => v === IDENTITY[i])) delete r.m; else r.m = m1;
+  if (fl) {
+    const keys = n.pal ?? getGrid(n.id).palette;
+    r.pal = keys.map((k, i) => (i === 0 || !k ? null : fl(k) ?? null));
+  }
+  return r;
+}
+
 // ───────── operators ─────────
 export const union = (...ch: SdfNode[]): UnionNode => ({ op: 'union', ch });
 export const smooth = (k: number, ...ch: SdfNode[]): UnionNode => ({ op: 'union', ch, k });
@@ -110,6 +161,12 @@ export const disp = (
   if (o?.seed !== undefined) n.seed = o.seed;
   return n;
 };
+/**
+ * Evaluate the subtree `ch` (authored in P, the atlas' rest space) through the registered rest map
+ * `map` (sdf/restMap.ts; M: S → P): value(x) = σ·ch(M(x)), a lower bound of the distance in S. The
+ * map must be registered before compiling (the built-in 'identity' always is).
+ */
+export const warp = (ch: SdfNode, map: string): WarpNode => ({ op: 'warp', ch, map });
 /** Force tissue and/or label for the whole subtree (outermost tag wins). */
 export const tag = (ch: SdfNode, t?: string, l?: string): SdfNode => {
   const n: { op: 'tag'; ch: SdfNode; t?: string; l?: string } = { op: 'tag', ch };
@@ -189,7 +246,10 @@ export const along = (pts: V3[]): FiberSpec => ({ path: pts });
 
 // ───────── structural helpers ─────────
 
-/** Deep-clone a node applying a point transform (and matrix transform for oriented prims). */
+/**
+ * Deep-clone a node applying a point transform (and matrix transform for oriented prims). Grid leaves
+ * accept rigid transforms only (translate, mirrorX, rotations): anything else throws; warp nodes throw.
+ */
 export function mapNode(
   n: SdfNode, fp: (p: V3) => V3, fm: (m: M3 | undefined) => M3 | undefined,
   fl?: (l: string | undefined) => string | undefined, fs?: (s: number) => number,
@@ -238,6 +298,7 @@ export function mapNode(
         const nn = norm([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]);
         return { ...p, n: nn, o: nn[0] * p0[0] + nn[1] * p0[1] + nn[2] * p0[2] } as Plane;
       }
+      case 'grid': return mapGrid(n, p as GridPrim, fp, fm, fl, fs);
     }
   }
   const m = (c: SdfNode) => mapNode(c, fp, fm, fl, fs);
@@ -256,6 +317,8 @@ export function mapNode(
       }
       return r;
     }
+    // the subtree lives in another space: moving it would need a new rest map (compose the maps there)
+    case 'warp': throw new Error(`mapNode: cannot transform a warp node (rest map '${n.map}'); transform its subtree in P instead`);
     case 'tag': {
       const r = { ...n, ch: m(n.ch) };
       if (fl && n.l) { const nl = fl(n.l); if (nl) r.l = nl; else delete r.l; }

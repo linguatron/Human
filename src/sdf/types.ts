@@ -3,6 +3,8 @@
  *
  * The whole anatomy is described as a tree of plain JSON-serialisable objects
  * (so it can be sent to Web Workers via structured clone). Units: metres.
+ * Sampled 'grid' leaves only reference their data by id (sdf/grid.ts: the grid store, posted to
+ * every worker once at init), so trees stay small and JSON-serialisable.
  * Coordinate system: +Y up, +Z forward (face direction), +X = body's LEFT side.
  */
 
@@ -51,8 +53,17 @@ export interface Tube extends PrimBase {
 }
 /** Half-space: d = dot(p, n) - o  (solid where dot(p,n) < o). n must be unit length. */
 export interface Plane extends PrimBase { k: 'plane'; n: V3; o: number }
+/**
+ * Sampled signed-distance grid (sdf/grid.ts): the field of the grid asset `id` registered in the
+ * grid store, placed by an isometry: local = m·(p − at) (m orthonormal world→local, default identity;
+ * at default origin). Its field is a LOWER bound of the baked distance, Lipschitz ≤ the asset's
+ * certified L, ≥ the distance to its bounding box outside it. Labels are point-dependent (a per-voxel
+ * palette, index 0 = the leaf's own label); `pal` replaces the asset's palette keys (e.g. after a
+ * mirror with a label map). mapNode() supports rigid transforms only.
+ */
+export interface GridPrim extends PrimBase { k: 'grid'; id: string; at?: V3; m?: M3; pal?: (string | null)[] }
 
-export type Prim = Sphere | Ellipsoid | Capsule | Cone | BoxPrim | Torus | Arc | Cylinder | Tube | Plane;
+export type Prim = Sphere | Ellipsoid | Capsule | Cone | BoxPrim | Torus | Arc | Cylinder | Tube | Plane | GridPrim;
 export type PrimKind = Prim['k'];
 
 // ───────────────────────────── operators ─────────────────────────────
@@ -167,7 +178,17 @@ export interface FiberMark { fb?: CFiber; fs?: CFiber; fc?: 1 }
  */
 export type LabelOnly = 'label' | 'tissue';
 
-export type OpNode = UnionNode | InterNode | SubNode | ShellNode | OffsetNode | NegNode | DispNode | TagNode;
+/**
+ * Warp (sdf/restMap.ts): the subtree `ch` is authored in another space P (the atlas' rest space) and
+ * evaluated through the registered rest map `map` (M: S → P, by id; posted to workers once, like
+ * grids): value(x) = σ · ch(M(x)), σ = 1 / (certified sup ‖J_M‖₂ over all space), so the value stays a
+ * LOWER bound of the distance in S (and as Lipschitz as `ch`). Tissue, label and fibre record come from
+ * `ch` at M(x); fibre records stay in P (sdf/restMap.ts warpFiberAt maps directions by J_M⁻¹).
+ * mapNode() cannot transform a warp (it throws).
+ */
+export interface WarpNode { op: 'warp'; ch: SdfNode; map: string }
+
+export type OpNode = UnionNode | InterNode | SubNode | ShellNode | OffsetNode | NegNode | DispNode | TagNode | WarpNode;
 
 /** Authoring-time node: either a primitive leaf or an operator. */
 export type SdfNode = Prim | OpNode;
@@ -193,6 +214,13 @@ export interface CullBound { cb?: Float64Array; cs?: number }
 export interface LabelMark { lo?: LabelOnly }
 
 export interface CPrimBase extends CullBound, LabelMark, FiberMark { tid: number; lid: number; bb: Box }
+/**
+ * Compiled grid leaf: `L` = the asset's certified Lipschitz bound (prune / cull / mesher emptiness),
+ * `lids` = its palette resolved to label ids (absent: one label, `lid`; an enclosing tag's label
+ * overrides the palette). `gd`: the resolved grid data, cached lazily as a NON-enumerable property
+ * (never cloned to workers: each thread resolves the id in its own grid store).
+ */
+export interface CGridExtra { L: number; lids?: number[]; gd?: unknown }
 export type CPrim =
   | (Omit<Sphere, 't' | 'l'> & CPrimBase)
   | (Omit<Ellipsoid, 't' | 'l'> & CPrimBase)
@@ -203,7 +231,8 @@ export type CPrim =
   | (Omit<Arc, 't' | 'l'> & CPrimBase)
   | (Omit<Cylinder, 't' | 'l'> & CPrimBase)
   | (Omit<Tube, 't' | 'l'> & CPrimBase & { len: number[] })
-  | (Omit<Plane, 't' | 'l'> & CPrimBase);
+  | (Omit<Plane, 't' | 'l'> & CPrimBase)
+  | (Omit<GridPrim, 't' | 'l' | 'pal'> & CPrimBase & CGridExtra);
 
 export type COp = CullBound & LabelMark & Pick<FiberMark, 'fs'> & (
   | { op: 'union'; ch: CNode[]; k: number; bb: Box }
@@ -212,7 +241,16 @@ export type COp = CullBound & LabelMark & Pick<FiberMark, 'fs'> & (
   | { op: 'shell'; ch: CNode; t: number; bb: Box }
   | { op: 'offset'; ch: CNode; r: number; bb: Box }
   | { op: 'neg'; ch: CNode; bb: Box }
-  | { op: 'disp'; ch: CNode; fn: DispNode['fn']; amp: number; freq: number; axis: V3; seed: number; bb: Box });
+  | { op: 'disp'; ch: CNode; fn: DispNode['fn']; amp: number; freq: number; axis: V3; seed: number; bb: Box }
+  | CWarpFields);
+
+/**
+ * Compiled warp (see WarpNode): `ch` in P-space (its boxes are P boxes), `bb` the S box containing
+ * W(ch.bb) (W = M⁻¹), `s` = σ = 1 / sup ‖J_M‖₂, `Li` = sup ‖J_M⁻¹‖₂ (the Lipschitz bound of W: culling
+ * slopes). `wm`: the resolved rest map, cached lazily as a NON-enumerable property (never cloned to
+ * workers: each thread resolves the id in its own rest-map store).
+ */
+export interface CWarpFields { op: 'warp'; ch: CNode; map: string; s: number; Li: number; bb: Box; wm?: unknown }
 
 export type CNode = CPrim | COp;
 

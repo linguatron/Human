@@ -39,6 +39,7 @@
 import * as THREE from 'three';
 import { HEAD } from '../anatomy/landmarks';
 import type { AppState } from '../app/state';
+import { EYE_LOOK_UNIFORMS } from './eyeLook';
 
 /**
  * Tuning constants (exported for tests / live tuning from the console). Light kept at depth d:
@@ -153,19 +154,33 @@ export interface CavityUniforms {
   uTsBack: U<THREE.Vector4>;
   /** Back-light occlusion: headFade[0], headFade[1], headBottom[0], headBottom[1]. */
   uTsBackF: U<THREE.Vector4>;
+  /**
+   * Opening term (scan mode, setScanOpenings): per opening the rim centre (world) + lateral radius (m, 0 =
+   * none) and the inward axis (unit) + strength. MAX_OPENINGS entries.
+   */
+  uTsOpC: U<THREE.Vector4[]>;
+  uTsOpD: U<THREE.Vector4[]>;
 }
+
+/** Openings of the opening term (scan mode: the nostrils and the ear canals). */
+export const MAX_OPENINGS = 4;
 
 /**
  * Head proxy for the back-light occlusion: an ellipsoid through the vertex and ≈ the menton (1.2 cm
  * below the soft-tissue pogonion), the face plane at the glabella (the nose, lips and chin stand on
  * it) and the ear-canal entrances (+4 mm). Centre (world), radii (m).
  */
-export function headEllipsoid(): { c: [number, number, number]; r: [number, number, number] } {
-  const top = HEAD.vertex[1], bottom = HEAD.chin[1] - 0.012;
-  const cz = HEAD.center[2];
+export function headEllipsoid(
+  H: Record<'vertex' | 'chin' | 'center' | 'earCanalEntryL' | 'earCanalEntryR' | 'glabella', readonly number[]> = HEAD,
+): { c: [number, number, number]; r: [number, number, number] } {
+  const top = H.vertex[1], bottom = H.chin[1] - 0.012;
+  const cz = H.center[2];
+  // (x: the midline between the ear canals — 0 in the atlas, the scan's own midline in S)
   return {
-    c: [0, (top + bottom) / 2, cz],
-    r: [Math.abs(HEAD.earCanalEntryL[0]) + 0.004, (top - bottom) / 2, HEAD.glabella[2] - cz],
+    c: [(H.earCanalEntryL[0] + H.earCanalEntryR[0]) / 2, (top + bottom) / 2, cz],
+    // z: the face plane at the glabella, and the soft-tissue chin at most 5 % in front of it (the atlas chin
+    // lies behind it; the scanned chin is more prominent)
+    r: [Math.abs(H.earCanalEntryL[0] - H.earCanalEntryR[0]) / 2 + 0.004, (top - bottom) / 2, Math.max(H.glabella[2] - cz, (H.chin[2] - cz) / 1.05)],
   };
 }
 const HEAD_E = headEllipsoid();
@@ -185,9 +200,53 @@ export const CAVITY_UNIFORMS: CavityUniforms = {
   uTsHeadR: { value: new THREE.Vector4(1 / HEAD_E.r[0], 1 / HEAD_E.r[1], 1 / HEAD_E.r[2], 0) },
   uTsBack: { value: new THREE.Vector4() },
   uTsBackF: { value: new THREE.Vector4() },
+  uTsOpC: { value: Array.from({ length: MAX_OPENINGS }, () => new THREE.Vector4(0, 0, 0, 0)) },
+  uTsOpD: { value: Array.from({ length: MAX_OPENINGS }, () => new THREE.Vector4(0, 0, 1, 0)) },
 };
 
-const EYES = [HEAD.eyeL, HEAD.eyeR];
+/**
+ * Opening term (scan mode): the hull term measures depth below the hull, but the scanned hull follows the
+ * scan's opening collars into the nostrils and ear canals (a tube 5–7 mm deep, closed by a cap) — their
+ * walls, the caps and the atlas lumen walls next to them all lie at hull depth ≈ 0 and were lit like the
+ * open skin, the cap's shelf beside the darkened lumen wall: a lit step in the nostril vestibule. Inside
+ * each opening the light kept also follows the depth along its axis from the rim (the same view factor,
+ * CAVITY hull term), the smaller of the two wins; faded out laterally beyond ~ the opening's size.
+ * Nothing set: no effect (the atlas).
+ */
+export function setScanOpenings(list: readonly { c: readonly number[]; D: readonly number[]; r: number }[]): void {
+  const U = CAVITY_UNIFORMS;
+  for (let i = 0; i < MAX_OPENINGS; i++) {
+    const o = list[i];
+    if (!o) { U.uTsOpC.value[i].set(0, 0, 0, 0); U.uTsOpD.value[i].set(0, 0, 1, 0); continue; }
+    const L = Math.hypot(o.D[0], o.D[1], o.D[2]) || 1;
+    U.uTsOpC.value[i].set(o.c[0], o.c[1], o.c[2], o.r);
+    // (D points out of the opening: the inward axis is −D)
+    U.uTsOpD.value[i].set(-o.D[0] / L, -o.D[1] / L, -o.D[2] / L, 1);
+  }
+}
+
+const EYES: [number, number, number][] = [[HEAD.eyeL[0], HEAD.eyeL[1], HEAD.eyeL[2]], [HEAD.eyeR[0], HEAD.eyeR[1], HEAD.eyeR[2]]];
+
+/**
+ * The scan space (scan mode): the eye centres and the head ellipsoid are built from landmarks of the atlas
+ * (P-space); `toS` maps them to the runtime space once at load and the ellipsoid is refitted to the mapped
+ * landmarks (the scanned head's own proportions). The optical axis stays as authored (+z).
+ */
+export function placeCavityLandmarks(toS: (p: V3) => V3): void {
+  const U = CAVITY_UNIFORMS;
+  [HEAD.eyeL, HEAD.eyeR].forEach((e, i) => {
+    const s = toS([e[0], e[1], e[2]]);
+    EYES[i][0] = s[0]; EYES[i][1] = s[1]; EYES[i][2] = s[2];
+    (i ? U.uTsEyeB : U.uTsEyeA).value.set(s[0], s[1], s[2] + EYE_APEX, 0);
+  });
+  const m = (p: readonly number[]): V3 => toS([p[0], p[1], p[2]]);
+  const E = headEllipsoid({
+    vertex: m(HEAD.vertex), chin: m(HEAD.chin), center: m(HEAD.center),
+    earCanalEntryL: m(HEAD.earCanalEntryL), earCanalEntryR: m(HEAD.earCanalEntryR), glabella: m(HEAD.glabella),
+  });
+  U.uTsHeadC.value.set(E.c[0], E.c[1], E.c[2], 0);
+  U.uTsHeadR.value.set(1 / E.r[0], 1 / E.r[1], 1 / E.r[2], 0);
+}
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -241,6 +300,9 @@ export function updateCavity(camera: THREE.Camera, state: AppState, xray: number
   setCavityConstants(hullStrength(state, xray) * Math.min(a, b));
   CAVITY_UNIFORMS.uTsEyeA.value.w = a;
   CAVITY_UNIFORMS.uTsEyeB.value.w = b;
+  // the scan-mode eye look (eyeLook.ts) fades out like the eye term as the camera enters a globe
+  EYE_LOOK_UNIFORMS.uTsEyeLc0.value.w = a;
+  EYE_LOOK_UNIFORMS.uTsEyeLc1.value.w = b;
 }
 
 /** Light kept at depth d (m) for parameters (start, aperture, fadeStart, fadeEnd) and residual. */
@@ -315,6 +377,8 @@ uniform vec4 uTsEyeA;
 uniform vec4 uTsEyeB;
 uniform vec4 uTsOpen;
 uniform float uTsOpenK;
+uniform vec4 uTsOpC[ ${MAX_OPENINGS} ];
+uniform vec4 uTsOpD[ ${MAX_OPENINGS} ];
 varying float vTsOcc;
 
 // orientation: aOpen = 2 + n.g (n: normal, g: outward hull gradient); < 0.5 = attribute absent,
@@ -331,6 +395,26 @@ float tsCavityTerm( float d, vec4 p ) {
   float x = max( d - p.x, 0.0 );
   float a2 = p.y * p.y;
   return uTsCavityS.x + ( 1.0 - uTsCavityS.x ) * ( a2 / ( a2 + x * x ) ) * ( 1.0 - smoothstep( p.z, p.w, d ) );
+}
+
+// opening term (scan mode, setScanOpenings): light kept at depth along the opening's axis, for surfaces
+// that do not face away from it (n: world normal; the outer skin of an ala beside the axis stays lit)
+float tsOpeningTerm( vec3 p, vec3 n ) {
+  float k = 1.0;
+  for ( int i = 0; i < ${MAX_OPENINGS}; i ++ ) {
+    vec4 c = uTsOpC[ i ];
+    if ( c.w <= 0.0 ) continue;
+    vec3 q = p - c.xyz;
+    float t = dot( q, uTsOpD[ i ].xyz );
+    if ( t <= 0.0 ) continue;
+    vec3 rq = q - t * uTsOpD[ i ].xyz;
+    float rho = length( rq );
+    float w = 1.0 - smoothstep( 0.7 * c.w, c.w, rho );
+    if ( rho > 1e-6 ) w *= 1.0 - smoothstep( 0.2, 0.6, dot( n, rq ) / rho );
+    if ( w <= 0.0 ) continue;
+    k = min( k, mix( 1.0, tsCavityTerm( t, uTsCavity ), w * uTsOpD[ i ].w ) );
+  }
+  return k;
 }
 
 // eye term: inside the globe (within the sclera), depth behind the corneal apex (eye.xyz) along the
@@ -357,6 +441,10 @@ export const CAVITY_VERT_MAIN = /* glsl */ `
   if ( uTsCavityS.y > 0.0 ) {
     float tsD = max( - aDepth, 0.0 );
     vTsOcc = mix( 1.0, tsCavityTerm( tsD, uTsCavity ) * tsOpenTerm( aOpen, tsD ), uTsCavityS.y );
+    if ( uTsOpC[ 0 ].w > 0.0 ) {
+      vec3 tsNw = normalize( ( vec4( transformedNormal, 0.0 ) * viewMatrix ).xyz );
+      vTsOcc = min( vTsOcc, mix( 1.0, tsOpeningTerm( tsWp.xyz, tsNw ), uTsCavityS.y ) );
+    }
   }
   vTsOcc *= tsEyeTerm( uTsEyeA, tsWp.xyz ) * tsEyeTerm( uTsEyeB, tsWp.xyz );
 }

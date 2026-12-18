@@ -117,6 +117,8 @@ import { SightMap } from './sight';
 import { CULLABLE, CULL_MARGIN, setBackfaceCulling } from './backfaces';
 import { QueryCuller } from './occlusionQuery';
 import { probeCracks, type CrackOptions, type CrackReport } from './crackProbe';
+import { gridBuffers } from '../sdf/grid';
+import { restMapSpecs } from '../sdf/restMap';
 
 export interface LodStats {
   nodes: number;
@@ -204,7 +206,7 @@ const OUT_VIEW_LATCH = 30;
  * ears): nodes overlapping this box count their error ×FACE_ERR, so the default overview does not
  * show the face at the coarsest level. The triangle budget still bounds the total.
  */
-const FACE_BOX = [-0.095, 1.49, -0.03, 0.095, 1.73, 0.135];
+export const FACE_BOX: readonly number[] = [-0.095, 1.49, -0.03, 0.095, 1.73, 0.135];
 const FACE_ERR = 2;
 /**
  * …faded in with the node distance between FACE_NEAR and FACE_NEAR + FACE_FADE (m): close up (at the
@@ -716,6 +718,41 @@ export class LodManager {
   xrayHold = false;
   private xrayOn(state: AppState): boolean { return state.xray || this.xrayHold; }
 
+  /**
+   * The textured scan skin (render/skin/scanSkin.ts) is drawn this frame over the body layer: from
+   * outside the hull the UNDER_SKIN layers stay hidden (no X-ray) even with another layer of OCCLUDERS
+   * switched off — the opaque skin alone hides them from there (see syncUnderSkin).
+   */
+  skinCover = false;
+  /** skinCover at the last update (an occluder swap: see update). */
+  private lastSkinCover = false;
+  /**
+   * Windows of the scan skin (scan mode; null: none set): while skinCover holds (camera outside, no
+   * X-ray), chunks are drawn only in nodes that meet one of these boxes (the face openings: eyes, nostrils,
+   * mouth, ear canals; the body layer's as the skin's underlay, coverHides). Elsewhere the exact textured skin covers them,
+   * but coarse chunks of thin structures just under it (superficial lymph vessels, phalanges, ribs) reach
+   * up to a cell beyond their surface (inflate.ts) and would show through it. A stand-in for the plan's
+   * OUTER chunk class / close-range handover.
+   */
+  skinWindows: Box[] | null = null;
+  /** The face's box of finer detail (FACE_BOX; in S in scan mode: app/scanSpace.ts scanFaceBox). */
+  faceBox: readonly number[] = FACE_BOX;
+
+  /**
+   * A chunk of layer L in node n is hidden by the scan skin (see skinWindows). The body layer too: in the
+   * windows its chunks draw the walls of the openings beyond the scan's collars (TissueMaterials
+   * setBodyUnderlay); elsewhere they are not drawn while the skin covers them.
+   */
+  private coverHides(n: LodNode, L: number): boolean {
+    const W = this.skinWindows;
+    if (!W || !this.skinCover || this.xray) return false;
+    const m = n.min, s = n.size;
+    for (const b of W) {
+      if (m[0] <= b[3] && m[0] + s >= b[0] && m[1] <= b[4] && m[1] + s >= b[1] && m[2] <= b[5] && m[2] + s >= b[2]) return false;
+    }
+    return true;
+  }
+
   /** X-ray this frame (finer thin layers, see THIN_CELL) and the thin layers. */
   private xray = false;
   private readonly thin: boolean[] = LAYERS.map((l) => THIN_LAYERS.includes(l));
@@ -1070,6 +1107,10 @@ export class LodManager {
       occFields: this.cav ? [opts.anatomy.hull!, ...systemRoots] : [],
       // faces hidden from every lumen and from outside are sorted out (drawn only without occlusion)
       exposure: !!this.cav,
+      // sampled SDF grids the trees reference (none unless a module uses one)
+      grids: gridBuffers(),
+      // rest maps of warp nodes (none unless the trees warp the atlas into the scan's space)
+      maps: restMapSpecs(),
     };
     this.pool = new WorkerPool(opts.workers ?? defaultWorkerCount(), init, (r) => {
       this.results.push(r);
@@ -1195,7 +1236,10 @@ export class LodManager {
   private syncUnderSkin(state: AppState): void {
     if (!UNDER_SKIN.length) return;
     const A = this.anatomy, c = this.qcam;
-    const key = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('') + (this.xrayOn(state) ? 'x' : '');
+    const occ = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('');
+    // the scan skin covers the body (opaque): from outside it alone hides the under-skin layers
+    const cover = this.skinCover && !this.xrayOn(state);
+    const key = occ + (this.xrayOn(state) ? 'x' : '') + (cover ? 's' : '');
     const eff = this.view.eps / EPS_SCALE;
     const moved = Math.hypot(c.x - this.usPos[0], c.y - this.usPos[1], c.z - this.usPos[2]) > Math.max(0.5 * eff, 1e-6);
     if (key === this.usKey && !moved && this.frame - this.usFrame < 30) return;
@@ -1203,7 +1247,7 @@ export class LodManager {
     this.usFrame = this.frame;
     this.usPos[0] = c.x; this.usPos[1] = c.y; this.usPos[2] = c.z;
     let hide = false;
-    if (A.hull && !this.xrayOn(state) && key === '11111') {
+    if (A.hull && !this.xrayOn(state) && occ === '11111') {
       // (the occlusion update of this frame answered the same questions within a quarter of the
       // observer size: the hull and the lumens containing the camera)
       const o = this.occCam;
@@ -1211,6 +1255,8 @@ export class LodManager {
       else if (evalD(A.hullGeo ?? A.hull, c.x, c.y, c.z) > 0) hide = true;
       else if (this.cav) hide = this.cav.ownAt([c.x, c.y, c.z]).length > 0;
       else hide = A.lumenSystems.some((s) => evalD(s.root, c.x, c.y, c.z) < 0);
+    } else if (A.hull && cover) {
+      hide = evalD(A.hullGeo ?? A.hull, c.x, c.y, c.z) > 0;
     }
     this.usHide = hide;
     for (const i of UNDER_SKIN) this.applyVisible(i, this.wanted[i] && !hide);
@@ -1492,6 +1538,14 @@ export class LodManager {
       this.lastQcam.copy(this.qcam);
     }
 
+    // the scan skin took over from the body chunks' outer surface or gave way to them (skinCover): the depth
+    // the occlusion queries were answered against came from another occluder - forget what it hid (a
+    // "hidden" result measured behind the closed scan would keep the walls of an opening culled for up to
+    // the result's age limit after the camera entered; as the X-ray switch below)
+    if (this.skinCover !== this.lastSkinCover) {
+      this.lastSkinCover = this.skinCover;
+      this.culler.forget();
+    }
     // a still frame (see "Still frames"): the walk would decide exactly as last time
     const still = this.stillFrame(applied, effEye);
     if (still) {
@@ -1616,6 +1670,8 @@ export class LodManager {
     put(this.view.pxPerRad); put(effEye); put(this.sightVer); put(this.cav?.ready ? 1 : 0); put(this.visibleIdx.length);
     put(t.outViewErr); put(t.outViewInside); put(t.los ? 1 : 0); put(t.losErr); put(t.hiddenTriW); put(t.hardBudget);
     put(t.insideRelax); put(t.cullBack ? 1 : 0); put(t.queries ? 1 : 0); put(this.quality.pixelError); put(this.res);
+    // (the scan skin took over or gave way: the under-skin layers' visibility changes - syncUnderSkin)
+    put(this.skinCover ? 1 : 0);
     return same;
   }
 
@@ -1629,6 +1685,7 @@ export class LodManager {
       if (c.mesh.material !== mat) c.mesh.material = mat;
       const pad = this.dispVer ? this.chunkPad(c) : 0;
       c.mesh.visible = !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res, pad, this.dispOcc);
+      if (c.mesh.visible && this.coverHides(n, this.shownLayers[i])) c.mesh.visible = false;
       this.weighShown(n, this.shownLayers[i], c);
     }
     this.culler.endFrame();
@@ -1803,9 +1860,10 @@ export class LodManager {
     n.dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (test) n.inView = this.nearView(n);
     let err = screenError(s / this.res, n.dist, this.view);
+    const F = this.faceBox;
     if (!n.inView) err *= this.outView;
-    else if (n.dist > FACE_NEAR && m[0] < FACE_BOX[3] && m[0] + s > FACE_BOX[0] && m[1] < FACE_BOX[4] && m[1] + s > FACE_BOX[1]
-      && m[2] < FACE_BOX[5] && m[2] + s > FACE_BOX[2]) err *= 1 + (FACE_ERR - 1) * Math.min(1, (n.dist - FACE_NEAR) / FACE_FADE);
+    else if (n.dist > FACE_NEAR && m[0] < F[3] && m[0] + s > F[0] && m[1] < F[4] && m[1] + s > F[1]
+      && m[2] < F[5] && m[2] + s > F[2]) err *= 1 + (FACE_ERR - 1) * Math.min(1, (n.dist - FACE_NEAR) / FACE_FADE);
     return err;
   }
 
@@ -3046,7 +3104,8 @@ export class LodManager {
       // chunk in it: frustum-culled by three.js, no query (the LOD frustum is the camera's unless
       // prefetching)
       const pad = this.dispVer ? this.chunkPad(c) : 0;
-      const vis = !this.prefetching && !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res, pad, this.dispOcc);
+      const vis = (!this.prefetching && !n.inView ? this.culler.outside(c) : this.culler.test(c, this.eyeFrustum, n.size / c.res, pad, this.dispOcc))
+        && !this.coverHides(n, L);
       c.mesh.visible = vis;
       const s = n.slots[L];
       if (s.wst === vis) this.weighShown(n, L, c);

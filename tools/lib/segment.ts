@@ -68,5 +68,7 @@ export function segClear(n: CNode, s: Seg, T: number): boolean {
     case 'shell': return segClear(o.ch, s, T + o.t); // child > T + t > 0 ⇒ |child| − t > T
     case 'disp': return segClear(o.ch, s, Math.max(T, Math.abs(o.amp) * 4 + 1e-9)); // undisplaced there
     case 'neg': return false;
+    // the segment is a curve in the child's space (P): only the warp's own terms (above) can prove it
+    case 'warp': return false;
   }
 }

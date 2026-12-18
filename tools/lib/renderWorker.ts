@@ -5,6 +5,8 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { deserialize } from 'node:v8';
 import { TileRenderer, type Opts, type SceneData } from './renderCore';
+import { registerGridBuffers } from '../../src/sdf/grid';
+import { registerRestMapSpecs } from '../../src/sdf/restMap';
 
 const port = parentPort!;
 let R: TileRenderer | null = null;
@@ -13,6 +15,8 @@ const { o } = workerData as { o: Opts };
 port.on('message', (msg: { scene?: SharedArrayBuffer; tile?: [number, number, number, number]; done?: boolean }) => {
   if (msg.scene) {
     const S = deserialize(Buffer.from(msg.scene)) as SceneData;
+    registerGridBuffers(S.grids);
+    registerRestMapSpecs(S.maps);
     R = new TileRenderer(o, S);
     port.postMessage({ ready: true });
     return;

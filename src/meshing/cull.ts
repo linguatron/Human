@@ -23,13 +23,22 @@
  * Ellipsoids are approximate distances: f = k0(k0−1)/k1 with k0 = |p/r|. Since k0/k1 ∈ [rmin, rmax],
  * f lies between (k0−1)·rmin and (k0−1)·rmax, and k0 is (1/rmin)-Lipschitz — that gives their
  * interval. Outside its bounding box f ≥ gap·rmin/rmax. Other primitives are exact distances
- * (Lipschitz 1, f ≥ gap); ring-modulated / tapered tubes get their own Lipschitz bound.
+ * (Lipschitz 1, f ≥ gap); ring-modulated / tapered tubes get their own Lipschitz bound, sampled
+ * grids (sdf/grid.ts) their certified one over the query box (gridLeafLip: sdf/gridLip.ts, at most CGridExtra.L;
+ * f ≥ gap outside their box by construction).
+ *
+ * Warp nodes (sdf/restMap.ts) cull their P-space child for a P box containing M(box) (the rest map's
+ * toP) with the margin divided by σ, and scale the child's interval by σ. Their static bound: outside
+ * their S box (⊇ W(child box)) the child's gap in P is ≥ the S gap / Lip(W), so lam = σ·lam_c / Lip(W),
+ * e = σ·e_c.
  */
 import type { Box, CNode, COp, CPrim } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { primDist } from '../sdf/prims';
 import { EMPTY, FULL, type Pruned } from '../sdf/prune';
 import { marked } from '../sdf/geometry';
+import { warpInterval, warpMapOf } from '../sdf/restMap';
+import { gridLeafLip } from '../sdf/grid';
 
 export { EMPTY, FULL, type Pruned };
 
@@ -89,6 +98,7 @@ function info(n: CNode): Info {
   if (isCPrim(n)) {
     if (n.k === 'ellipsoid') f = { lam: Math.min(n.r[0], n.r[1], n.r[2]) / Math.max(n.r[0], n.r[1], n.r[2]), e: 0, L: 1 };
     else if (n.k === 'tube') f = { lam: 1, e: 0, L: tubeLipschitz(n) };
+    else if (n.k === 'grid') f = { lam: 1, e: 0, L: Math.max(1, n.L) };
     else f = { lam: 1, e: 0, L: 1 };
   } else {
     const o = n as COp;
@@ -122,6 +132,12 @@ function info(n: CNode): Info {
       case 'disp': {
         const ci = info(o.ch);
         f = { lam: ci.lam, e: ci.e + (1 - ci.lam) * Math.abs(o.amp), L: 1 };
+        break;
+      }
+      case 'warp': {
+        const ci = info(o.ch);
+        // (a local σ field: the value lies between σ·c and c, so the offset stays unscaled)
+        f = { lam: (o.s * ci.lam) / o.Li, e: warpMapOf(o).local ? ci.e : o.s * ci.e, L: 1 };
         break;
       }
       default: f = { lam: 0, e: 0, L: 1 }; // inter, neg: no bounding-box bound
@@ -231,7 +247,8 @@ function primBounds(p: CPrim, g: number): void {
     HI = d + qr;
     return;
   }
-  const R = p.k === 'tube' ? qr * info(p).L : qr;
+  // (grids: their bound over the query box, sdf/gridLip.ts — the segment from the centre stays in it)
+  const R = p.k === 'tube' ? qr * info(p).L : p.k === 'grid' ? qr * Math.max(1, gridLeafLip(p, qx0, qy0, qz0, qx1, qy1, qz1)) : qr;
   // a positive bounding-box gap is a lower bound of an exact distance; 0 (overlap) says nothing
   LO = g > 0 && g > d - R ? g : d - R;
   HI = d + R;
@@ -313,7 +330,35 @@ function recOp(o: COp, M: number, depth: number, g: number): Pruned {
       if (HI < -M) return FULL;
       return r === o.ch ? o : { ...o, ch: r };
     }
+    case 'warp': return recWarp(o, M, depth);
   }
+}
+
+/**
+ * A warp: the child culled for the P box containing M(query box) with margin M / σ (the query state is
+ * switched to that box and restored), its interval scaled by σ.
+ */
+function recWarp(o: Extract<COp, { op: 'warp' }>, M: number, depth: number): Pruned {
+  const map = warpMapOf(o);
+  if (map.identity) return wrapWarp(o, rec(o.ch, M, depth + 1));
+  const s0x = qx0, s0y = qy0, s0z = qz0, s1x = qx1, s1y = qy1, s1z = qz1, scx = cx, scy = cy, scz = cz, sr = qr;
+  const p = map.toP([qx0, qy0, qz0, qx1, qy1, qz1]);
+  setQuery(p);
+  const s = o.s;
+  const r = rec(o.ch, M / s, depth + 1);
+  qx0 = s0x; qy0 = s0y; qz0 = s0z; qx1 = s1x; qy1 = s1y; qz1 = s1z; cx = scx; cy = scy; cz = scz; qr = sr;
+  const [lo, hi] = warpInterval(map, LO, HI, s);
+  LO = lo;
+  HI = hi;
+  if (r === EMPTY || r === FULL) return r;
+  if (LO > M) return EMPTY;
+  if (HI < -M) return FULL;
+  return wrapWarp(o, r);
+}
+
+function wrapWarp(o: Extract<COp, { op: 'warp' }>, r: Pruned): Pruned {
+  if (r === EMPTY || r === FULL) return r;
+  return r === o.ch ? o : { ...o, ch: r };
 }
 
 /** The first n entries of kids equal ch (same objects, same order). */
@@ -707,10 +752,14 @@ function recThickOut(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number,
  * Returns EMPTY (> margin everywhere), FULL (< −margin everywhere) or the reduced tree.
  */
 export function cull(n: CNode, q: Box, margin: number): Pruned {
+  setQuery(q);
+  return rec(n, margin, 0);
+}
+
+function setQuery(q: Box): void {
   qx0 = q[0]; qy0 = q[1]; qz0 = q[2]; qx1 = q[3]; qy1 = q[4]; qz1 = q[5];
   cx = (qx0 + qx1) / 2; cy = (qy0 + qy1) / 2; cz = (qz0 + qz1) / 2;
   qr = 0.5 * Math.hypot(qx1 - qx0, qy1 - qy0, qz1 - qz0);
-  return rec(n, margin, 0);
 }
 
 /** Interval of the last cull() result over its box (lower, upper bound of the distance). */

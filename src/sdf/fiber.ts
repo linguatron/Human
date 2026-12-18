@@ -166,6 +166,8 @@ export function leafAxisFiber(p: Prim): CFiber | null {
       const a = frameAxis(p.m, 2);
       return a ? ringFiber(p.c, a, 0, 0, p.R) : null;
     }
+    // sampled grids (a scanned hull) have no axis of their own
+    case 'grid':
     default:
       return null;
   }
@@ -200,7 +202,7 @@ function leafLine(p: Prim): { m: V3; d: V3; w: number } | null {
       const d = a ? unit(a[0], a[1], a[2]) : null;
       return d ? { m: p.c, d, w: 2 * r[i] } : null;
     }
-    default: return null;
+    case 'grid': default: return null;
   }
 }
 

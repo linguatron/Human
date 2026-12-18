@@ -379,6 +379,17 @@ export function buildHead(): SdfNode {
   const philtrum = S.bilateral(S.capsule([0.0041, HEAD.upperLipY + 0.0095, 0.0955], [0.0031, HEAD.subnasale[1] - 0.0030, 0.0970], 0.0016, { l: 'body_face' }));
   const withPhiltrum = S.smooth(0.0028, withNose, philtrum);
   const withLips = S.smooth(0.0024, withPhiltrum, lip(true), lip(false));
-  const carve = S.union(eyeCarveL(), S.mirrorX(eyeCarveL()), mouthSlit());
-  return S.smooth(0.0006, S.subtract(withLips, carve, 0.0008), S.bilateral(caruncleL()));
+  return S.smooth(0.0006, S.subtract(withLips, headCarves(), HEAD_CARVE_K), S.bilateral(caruncleL()));
+}
+
+/** Smoothing radius of the face openings carved into the hull (buildHead; the scan hull: registry.ts). */
+export const HEAD_CARVE_K = 0.0008;
+
+/**
+ * The face openings carved into the head: both palpebral fissures with their eyeball pockets and the
+ * mouth slit. Also carved (through the rest map) into the scanned hull (scan mode, anatomy/registry.ts),
+ * so the atlas eyeballs and the oral cavity stay connected to the scan's openings.
+ */
+export function headCarves(): SdfNode {
+  return S.union(eyeCarveL(), S.mirrorX(eyeCarveL()), mouthSlit());
 }

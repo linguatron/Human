@@ -18,6 +18,7 @@ import { vesselSamples } from '../src/anatomy/modules/cardio/geom';
 import { geometryOnly } from '../src/sdf/geometry';
 import type { V3 } from '../src/sdf/types';
 import { cellField, type CellField } from './lib/cellPrune';
+import { toS } from './lib/scan';
 
 const A = buildAnatomy([respiratoryModule, skeletonModule, nervousModule]);
 const geo = (id: string) => geometryOnly(A.footprints.find((f) => f.id === id)!.node!)!;
@@ -25,7 +26,8 @@ const LUNG = geo('respiratory'), BONE = geo('skeleton'), NERVE = geo('nervous');
 /** Sign tests (evalD < 0) on the trees pruned to the 8 mm cell of each point (tests/lib/cellPrune.ts:
  *  the same sign as the whole module's tree, far smaller trees). */
 const [IN_LUNG, IN_BONE, IN_NERVE] = [LUNG, BONE, NERVE].map((n) => cellField(n));
-const inside = (f: CellField, p: V3) => f.inside(p[0], p[1], p[2]);
+// (atlas points: probed at their place in the runtime space, tests/lib/scan.ts)
+const inside = (f: CellField, p: V3) => { const q = toS(p); return f.inside(q[0], q[1], q[2]); };
 /** Wall of the 'arteries_small' lumens (cardio.ts SYSTEMS). */
 const WALL = 0.0011;
 

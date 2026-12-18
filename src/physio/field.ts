@@ -38,6 +38,8 @@ import { AORTA_LINE } from '../anatomy/modules/cardio/vessels';
 import { basis } from '../anatomy/modules/cardio/geom';
 import { ESOPHAGUS, ESOPHAGUS_R, STOMACH } from '../anatomy/modules/digestive/layout';
 import { ESO_AMP, type Drive } from './cycle';
+import type { RestMap } from '../sdf/restMap';
+import { blockK, buildRestTable, onTable, pushForward, REACH, tablePBox, tableU, type RestTable } from './restTable';
 
 // ───────────────────────────── geometry ─────────────────────────────
 
@@ -273,12 +275,77 @@ export function componentScale(c: ComponentId, D: Drive): number {
 }
 
 /**
+ * The space the field is queried in (every entry point that takes a point or a box: displace,
+ * displaceChordae, restPoint, maxDisplacementIn; index.ts physioResidual and the shader): P itself (the
+ * atlas), or the scan space S (scan mode, plan R2: physio stays defined in P) through the fitted rest map
+ * M: S → P — a vertex at y moves by the field pushed forward through the map (restTable.ts: D(y) = y* − y with
+ * M(y*) = M(y) + d_P(M(y)), one discrete M̃ for the GPU and the CPU). The field's own constants (ANCHORS,
+ * SUPPORT, F) stay in P. setRestMap(null): the atlas, exactly as before.
+ */
+let REST_MAP: RestMap | null = null;
+let REST_TABLE: RestTable | null = null;
+/** Tables built so far (a map set again keeps its table). */
+const TABLES = new WeakMap<RestMap, RestTable>();
+
+/** Query the field in the space of `map` (null: in P). The table is built on first use (≈ 0.3 s). */
+export function setRestMap(map: RestMap | null): void {
+  if (map === REST_MAP) return;
+  REST_MAP = map && !map.identity ? map : null;
+  REST_TABLE = null;
+}
+
+/** The rest map the field is queried through (null: the atlas). */
+export function restMapOf(): RestMap | null {
+  return REST_MAP;
+}
+
+/** The table of the rest map (built now if needed); null in the atlas. */
+export function restTable(): RestTable | null {
+  if (!REST_MAP) return null;
+  if (!REST_TABLE) {
+    REST_TABLE = TABLES.get(REST_MAP) ?? buildRestTable(REST_MAP, SUPPORT_ALL);
+    TABLES.set(REST_MAP, REST_TABLE);
+  }
+  return REST_TABLE;
+}
+
+/**
+ * A query box in the field's space (P): the box itself in the atlas; in the scan space a P box containing the
+ * rest points of the box's part on the table (null: nothing of it moves).
+ */
+export function fieldBox(b: Box | ArrayLike<number>): Box | ArrayLike<number> | null {
+  const T = restTable();
+  return T ? tablePBox(T, b) : b;
+}
+
+/**
+ * Bound factor of the drawn displacement over the field's in an S box (|D| ≤ k·|d|; restTable.ts blockK):
+ * 1 in the atlas; without a box, the largest anywhere.
+ */
+export function pushBound(box?: Box | ArrayLike<number>): number {
+  const T = restTable();
+  return T ? (box ? blockK(T, box, REACH) : T.k) : 1;
+}
+
+/**
  * Upper bound of |d(p)| over a box (rest space, [minX, minY, minZ, maxX, maxY, maxZ]): the sum of
  * the bounds of the components whose support meets it, scaled by their current amplitude when a
  * drive is given (0 while the animation is off). Cheap: ≤ 6 box tests.
  */
 export function maxDisplacementIn(box: Box | ArrayLike<number>, D?: Drive | null): number {
   if (D && !(D.m > 0)) return 0;
+  const T = restTable();
+  if (T) {
+    // (scan space: the rest points of the box, and the push-forward's bound)
+    const pb = tablePBox(T, box);
+    if (!pb) return 0;
+    const s = boundIn(pb, D);
+    return s > 0 ? s * blockK(T, box, REACH) : 0;
+  }
+  return boundIn(box, D);
+}
+
+function boundIn(box: Box | ArrayLike<number>, D?: Drive | null): number {
   if (!boxesMeet(box, SUPPORT_ALL)) return 0;
   let s = 0;
   for (const c of COMPONENTS) {
@@ -595,6 +662,30 @@ const VG = new Float64Array(3);
  * is inside the drawn lumen exactly when p + v is inside the rest lumen.) Writes and returns `out`.
  */
 export function displace(D: Drive, x: number, y: number, z: number, out: Float64Array | number[], glass = false): Float64Array | number[] {
+  if (REST_MAP) return mapped(D, x, y, z, out, glass ? 1 : 0);
+  return displaceP(D, x, y, z, out, glass);
+}
+
+const U0 = new Float64Array(3), G0 = new Float64Array(9);
+
+/**
+ * The scan space (restTable.ts): the field at the rest point M̃(y) = y + ũ(y), pushed forward to S. kind: 0
+ * every layer, 1 glass, 2 the chordae.
+ */
+function mapped(D: Drive, x: number, y: number, z: number, out: Float64Array | number[], kind: 0 | 1 | 2): Float64Array | number[] {
+  out[0] = 0; out[1] = 0; out[2] = 0;
+  const T = restTable()!;
+  if (!(D.m > 0) || !onTable(T, x, y, z)) return out;
+  tableU(T, x, y, z, U0, G0);
+  const px = x + U0[0], py = y + U0[1], pz = z + U0[2];
+  if (kind === 2) displaceChordaeP(D, px, py, pz, out);
+  else displaceP(D, px, py, pz, out, kind === 1);
+  pushForward(T, x, y, z, U0, G0, out);
+  return out;
+}
+
+/** displace() at a point of P. */
+function displaceP(D: Drive, x: number, y: number, z: number, out: Float64Array | number[], glass: boolean): Float64Array | number[] {
   out[0] = 0; out[1] = 0; out[2] = 0;
   if (!(D.m > 0) || !inBox(SUPPORT_ALL, x, y, z)) return out;
   if (glass && (D.so !== 0 || D.avc !== 0) && inBox(SUPPORT.valves, x, y, z)) {
@@ -619,6 +710,12 @@ export function displace(D: Drive, x: number, y: number, z: number, out: Float64
  * inflow walls the leaflets hang next to. Writes and returns `out`.
  */
 export function displaceChordae(D: Drive, x: number, y: number, z: number, out: Float64Array | number[]): Float64Array | number[] {
+  if (REST_MAP) return mapped(D, x, y, z, out, 2);
+  return displaceChordaeP(D, x, y, z, out);
+}
+
+/** displaceChordae() at a point of P. */
+function displaceChordaeP(D: Drive, x: number, y: number, z: number, out: Float64Array | number[]): Float64Array | number[] {
   out[0] = 0; out[1] = 0; out[2] = 0;
   if (!(D.m > 0) || !inBox(SUPPORT_ALL, x, y, z)) return out;
   if (D.avc !== 0 && inBox(SUPPORT.valves, x, y, z)) {
@@ -725,11 +822,14 @@ const R = new Float64Array(3), DX = new Float64Array(3);
 export function restPoint(D: Drive, x: number, y: number, z: number, out: Float64Array | number[], W: InverseWork, epoch: number, tol = 1e-11, reuse = 0.001): number {
   W.evals = 0;
   out[0] = x; out[1] = y; out[2] = z;
-  if (!(D.m > 0) || !inBox(SUPPORT_ALL, x, y, z)) {
+  // (scan space: the table's box, where anything moves, and the push-forward's bound)
+  const T = restTable();
+  const B = T ? T.box : SUPPORT_ALL;
+  if (!(D.m > 0) || !inBox(B, x, y, z)) {
     // outside every support at p: X = p unless a support reaches p from up to MAX_DISPLACEMENT away
     if (!(D.m > 0)) return 0;
-    const b = SUPPORT_ALL, M = MAX_DISPLACEMENT;
-    if (x < b[0] - M || y < b[1] - M || z < b[2] - M || x > b[3] + M || y > b[4] + M || z > b[5] + M) return 0;
+    const M = T ? MAX_DISPLACEMENT * T.k : MAX_DISPLACEMENT;
+    if (x < B[0] - M || y < B[1] - M || z < B[2] - M || x > B[3] + M || y > B[4] + M || z > B[5] + M) return 0;
   }
   displace(D, x, y, z, R); W.evals++;
   let X0 = x - R[0], X1 = y - R[1], X2 = z - R[2];

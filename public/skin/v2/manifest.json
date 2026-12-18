@@ -1,0 +1,124 @@
+{
+ "version": "v4",
+ "space": "S-space = atlas metres, x = person's left, y up, z forward; glTF axes = atlas axes, no root transform",
+ "note": "colour = sRGB base colour, de-lit (v3/tex/color_v3_4096.png: v2 de-lighting with soft region memberships - no step at the arm/torso boundary, the pale left shoulder patch gone; baked photo highlights at the inner canthi retouched); normal = tangent space, OpenGL convention (three.js default, flipY = false), decoded with the GLB vertex tangents; orm = R occlusion (~1), G roughness, B metallic; mask = R8 surface classes, value = 32 x class index, feathered and sampled linearly by the app (scanSkin.ts maskFromClasses). All textures use TEXCOORD_0. The meshes are open at the inner ends of the opening collars (eyes, nostrils, ear canals, mouth); the watertight hull for the SDF is skin_assets/v2/hull/. v3 geometry = v2 positions/UVs/indices with smoothed vertex normals (umbrella x3) and re-derived tangents; normal maps re-baked from the object-space normals with a UV-chart-aware median + Gaussian filter (no scratches from noisy LOD normals and sliver triangles). v4 textures (skin_assets/v4): colour = v3 levelled across the UV chart seams (skin-skin and lips-lips pairs, offsets clamped to 0.2 log units, real features over 0.3 left alone); tangent-space normal maps faded to flat over a 2.5-9 texel band (at 4K) along the UV chart borders, where the bake was unreliable (no ragged polygon edges in macro views at the cheek, the nasal ala and the inner canthi). Geometry, ORM and mask = v3.",
+ "mask_classes": {
+  "0": "skin",
+  "32": "lips",
+  "64": "hair",
+  "96": "briefs",
+  "128": "nails",
+  "160": "eye",
+  "192": "brows"
+ },
+ "tiers": {
+  "hi": {
+   "files": {
+    "glb": "skin_hi.glb",
+    "color": "tex/color_2048.webp",
+    "color_jpg": "tex/color_2048.jpg",
+    "normal": "tex/normal_hi_2048.png",
+    "normal_webp": "tex/normal_hi_2048.webp",
+    "orm": "tex/orm_2048.webp",
+    "orm_jpg": "tex/orm_2048.jpg",
+    "mask": "tex/mask_2048.png"
+   },
+   "alternatives": {
+    "color": "tex/color_4096.webp",
+    "normal": "tex/normal_hi_4096.png"
+   },
+   "bytes": {
+    "glb": 2788428,
+    "color": 242376,
+    "color_jpg": 452412,
+    "normal": 3153972,
+    "normal_webp": 328364,
+    "orm": 145014,
+    "orm_jpg": 277159,
+    "mask": 20939
+   },
+   "triangles": 299798,
+   "vertices": 170335,
+   "clusters": 93,
+   "download_bytes_png_normal": 6350729,
+   "download_bytes_webp_normal": 3525121,
+   "vram_bytes": {
+    "textures_rgba8_mips": 89478485,
+    "geometry": 7249604,
+    "total": 96728089
+   }
+  },
+  "mobile": {
+   "files": {
+    "glb": "skin_mobile.glb",
+    "color": "tex/color_2048.webp",
+    "color_jpg": "tex/color_2048.jpg",
+    "normal": "tex/normal_mobile_2048.png",
+    "normal_webp": "tex/normal_mobile_2048.webp",
+    "orm": "tex/orm_2048.webp",
+    "orm_jpg": "tex/orm_2048.jpg",
+    "mask": "tex/mask_2048.png"
+   },
+   "alternatives": {
+    "orm": "tex/orm_1024.webp",
+    "mask": "tex/mask_1024.png"
+   },
+   "bytes": {
+    "glb": 1341716,
+    "color": 242376,
+    "color_jpg": 452412,
+    "normal": 3082290,
+    "normal_webp": 321904,
+    "orm": 145014,
+    "orm_jpg": 277159,
+    "mask": 20939
+   },
+   "triangles": 119774,
+   "vertices": 72852,
+   "clusters": 85,
+   "download_bytes_png_normal": 4832335,
+   "download_bytes_webp_normal": 2071949,
+   "vram_bytes": {
+    "textures_rgba8_mips": 89478485,
+    "geometry": 3049940,
+    "total": 92528425
+   }
+  },
+  "first": {
+   "files": {
+    "glb": "skin_first.glb",
+    "color": "tex/color_1024.webp",
+    "color_jpg": "tex/color_1024.jpg",
+    "normal": "tex/normal_first_1024.png",
+    "normal_webp": "tex/normal_first_1024.webp",
+    "orm": "tex/orm_1024.webp",
+    "orm_jpg": "tex/orm_1024.jpg",
+    "mask": "tex/mask_1024.png"
+   },
+   "alternatives": {
+    "color": "tex/color_2048.webp",
+    "mask": "tex/mask_2048.png"
+   },
+   "bytes": {
+    "glb": 471208,
+    "color": 101690,
+    "color_jpg": 166854,
+    "normal": 1146401,
+    "normal_webp": 153808,
+    "orm": 58212,
+    "orm_jpg": 104713,
+    "mask": 8490
+   },
+   "triangles": 29906,
+   "vertices": 21283,
+   "clusters": 77,
+   "download_bytes_png_normal": 1786001,
+   "download_bytes_webp_normal": 793408,
+   "vram_bytes": {
+    "textures_rgba8_mips": 22369621,
+    "geometry": 690308,
+    "total": 23059929
+   }
+  }
+ }
+}

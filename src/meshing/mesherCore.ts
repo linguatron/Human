@@ -9,6 +9,8 @@ import { ChunkMesher } from './chunkMesher';
 import { INNER_GROW_CLIP } from './thicken';
 import type { FromWorker, LayerResult, MeshRequest, ToWorker } from './protocol';
 import { transferables } from './protocol';
+import { registerGridBuffers } from '../sdf/grid';
+import { registerRestMapSpecs } from '../sdf/restMap';
 
 export type Post = (msg: FromWorker, transfer: Transferable[]) => void;
 export type Schedule = (task: () => void) => void;
@@ -59,6 +61,9 @@ export function createMesherCore(post: Post, schedule: Schedule): (msg: ToWorker
   return (msg: ToWorker): void => {
     switch (msg.type) {
       case 'init':
+        // grids first: the trees reference them by id (idempotent in the in-thread fallback)
+        registerGridBuffers(msg.grids);
+        registerRestMapSpecs(msg.maps);
         mesher = new ChunkMesher(
           msg.tissueChannels, msg.tissuePatterns, msg.minThickness ?? 0, msg.hull ?? null, msg.inflateCells ?? 0, msg.occFields ?? [],
           msg.exposure ?? false,

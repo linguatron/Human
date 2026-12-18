@@ -5,6 +5,8 @@
 import type { CNode, COp, CPrim, V3 } from './types';
 import { isCPrim } from './types';
 import { primDist, dispValue, ringShape } from './prims';
+import { gridDist, gridLid, type CGrid } from './grid';
+import { warpAtLeast, warpMapOf, type RestMap } from './restMap';
 import { lowerBound, atLeast, cullBound, chainDrop, slopeOf, TERM } from './bounds';
 
 /*
@@ -55,6 +57,15 @@ import { lowerBound, atLeast, cullBound, chainDrop, slopeOf, TERM } from './boun
  * and tissue / label ids, so a later change would give STALE DISTANCES, not only weaker culling.
  * Change a tree only before its first query (as registry.ts simplifyIntersections does), or build new
  * nodes (compile(), prune(), thicken / inflate do).
+ *
+ * Grid leaves (sdf/grid.ts) have point-dependent labels: walkInfo / info ask gridLid() for their label
+ * id instead of the leaf's constant one (the tissue stays constant). Their distance is gridDist() in
+ * both forms (the GRID twin calls it directly).
+ *
+ * Warp nodes (sdf/restMap.ts) evaluate their P-space child at M(x) (double precision) and scale it by
+ * σ (o.s): σ·child(M(x)); tissue and label are the child's at M(x). evalBelow / atLeast pass the
+ * child the threshold t with fl(σ·t) ≥ cap (restMap.ts warpThreshold). The identity map gives the
+ * child's value bit for bit (M(x) = x, σ = 1, t = cap).
  */
 
 // ───────────────────────── object walk ─────────────────────────
@@ -102,8 +113,17 @@ function walkD(n: CNode, x: number, y: number, z: number): number {
       if (Math.abs(d) > Math.abs(n.amp) * 4 + 1e-9) return d;
       return d - n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed);
     }
+    case 'warp': {
+      const m = warpMapOf(n);
+      m.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      return m.scale(x, y, z, walkD(n.ch, px, py, pz), n.s);
+    }
   }
 }
+
+/** Scratch for M(x) (read into locals before recursing). */
+const WP = new Float64Array(3);
 
 /*
  * Hard unions (min is exactly order-independent): visit children nearest-first by their lower bound
@@ -174,6 +194,13 @@ function walkBelow(n: CNode, x: number, y: number, z: number, cap: number): numb
       const b = -walkD(b0, x, y, z);
       return n.k > 0 ? smax(a, b, n.k) : Math.max(a, b);
     }
+    case 'warp': {
+      // value < cap needs child < warpAtLeast(cap); a child "not below" that gives a value ≥ cap
+      const m = warpMapOf(n);
+      m.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      return m.scale(x, y, z, walkBelow(n.ch, px, py, pz, warpAtLeast(m, cap, n.s)), n.s);
+    }
     default: return walkD(n, x, y, z);
   }
 }
@@ -201,7 +228,7 @@ function walkInfo(n: CNode, x: number, y: number, z: number, out: Info, keepInsi
   if (isCPrim(n)) {
     out.d = primDist(n, x, y, z);
     out.tid = (n as CPrim).tid;
-    out.lid = (n as CPrim).lid;
+    out.lid = n.k === 'grid' ? gridLid(n, x, y, z) : (n as CPrim).lid;
     return out;
   }
   switch (n.op) {
@@ -259,15 +286,25 @@ function walkInfo(n: CNode, x: number, y: number, z: number, out: Info, keepInsi
       out.d -= n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed);
       return out;
     }
+    case 'warp': {
+      const m = warpMapOf(n);
+      m.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      walkInfo(n.ch, px, py, pz, out, keepInside);
+      out.d = m.scale(x, y, z, out.d, n.s);
+      return out;
+    }
   }
 }
 
 // ───────────────────────── twins ─────────────────────────
 
 const SPHERE = 0, ELLIPSOID = 1, ELLIPSOID_M = 2, CAPSULE = 3, CONE = 4, BOX = 5, BOX_M = 6, TUBE = 7, PLANE = 8;
+/** Sampled grids (sdf/grid.ts gridDist; point-dependent labels: gridLid). */
+const GRID = 9;
 /** Other primitives (torus, arc, cylinder, unknown or unusual data): prims.ts primDist. */
-const PRIM_OTHER = 9;
-const UNION = 10, INTER = 11, SUB = 12, SHELL = 13, OFFSET = 14, NEG = 15, DISP = 16, OP_OTHER = 17;
+const PRIM_OTHER = 10;
+const UNION = 11, INTER = 12, SUB = 13, SHELL = 14, OFFSET = 15, NEG = 16, DISP = 17, WARP = 18, OP_OTHER = 19;
 /** First parameter slot of a primitive's numbers (0…5: its box, 6: its culling slope). */
 const P = 7;
 /** Numbers per tube segment: a (3), b − a (3), |b − a|², r0, r1 − r0, s0 + len0, len1 − len0. */
@@ -282,7 +319,7 @@ class Ev {
   readonly prim: boolean;
   /** Primitives: box, slope, parameters and constants (see buildPrim); operators: NO_F. */
   readonly f: Float64Array;
-  /** Operator parameter: k (union, inter, sub), t (shell), r (offset), the displacement cut-off (disp). */
+  /** Operator parameter: k (union, inter, sub), t (shell), r (offset), the displacement cut-off (disp), σ (warp). */
   readonly k: number;
   /** Union: the smooth chain's drop chainDrop(n)·k (atLeast); disp: |amp|. */
   readonly k2: number;
@@ -298,6 +335,8 @@ class Ev {
   readonly ch: (Ev | null)[];
   /** Static culling terms of an operator (bounds.ts cullBound, cached on the node too), on first use. */
   cb: Float64Array | null;
+  /** Warp: its rest map (sdf/restMap.ts). */
+  wm: RestMap | null;
   constructor(
     src: CNode, op: number, f: Float64Array, k: number, k2: number, n: number,
     hard: boolean, tid: number, lid: number, keep: boolean,
@@ -315,6 +354,7 @@ class Ev {
     this.keep = keep;
     this.ch = n ? new Array<Ev | null>(n).fill(null) : NO_EV;
     this.cb = null;
+    this.wm = null;
   }
 }
 
@@ -357,6 +397,12 @@ function buildOp(o: COp, keep: boolean): Ev {
     case 'neg': return new Ev(o, NEG, NO_F, 0, 0, 1, false, 0, 0, keep);
     // the displacement cut-off (evalD) and the bound's |amp| (atLeast)
     case 'disp': return new Ev(o, DISP, NO_F, Math.abs(o.amp) * 4 + 1e-9, Math.abs(o.amp), 1, false, 0, 0, keep);
+    // σ and the rest map
+    case 'warp': {
+      const e = new Ev(o, WARP, NO_F, o.s, 0, 1, false, 0, 0, keep);
+      e.wm = warpMapOf(o);
+      return e;
+    }
     default: return new Ev(o, OP_OTHER, NO_F, 0, 0, 0, false, 0, 0, keep);
   }
 }
@@ -452,6 +498,10 @@ function buildPrim(p: CPrim): Ev {
       f = primNumbers(p, 4);
       f[P] = p.n[0]; f[P + 1] = p.n[1]; f[P + 2] = p.n[2]; f[P + 3] = p.o;
       break;
+    case 'grid':
+      op = GRID;
+      f = primNumbers(p, 0);
+      break;
   }
   if (op === PRIM_OTHER) f = primNumbers(p, 0);
   return new Ev(p, op, f, 0, 0, 0, false, p.tid, p.lid, true);
@@ -500,6 +550,12 @@ function atLeastE(e: Ev, x: number, y: number, z: number, T: number): boolean {
     case SUB: return atLeastE(ch[0] ?? kid(e, 0), x, y, z, T);
     case OFFSET: case SHELL: return atLeastE(ch[0] ?? kid(e, 0), x, y, z, T + e.k);
     case DISP: return atLeastE(ch[0] ?? kid(e, 0), x, y, z, T + e.k2);
+    case WARP: {
+      // value ≥ T wherever child ≥ warpAtLeast(T) (rounding included)
+      e.wm!.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      return atLeastE(ch[0] ?? kid(e, 0), px, py, pz, warpAtLeast(e.wm!, T, e.k));
+    }
     default: return false; // neg: no bound
   }
 }
@@ -588,6 +644,7 @@ function ev(e: Ev, x: number, y: number, z: number): number {
       return best;
     }
     case PLANE: return x * f[7] + y * f[8] + z * f[9] - f[10];
+    case GRID: return gridDist(e.src as CGrid, x, y, z);
     case PRIM_OTHER: return primDist(e.src as CPrim, x, y, z);
     // ── operators ──
     case UNION: {
@@ -639,6 +696,11 @@ function ev(e: Ev, x: number, y: number, z: number): number {
       if (Math.abs(d) > e.k) return d;
       const s = e.src as Extract<COp, { op: 'disp' }>;
       return d - s.amp * dispValue(s.fn, x, y, z, s.freq, s.axis[0], s.axis[1], s.axis[2], s.seed);
+    }
+    case WARP: {
+      e.wm!.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      return e.wm!.scale(x, y, z, ev(ch[0] ?? kid(e, 0), px, py, pz), e.k);
     }
     default: return undefined as unknown as number; // unknown operator
   }
@@ -705,6 +767,11 @@ function below(e: Ev, x: number, y: number, z: number, cap: number): number {
       const b = -ev(b0, x, y, z);
       return k > 0 ? smax(a, b, k) : Math.max(a, b);
     }
+    case WARP: {
+      e.wm!.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      return e.wm!.scale(x, y, z, below(ch[0] ?? kid(e, 0), px, py, pz, warpAtLeast(e.wm!, cap, e.k)), e.k);
+    }
     default: return ev(e, x, y, z);
   }
 }
@@ -732,7 +799,7 @@ function info(e: Ev, x: number, y: number, z: number, out: Info, keepInside: boo
   if (e.prim) {
     out.d = ev(e, x, y, z);
     out.tid = e.tid;
-    out.lid = e.lid;
+    out.lid = e.op === GRID ? gridLid(e.src as CGrid, x, y, z) : e.lid;
     return out;
   }
   const ch = e.ch, n = e.n;
@@ -791,6 +858,13 @@ function info(e: Ev, x: number, y: number, z: number, out: Info, keepInside: boo
       if (Math.abs(out.d) > e.k) return out;
       const s = e.src as Extract<COp, { op: 'disp' }>;
       out.d -= s.amp * dispValue(s.fn, x, y, z, s.freq, s.axis[0], s.axis[1], s.axis[2], s.seed);
+      return out;
+    }
+    case WARP: {
+      e.wm!.apply(x, y, z, WP, 0);
+      const px = WP[0], py = WP[1], pz = WP[2];
+      info(ch[0] ?? kid(e, 0), px, py, pz, out, keepInside);
+      out.d = e.wm!.scale(x, y, z, out.d, e.k);
       return out;
     }
     default: return undefined as unknown as Info; // unknown operator

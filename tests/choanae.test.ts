@@ -24,9 +24,11 @@ import { CHOANA } from '../src/anatomy/modules/respiratory/nose';
 import { prune } from '../src/sdf/prune';
 import type { Box, CNode } from '../src/sdf/types';
 import { cellField } from './lib/cellPrune';
+import { toS, boxToS } from './lib/scan';
 
 const A = buildAnatomy([bodyModule, respiratoryModule, skeletonModule, nervousModule]);
-const BOX: Box = [-0.03, 1.57, 0.0, 0.03, 1.64, 0.06];
+// (atlas boxes and probes: their place in the runtime space, tests/lib/scan.ts)
+const BOX: Box = boxToS([-0.03, 1.57, 0.0, 0.03, 1.64, 0.06]);
 const local = (n: CNode | null | undefined): CNode => {
   const p = prune(n!, BOX, 0.004);
   if (typeof p === 'string') throw new Error(`pruned to ${p}`);
@@ -37,8 +39,8 @@ const bone = local(A.layers.skeleton.geo ?? A.layers.skeleton.root);
 // (sign tests on the trees pruned to the 8 mm cell of each point, tests/lib/cellPrune.ts: the same sign,
 // far smaller trees)
 const lumIn = cellField(lumens), boneIn = cellField(bone);
-const lum = (x: number, y: number, z: number) => lumIn.inside(x, y, z);
-const isBone = (x: number, y: number, z: number) => boneIn.inside(x, y, z);
+const lum = (x: number, y: number, z: number) => { const q = toS([x, y, z]); return lumIn.inside(q[0], q[1], q[2]); };
+const isBone = (x: number, y: number, z: number) => { const q = toS([x, y, z]); return boneIn.inside(q[0], q[1], q[2]); };
 const ZM = (CHOANA.frontZ + CHOANA.cavityEnd) / 2;
 const mm = (v: number) => (v * 1000).toFixed(1);
 

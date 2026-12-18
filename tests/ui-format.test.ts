@@ -15,6 +15,7 @@ import {
   BODY_BOUNDS, MAP_VIEWS, bodyFitScale, bodyShapes, computeWindows, lerpWindow, limbShapes, organShapes,
   shapePath, toPixels, type MapView, type PanelRect,
 } from '../src/ui/silhouette';
+import { simplifyLoop, traceOutlines } from '../src/ui/scanSilhouette';
 
 const N = ' ';
 
@@ -303,6 +304,43 @@ describe('mini-map geometry', () => {
       expect(y).toBeGreaterThan(panels[v].y);
       expect(y).toBeLessThan(panels[v].y + panels[v].h);
     }
+  });
+
+  it('traces outlines of an occupancy image: outer loops counter-clockwise, holes clockwise', () => {
+    // a ring (outer radius 20, inner 8 pixels) and a separate square
+    const nu = 70, nv = 50, step = 0.01, occ = new Uint8Array(nu * nv);
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+      const r = Math.hypot(i - 24, j - 24);
+      if ((r <= 20 && r >= 8) || (i >= 52 && i <= 62 && j >= 10 && j <= 20)) occ[i + nu * j] = 1;
+    }
+    const loops = traceOutlines(occ, nu, nv, 0, 0, step);
+    expect(loops.length).toBe(3);
+    const area = (l: [number, number][]) => l.reduce((a, p, k) => { const q = l[(k + 1) % l.length]; return a + (p[0] * q[1] - q[0] * p[1]) / 2; }, 0);
+    const areas = loops.map(area).sort((a, b) => a - b);
+    // the hole (clockwise: negative), the square, the ring's outer edge (pixel areas within a pixel's rim)
+    expect(areas[0]).toBeLessThan(0);
+    expect(-areas[0]).toBeGreaterThan(Math.PI * 7.5 ** 2 * step * step * 0.8);
+    expect(areas[1]).toBeCloseTo(11 * 11 * step * step, 3);
+    expect(areas[2]).toBeGreaterThan(Math.PI * 19.5 ** 2 * step * step * 0.95);
+    // simplification keeps the outline within its tolerance with far fewer points
+    const outer = loops.find((l) => area(l) === areas[2])!;
+    const simple = simplifyLoop(outer, step * 0.3);
+    expect(simple.length).toBeLessThan(outer.length / 2);
+    expect(Math.abs(area(simple) - areas[2])).toBeLessThan(areas[2] * 0.02);
+  });
+
+  it('windows fit other body bounds (the scan\'s) too', () => {
+    const bounds = { front: { u0: -0.33, u1: 0.33, v0: -0.01, v1: 1.73 }, side: { u0: -0.16, u1: 0.17, v0: -0.01, v1: 1.73 } };
+    const w = computeWindows('full', panels, null, bounds);
+    for (const v of MAP_VIEWS) {
+      const B = bounds[v], P = panels[v];
+      const tl = toPixels(w[v], P, [B.u0, B.v1]), br = toPixels(w[v], P, [B.u1, B.v0]);
+      expect(tl[0]).toBeGreaterThanOrEqual(P.x - 1e-6);
+      expect(tl[1]).toBeGreaterThanOrEqual(P.y - 1e-6);
+      expect(br[0]).toBeLessThanOrEqual(P.x + P.w + 1e-6);
+      expect(br[1]).toBeLessThanOrEqual(P.y + P.h + 1e-6);
+    }
+    expect(w.front.s).toBeCloseTo(bodyFitScale(panels, bounds), 9);
   });
 
   it('window interpolation hits both ends', () => {

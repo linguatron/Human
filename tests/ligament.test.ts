@@ -16,6 +16,7 @@ import { ligamentumArteriosum } from '../src/anatomy/modules/cardio';
 import { geometryOnly } from '../src/sdf/geometry';
 import { evalD } from '../src/sdf/evalScalar';
 import type { V3 } from '../src/sdf/types';
+import { toS } from './lib/scan';
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
@@ -62,7 +63,8 @@ describe('ligamentum arteriosum', () => {
     for (let s = 0; s <= l + 1e-9; s += 0.0005) {
       for (let k = 0; k < 16; k++) {
         const th = (2 * Math.PI * k) / 16, rr = L.r + 0.0005;
-        const p: V3 = [0, 1, 2].map((c) => L.a[c] + t[c] * s + (e1[c] * Math.cos(th) + e2[c] * Math.sin(th)) * rr) as V3;
+        // (an atlas point: probed at its place in the runtime space, tests/lib/scan.ts)
+        const p = toS([0, 1, 2].map((c) => L.a[c] + t[c] * s + (e1[c] * Math.cos(th) + e2[c] * Math.sin(th)) * rr));
         for (const n of nodes) if (evalD(n, p[0], p[1], p[2]) < 0) hits++;
       }
     }

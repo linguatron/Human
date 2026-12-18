@@ -3,6 +3,7 @@
  * Shared by the main-thread evaluator, the worker batch evaluator and the CPU tools.
  */
 import type { CPrim } from './types';
+import { gridDist } from './grid';
 
 // ───────── noise ─────────
 function hash3(ix: number, iy: number, iz: number, seed: number): number {
@@ -49,7 +50,8 @@ export const ringShape = (s: number): number => 0.5 + 0.5 * Math.cos(6.283185307
 /**
  * Distance from point to compiled primitive.
  * `conservative` = true returns a value that is a true lower bound outside / upper bound inside
- * (only differs for ellipsoids) — used for pruning decisions.
+ * (only differs for ellipsoids) — used for pruning decisions. Grids (sdf/grid.ts) are lower bounds
+ * of their baked distance everywhere; pruning uses their certified Lipschitz bound (CGridExtra.L).
  */
 export function primDist(p: CPrim, x: number, y: number, z: number, conservative = false): number {
   switch (p.k) {
@@ -166,6 +168,7 @@ export function primDist(p: CPrim, x: number, y: number, z: number, conservative
       return best;
     }
     case 'plane': return x * p.n[0] + y * p.n[1] + z * p.n[2] - p.o;
+    case 'grid': return gridDist(p, x, y, z);
   }
 }
 

@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { bindLightUniforms, ChunkPatcher, LIGHTS_PARS_SCALE_FREE, LIGHT_PATCH_OK, patchVertexLogDepth, warnMissing } from '../render/shaderUtil';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from '../render/cavity';
 // physiology animation: instances placed on the rest anatomy move with the tissue (d at their origin)
-import { PHYSIO_VERT_INSTANCED, PHYSIO_VERT_PARS } from '../physio/glsl';
+import { PHYSIO_VERT_INSTANCED, physioVertPars } from '../physio/glsl';
 import { PHYSIO_UNIFORMS } from '../physio/uniforms';
 
 /** Subtle wet rim highlight so cells read as soft, moist bodies even in flat lamp light. */
@@ -32,7 +32,7 @@ export function createMicroMaterial(open: boolean): THREE.MeshStandardMaterial {
     Object.assign(shader.uniforms, CAVITY_UNIFORMS, PHYSIO_UNIFORMS);
     const v = new ChunkPatcher(shader.vertexShader);
     const f = new ChunkPatcher(shader.fragmentShader);
-    v.after('common', CAVITY_VERT_PARS + PHYSIO_VERT_PARS);
+    v.after('common', CAVITY_VERT_PARS + physioVertPars());
     v.after('project_vertex', PHYSIO_VERT_INSTANCED + CAVITY_VERT_MAIN);
     f.after('common', CAVITY_FRAG_PARS);
     f.replace('lights_pars_begin', LIGHTS_PARS_SCALE_FREE);

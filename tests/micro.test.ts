@@ -13,6 +13,7 @@ import type { V3 } from '../src/sdf/types';
 import * as S from '../src/sdf/build';
 import { buildAnatomy } from '../src/anatomy/registry';
 import type { AnatomyModule } from '../src/anatomy/types';
+import { PROCEDURAL } from './lib/scan';
 
 // ── synthetic anatomy: gut tube (villi), artery (rbc), airway (cilia) inside a skin box ──
 const GUT_Y = 1.0, ART_Y = 1.2, AIR_Y = 0.8;
@@ -38,7 +39,8 @@ const testModule: AnatomyModule = {
 };
 
 function buildTestAnatomy() {
-  return buildAnatomy([testModule]);
+  // (a synthetic anatomy: the procedural space also in the scan test mode)
+  return buildAnatomy([testModule], PROCEDURAL);
 }
 
 const norm = (v: number[]): V3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };

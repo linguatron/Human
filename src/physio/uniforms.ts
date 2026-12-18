@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { PH_ANCHORS, PH_BOXES } from './glsl';
+import type { RestTable } from './restTable';
 
 export interface PhysioUniforms {
   [key: string]: { value: unknown };
@@ -20,6 +21,12 @@ export interface PhysioUniforms {
   uPhP: { value: THREE.Vector3[] };
   /** Support boxes − reference (min, max per component; 0 = union). */
   uPhBox: { value: THREE.Vector3[] };
+  /** Scan space (define PHYSIO_MAP): the rest map's table ũ − c (restTable.ts; RGBA16F, texelFetch only). */
+  uPhMapT: { value: THREE.Data3DTexture | null };
+  /** Scan space: the reference point in the table's node coordinates ((ref − o) / h), and 1 / h. */
+  uPhMapO: { value: THREE.Vector4 };
+  /** Scan space: the table's constant c (m). */
+  uPhMapC: { value: THREE.Vector3 };
 }
 
 export const PHYSIO_UNIFORMS: PhysioUniforms = {
@@ -29,4 +36,30 @@ export const PHYSIO_UNIFORMS: PhysioUniforms = {
   uPhRef: { value: new THREE.Vector3() },
   uPhP: { value: Array.from({ length: PH_ANCHORS }, () => new THREE.Vector3()) },
   uPhBox: { value: Array.from({ length: PH_BOXES }, () => new THREE.Vector3()) },
+  uPhMapT: { value: null },
+  uPhMapO: { value: new THREE.Vector4() },
+  uPhMapC: { value: new THREE.Vector3() },
 };
+
+let mapTable: RestTable | null = null;
+
+/** Upload the rest map's table (once per table; the previous texture is released). */
+export function setMapTexture(T: RestTable | null): void {
+  if (T === mapTable) return;
+  mapTable = T;
+  const U = PHYSIO_UNIFORMS;
+  U.uPhMapT.value?.dispose();
+  U.uPhMapT.value = null;
+  if (!T) return;
+  const tex = new THREE.Data3DTexture(T.half, T.n[0], T.n[1], T.n[2]);
+  tex.format = THREE.RGBAFormat;
+  tex.type = THREE.HalfFloatType;
+  tex.internalFormat = 'RGBA16F';
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  U.uPhMapT.value = tex;
+  U.uPhMapC.value.set(T.c[0], T.c[1], T.c[2]);
+}

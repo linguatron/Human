@@ -16,6 +16,8 @@ import { MAX_TEXT_HINTS, QuizRound, type AnswerRecord, type Outcome } from './ro
 import { BestStore, type BestScore } from './scores';
 import { surveyTask, type SurveyResult, type SurveyView } from './survey';
 import type { FromSurvey, ToSurvey } from './survey.worker';
+import { gridBuffers } from '../sdf/grid';
+import { restMapSpecs } from '../sdf/restMap';
 
 /** The HUD must name the target this long (s) before a «Найди» question counts as found. */
 export const FIND_DWELL = 0.45;
@@ -178,6 +180,8 @@ export class QuizSession {
         const pois = this.host.pois.map((p) => ({ ...p }));
         w.postMessage({
           type: 'run', anatomy: { layers, hull: A.hull, hullGeo: A.hullGeo, lumens: A.lumens, labels, paths: A.paths }, pois,
+          grids: gridBuffers(),
+          maps: restMapSpecs(),
         } satisfies ToSurvey);
         this.worker = w;
         return;

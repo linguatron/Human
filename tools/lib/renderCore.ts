@@ -21,6 +21,8 @@
  */
 import type { CNode, V3 } from '../../src/sdf/types';
 import type { LayerId } from '../../src/anatomy/types';
+import type { GridBuffer } from '../../src/sdf/grid';
+import type { RestMapSpec } from '../../src/sdf/restMap';
 import { evalD, evalInfo } from '../../src/sdf/evalScalar';
 import { CellTrees, EMPTY, FULL, type Pruned } from './cells';
 import { segClear } from './segment';
@@ -56,6 +58,10 @@ export interface SceneData {
   lumens: CNode | null;
   /** Tissue colours (#rrggbb) by tissue id. */
   colors: string[];
+  /** Sampled SDF grids the trees reference by id (src/sdf/grid.ts), registered by each worker first. */
+  grids?: GridBuffer[];
+  /** Rest maps of the trees' warp nodes (src/sdf/restMap.ts), registered with the grids. */
+  maps?: RestMapSpec[];
 }
 
 export const VIEWS: Record<string, { dir: V3; up: V3 }> = {

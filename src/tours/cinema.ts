@@ -71,6 +71,12 @@ export interface CinemaParams {
   levelTau: number;
   levelRate: number;
   levelRamp: number;
+  /**
+   * Round the sharp corners of the joined track (roundCorners). Off in the atlas: its tracks have no such
+   * corners and stay exactly as they were; the scan mode turns it on (setCinemaRoundCorners: its legs are
+   * mapped to S, where two legs can meet with a jog).
+   */
+  roundCorners: boolean;
 }
 
 export const DEFAULT_CINEMA: Readonly<CinemaParams> = Object.freeze({
@@ -97,7 +103,14 @@ export const DEFAULT_CINEMA: Readonly<CinemaParams> = Object.freeze({
   levelTau: 1.2,
   levelRate: 0.45,
   levelRamp: 0.5,
+  roundCorners: false,
 });
+
+/** The process-wide default of CinemaParams.roundCorners (app/scanSpace.ts mapAppToScan turns it on). */
+let roundDefault = false;
+export function setCinemaRoundCorners(on: boolean): void {
+  roundDefault = on;
+}
 
 /** A point of the track with a view target: a stop (held) or the opening shot (passed through). */
 export interface CinemaMark {
@@ -172,7 +185,7 @@ function pointPiece(poi: Poi, stop: RouteStop | null): Piece {
  * CinemaError where a link between two legs cannot be flown (a wall in the way).
  */
 export function planCinema(route: Route, free: Free, opening: Poi | null = null, params: Partial<CinemaParams> = {}): CinemaTrack {
-  const P = { ...DEFAULT_CINEMA, ...params };
+  const P = { ...DEFAULT_CINEMA, roundCorners: roundDefault, ...params };
   const rawSize = (p: V3) => {
     const f = free(p[0], p[1], p[2]);
     return Math.min(P.maxScale, Math.max(P.minScale, P.autoFill * (Number.isFinite(f) && f > 0 ? f : P.minScale / P.autoFill)));
@@ -292,6 +305,8 @@ export function planCinema(route: Route, free: Free, opening: Poi | null = null,
     throw new CinemaError(`нет свободного пути между ${p0.map((x) => x.toFixed(4)).join(',')} и ${p1.map((x) => x.toFixed(4)).join(',')}`);
   }
 
+  if (P.roundCorners) roundCorners(pos, scale, free, P.radius);
+
   // ── sizes over the whole track: at most sizeRate × the distance of change (backward: shrink before a
   // narrowing of the next leg too; forward: grow gently after one). Only ever smaller: the fit only improves.
   const n0 = scale.length;
@@ -371,6 +386,53 @@ export function planCinema(route: Route, free: Free, opening: Poi | null = null,
     pos: Float64Array.from(Q), scale: Float64Array.from(S), u, pace: W, opt: U0, count,
     marks: ms.map((m) => ({ ...m, u: u[m.i] })), endDir: [...last.endDir] as V3, minFit,
   };
+}
+
+/**
+ * Rounds the sharp corners of the joined track in place (samples where it turns by more than CORNER between
+ * two segments): a hairpin at a teleport point passed between two legs that meet it from the same side, or
+ * the small back-and-forth jog where two legs end and start a few hundredths of a size apart (legs mapped to
+ * the scan space, scan mode). The camera moves linearly between samples, so at such a corner the chord of one
+ * frame is shorter than its path and the speed seen jumps (cinema-calm, tests/cinema.test.ts). Laplacian
+ * passes on the corner samples and their neighbours only (a fillet a few samples wide); a sample is moved
+ * only where the collision sphere still fits (free > 1.02 · radius · size). A track without such corners is
+ * left as it is.
+ */
+function roundCorners(pos: number[], scale: number[], free: Free, radius: number): void {
+  const n = scale.length;
+  if (n < 3) return;
+  const CORNER = (25 * Math.PI) / 180;
+  const turn = (i: number): number => {
+    const a = 3 * i;
+    const ux = pos[a] - pos[a - 3], uy = pos[a + 1] - pos[a - 2], uz = pos[a + 2] - pos[a - 1];
+    const vx = pos[a + 3] - pos[a], vy = pos[a + 4] - pos[a + 1], vz = pos[a + 5] - pos[a + 2];
+    const lu = Math.hypot(ux, uy, uz), lv = Math.hypot(vx, vy, vz);
+    if (!(lu > 0 && lv > 0)) return 0;
+    return Math.acos(Math.max(-1, Math.min(1, (ux * vx + uy * vy + uz * vz) / (lu * lv))));
+  };
+  // the samples to smooth: within 6 samples of a sharp corner (grown as the corner spreads)
+  const active = new Uint8Array(n);
+  let any = false;
+  for (let i = 1; i < n - 1; i++) if (turn(i) > CORNER) { any = true; for (let j = Math.max(1, i - 6); j <= Math.min(n - 2, i + 6); j++) active[j] = 1; }
+  if (!any) return;
+  for (let pass = 0; pass < 400; pass++) {
+    let sharp = false;
+    for (let i = 1; i < n - 1; i++) {
+      if (!active[i]) continue;
+      const a = 3 * i;
+      const q: V3 = [0, 0, 0];
+      for (let c = 0; c < 3; c++) q[c] = 0.5 * pos[a + c] + 0.25 * (pos[a - 3 + c] + pos[a + 3 + c]);
+      const f = free(q[0], q[1], q[2]);
+      if (f > 1.02 * radius * scale[i]) { pos[a] = q[0]; pos[a + 1] = q[1]; pos[a + 2] = q[2]; }
+    }
+    if (pass % 20 === 19) {
+      for (let i = 1; i < n - 1; i++) if (active[i] && turn(i) > CORNER / 4) {
+        sharp = true;
+        for (let j = Math.max(1, i - 6); j <= Math.min(n - 2, i + 6); j++) active[j] = 1;
+      }
+      if (!sharp) break;
+    }
+  }
 }
 
 /** Logarithmic mean of two sizes: the mean size along a segment whose size changes exponentially. */
