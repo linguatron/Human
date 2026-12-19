@@ -56,12 +56,39 @@ export const METER = {
   /** How long (s) the fast adaptation lasts after a snap (counted while the meter is active). */
   fastFor: 0.8,
   /**
+   * The fast window of a snap is dropped if the meter has not turned on within this long (s): a teleport
+   * outside the body (the video's opening shot) left it pending until the camera flew into the first
+   * cavity seconds later, and the lamp's exposure jumped there in 0.1 s.
+   */
+  fastWait: 1.5,
+  /**
    * A correction further than this factor from its goal adapts with tauFast as well: the scene
    * changed a lot (e.g. on a first visit the coarse LOD levels, often seen from within an unresolved
    * wall, are several times brighter than the walls that replace them seconds later — the slow
    * adaptation left the view dark for 2–3 s).
    */
   fastRatio: 1.8,
+  /**
+   * …once the goal has stayed that far for farHold (s), eased in over farRamp (s): the goal follows every
+   * measurement (4 frames), and the highlight term jumps with the glints of the wet walls sweeping past —
+   * switched on at once, the fast path turned each such swing into a step of the whole frame's brightness in
+   * 0.1 s (the «Дыхание» video at the oropharynx, every second or so, and once in a still hold).
+   */
+  farHold: 0.3,
+  farRamp: 0.3,
+  /**
+   * For this long (s) after the meter turns on without a snap (the camera flew into a cavity: the studio
+   * lights faded into the headlamp — at the nostril's vestibule for one) the first correction is not taken
+   * as "far": it adapts at tauUp / tauDown, not in a flash of 0.1 s right where the crossfade ends.
+   */
+  gentleFor: 1.2,
+  /**
+   * The reach signal (meterPush) grows with the frame's brightness error beyond its band, full at this ratio
+   * beyond the band's edge: hovering at the edge (a still view, the breathing walls, glints sweeping past)
+   * the on/off signal moved the reach at full speed for a measurement or two — a step of the far walls'
+   * brightness every few seconds in the oropharynx's narration (the «Дыхание» video).
+   */
+  pushSpan: 1.4,
   /** Percentile of the depth-meter distances taken as the far walls of the cavity in view. */
   depthQ: 0.9,
 };
@@ -95,6 +122,11 @@ export function meterStats(px: Uint8Array, count = px.length >> 2): MeterSample 
   return { mean: sum / count, high, clipped: clipped / count };
 }
 
+function smoothstep01(x: number): number {
+  const t = x <= 0 ? 0 : x >= 1 ? 1 : x;
+  return t * t * (3 - 2 * t);
+}
+
 /** Correction factor a frame measured with `s` asks for, given the correction it was rendered with. */
 export function meterTarget(s: MeterSample, correctionAtCapture: number): number {
   // brighten / darken towards the mean target, but never beyond what keeps the highlights in range
@@ -111,13 +143,14 @@ export function meterTarget(s: MeterSample, correctionAtCapture: number): number
  * darker than the target although the lamp cannot get brighter (the highlights of the near walls
  * are at their limit, or the correction at its maximum) — the far part of the view is out of
  * reach —, shrink while it is brighter than the target. Monotone (more reach → brighter frame), so
- * it settles instead of pumping.
+ * it settles instead of pumping. The signal (−1…1) grows with the error beyond the band (METER.pushSpan).
  */
-export function meterPush(s: MeterSample, c: number): -1 | 0 | 1 {
+export function meterPush(s: MeterSample, c: number): number {
   const byMean = Math.pow(METER.target / Math.max(s.mean, 1), METER.gain);
   const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
-  if (byMean > 1.15 && (byHigh < byMean * 0.9 || c >= METER.max * 0.97)) return 1;
-  if (byMean < 0.9) return -1;
+  const span = Math.log(METER.pushSpan);
+  if (byMean > 1.15 && (byHigh < byMean * 0.9 || c >= METER.max * 0.97)) return Math.min(1, Math.log(byMean / 1.15) / span);
+  if (byMean < 0.9) return -Math.min(1, Math.log(0.9 / byMean) / span);
   return 0;
 }
 
@@ -180,7 +213,7 @@ export class ExposureMeter {
   /** Last measurement (diagnostics). */
   last: MeterSample | null = null;
   /** Reach compensation wanted by the last measurement (meterPush; 0 while inactive). */
-  push: -1 | 0 | 1 = 0;
+  push = 0;
   /** Last depth-meter statistics (null: none yet / no depth grid). */
   depth: DepthSample | null = null;
   /** Decoder of the depth-grid texels (set by Lighting: output.ts decodeDepthTexel). */
@@ -191,6 +224,12 @@ export class ExposureMeter {
   private frame = 0;
   private fast = 0;
   private active = false;
+  /** Time (s) since the meter turned on (0 while off); a snap counts as long ago (the fast path applies). */
+  private onFor = 0;
+  /** Time (s) since the last snap. */
+  private sinceSnap = Infinity;
+  /** Time (s) the goal has been further than fastRatio from the correction (builds while far, decays while not). */
+  private farT = 0;
   /** Correction of the plain view (no X-ray): the X-ray fades back out to it (update()'s `xray`). */
   private plain = 1;
   private xrayLast = 0;
@@ -288,7 +327,12 @@ export class ExposureMeter {
   update(dt: number, active: boolean, snap: boolean, xray = 0): number {
     const before = this.correction;
     this.active = active && !!this.gl;
+    this.onFor = this.active ? this.onFor + Math.max(dt, 0) : 0;
+    this.sinceSnap += Math.max(dt, 0);
+    if (!this.active && this.sinceSnap > METER.fastWait) this.fast = 0;
     if (snap) {
+      this.sinceSnap = 0;
+      this.onFor = Infinity;
       this.fast = METER.fastFor;
       this.goal = this.correction = 1;
       if (this.pending) { this.discard(this.pending); this.pending = null; }
@@ -297,8 +341,14 @@ export class ExposureMeter {
     }
     this.poll();
     if (!this.active) { this.goal = 1; this.push = 0; }
-    const far = Math.abs(Math.log(this.goal / this.correction)) > Math.log(METER.fastRatio);
-    const tau = this.fast > 0 || far ? METER.tauFast : this.goal < this.correction ? METER.tauDown : METER.tauUp;
+    const far = this.onFor > METER.gentleFor && Math.abs(Math.log(this.goal / this.correction)) > Math.log(METER.fastRatio);
+    // (decays as fast as it builds: a big change adapts over several measurements, each asking ≤ 2×, and the
+    // gap dips under fastRatio between them — it must not restart the hold every time)
+    this.farT = far ? Math.min(this.farT + Math.max(dt, 0), METER.farHold + METER.farRamp) : Math.max(0, this.farT - Math.max(dt, 0));
+    // a lasting big change speeds up gradually (log-blend of the time constants), a short swing not at all
+    const base = this.goal < this.correction ? METER.tauDown : METER.tauUp;
+    const sf = this.fast > 0 ? 1 : smoothstep01((this.farT - METER.farHold) / METER.farRamp);
+    const tau = sf >= 1 ? METER.tauFast : sf <= 0 ? base : Math.exp(Math.log(base) + (Math.log(METER.tauFast) - Math.log(base)) * sf);
     // the fast window after a snap starts with the first measurements (the lamp fades in first)
     if (this.active) this.fast = Math.max(0, this.fast - dt);
     const k = 1 - Math.exp(-Math.max(dt, 0) / tau);

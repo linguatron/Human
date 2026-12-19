@@ -280,6 +280,11 @@ describe('lamp reach in large cavities', () => {
     run(60);
     expect(L.reachFar).toBeCloseTo(0.015, 9);
     expect(L.reach).toBeCloseTo(d0, 9);
+    // a frame just past the band's edge (a still view hovering there): a weak signal, the strength creeps
+    (meter as { push: number }).push = 0.05;
+    run(30);
+    expect(L.reachStrength).toBeGreaterThan(0);
+    expect(L.reachStrength).toBeLessThan(0.03);
     // range-limited (dark frame, near highlights at their limit): the strength grows to 1
     meter.push = 1;
     run(30);
@@ -331,6 +336,10 @@ describe('lamp reach in large cavities', () => {
     expect(meterPush({ mean: 40, high: 120, clipped: 0 }, METER.max)).toBe(1); // … unless at its maximum
     expect(meterPush({ mean: 88, high: 240, clipped: 0 }, 1)).toBe(0);
     expect(meterPush({ mean: 120, high: 200, clipped: 0 }, 1)).toBe(-1);
+    // just past the band's edge (a still view hovering there): a small signal, the reach moves slowly
+    const edge = meterPush({ mean: 79, high: 240, clipped: 0 }, 1);
+    expect(edge).toBeGreaterThan(0);
+    expect(edge).toBeLessThan(0.2);
   });
 });
 

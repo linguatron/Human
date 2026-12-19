@@ -13,6 +13,15 @@
   "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
   "youtube": true
  },
+ "test-v2-720p30": {
+  "about": "a quick test take of the v2 recipe (cold open, labels, end-screen tail) at 720p30, fast encode: for checking a cut, not for publishing",
+  "width": 1280, "height": 720, "fps": 30,
+  "keyint": 15, "crf": 23, "preset": "veryfast",
+  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 15, "limiter": 0.63,
+  "audioBitrate": "192k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
+  "titleOverlay": [1.0, 4.0], "frameFormat": "jpeg", "jpegQuality": 0.85, "lodHeight": 720,
+  "youtube": true
+ },
  "yt-v2-1440p60": {
   "about": "v2: native 1440p60 recording (decision D-06): cold open, labels, end-screen tail (rec.js), encoded and mastered by recserver.py; JPEG 0.95 frames (PNG at 1440p: ≈ 6 MB and slow to encode in the page)",
   "width": 2560, "height": 1440, "fps": 60,

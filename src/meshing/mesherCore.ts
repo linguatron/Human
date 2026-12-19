@@ -6,7 +6,7 @@
 import type { CNode } from '../sdf/types';
 import type { LayerId } from '../anatomy/types';
 import { ChunkMesher } from './chunkMesher';
-import { INNER_GROW_CLIP } from './thicken';
+import { INNER_GROW_CLIP, SKELETON_LUMEN_INSET } from './thicken';
 import type { FromWorker, LayerResult, MeshRequest, ToWorker } from './protocol';
 import { transferables } from './protocol';
 import { registerGridBuffers } from '../sdf/grid';
@@ -45,7 +45,9 @@ export function createMesherCore(post: Post, schedule: Schedule): (msg: ToWorker
       for (const layer of req.layers) {
         // the skin layer may thicken up to its own surface; the layers under it stay below the skin
         const clip = layer === 'body' || layer === 'glass' ? 0 : INNER_GROW_CLIP;
-        const r = mesher.meshLayer(layers[layer] ?? null, req.min, req.size, req.res, undefined, clip);
+        // the bones stay under the airway mucosa (another layer's lumen wall) at coarse levels
+        const inset = layer === 'skeleton' ? SKELETON_LUMEN_INSET : 0;
+        const r = mesher.meshLayer(layers[layer] ?? null, req.min, req.size, req.res, undefined, clip, inset);
         results.push({ layer, empty: r.empty, mesh: r.mesh });
       }
       const msg: FromWorker = { type: 'result', id: req.id, res: req.res, results, ms: performance.now() - t0 };

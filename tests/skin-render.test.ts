@@ -12,7 +12,7 @@ import { patchTissueShader, TISSUE_FRAG_PARS, TISSUE_VERT_MAIN, TISSUE_VERT_PARS
 import { PHYSIO_VERT_BEGIN } from '../src/physio/glsl';
 import { SKIN_CLASS_BUMP, SKIN_CLASS_WET, SKIN_FRAG_MATERIAL, SKIN_FRAG_PARS } from '../src/render/skin/skinGlsl';
 import {
-  clusterFromMesh, extractSkin, maskFromClasses, ScanSkin, scanSkinRequested, scanSkinTier, scanSkinUrl, SKIN_CULL_PAD, SKIN_ORDER_OPAQUE, SKIN_ORDER_XRAY,
+  clusterFromMesh, extractSkin, maskFromClasses, ScanSkin, scanSkinRequested, scanSkinTier, scanSkinUrl, SKIN_CULL_PAD, SKIN_FADE, SKIN_ORDER_OPAQUE, SKIN_ORDER_XRAY,
   type SkinAsset,
 } from '../src/render/skin/scanSkin';
 import { CHUNK_RENDER_ORDER } from '../src/meshing/chunkMesh';
@@ -369,6 +369,31 @@ describe('ScanSkin meshes', () => {
     expect(v(NaN)).toBe(true);
     sk.status = 'failed';
     expect(v(0.5)).toBe(false);
+    sk.dispose();
+    tm.dispose();
+  });
+
+  it('records a handover for the video dissolve (SKIN_FADE): in flight only, the previous state fading out', () => {
+    const tm = new TissueMaterials(fakeAnatomy);
+    const sk = new ScanSkin(tm);
+    sk.build(asset());
+    const dt = 1 / 60;
+    const v = (hullD: number, d: number | undefined = dt) => sk.update({ body: true, hullD, scale: 0.25, dt: d });
+    v(0.5);
+    sk.status = 'ready';
+    expect(v(0.5)).toBe(true); // the load is no handover
+    expect(sk.dissolve).toBeNull();
+    // crossing in: hidden at once, the skin's image fades out over SKIN_FADE
+    expect(v(-0.001)).toBe(false);
+    expect(sk.group.visible).toBe(false);
+    expect(sk.dissolve).toEqual({ prev: true, w: 1 });
+    v(-0.001);
+    expect(sk.dissolve!.w).toBeCloseTo(1 - dt / SKIN_FADE, 9);
+    for (let i = 0; i < Math.ceil(SKIN_FADE / dt); i++) v(-0.001);
+    expect(sk.dissolve).toBeNull();
+    // a jump (no dt) is no handover
+    expect(v(0.5, NaN)).toBe(true);
+    expect(sk.dissolve).toBeNull();
     sk.dispose();
     tm.dispose();
   });

@@ -44,6 +44,16 @@ export type SubKind = 'closed' | 'open' | 'carve';
  */
 export const INNER_GROW_CLIP = 0.005;
 
+/**
+ * The skeleton's growth into the lumens stops this much short of T (XSub.g). The airway walls belong to the
+ * body layer (2 mm mucosa, thickened into the lumen by T − 2 mm), while the bones the airways pass through
+ * reach up to the lumen itself: thickened by the full T, a bone plate with a hole (the bony choana) stood
+ * 2 mm proud of the mucosa all round the hole at coarse levels — a pale bony frame inside the choana that
+ * vanished as the camera came closer (the «Дыхание» video). 0.5 mm deeper than the mucosa: no shared surface.
+ * The bony walls of the ear's own lumens (1–1.5 mm) are thickened by T − 2.5 mm, ≥ 1 cell beyond them.
+ */
+export const SKELETON_LUMEN_INSET = 0.0025;
+
 /** b-surface fraction outside a below which a subtraction counts as a closed hollowing. */
 const CLOSED_FRAC = 0.005;
 /** …and below which as a partly open one. */
@@ -216,14 +226,15 @@ const grow = (b: Box, e: number): Box => [b[0] - e, b[1] - e, b[2] - e, b[3] + e
  * shared with the input; T ≤ 0 returns the input. `hull` (the body surface) enables the root and
  * open-hollowing modes; without it those subtractions grow inwards / stay exact. `growClip`: how far
  * below the hull outward growth must stop (0 for the skin layer itself, INNER_GROW_CLIP for the
- * layers underneath).
+ * layers underneath). `inset`: the layer root's inward growth into the lumens stops this much short of T
+ * (XSub.g; SKELETON_LUMEN_INSET for the skeleton, 0 otherwise).
  */
-export function thickenTree(root: CNode, T: number, hull: CNode | null = null, growClip = 0): CNode {
-  return T > 0 ? thick(root, true, T, hull, growClip) : root;
+export function thickenTree(root: CNode, T: number, hull: CNode | null = null, growClip = 0, inset = 0): CNode {
+  return T > 0 ? thick(root, true, T, hull, growClip, inset) : root;
 }
 
 /** thickenTree's recursion (`top`: n is the layer's root). */
-function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: number): CNode {
+function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: number, inset = 0): CNode {
   if (isCPrim(n)) return n;
   const o = n as COp;
   switch (o.op) {
@@ -241,6 +252,7 @@ function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: 
         // the lumens (b) are cavities: their own subtractions (chordae, conchae, ossicles carved
         // out of a lumen) must not be thickened — that would grow the cavity
         const r: XSub = { ...o, a: thick(o.a, false, T, hull, growClip), T };
+        if (inset > 0) r.g = inset;
         // outward growth within the skin band reaches up to T beyond a's box
         if (hull) { r.h = hull; r.bb = grow(o.bb, T); }
         if (hull && growClip) r.hc = growClip;
@@ -275,7 +287,7 @@ function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: 
       // inwards only, open hollowings stay exact).
       // (the same P length: the refined vertices follow the thickened walls, and T/σ — σ ≈ 1/3 for the
       // fitted scan map — drew every vessel wall three times as thick; see inflate.ts)
-      const ch = thick(o.ch, top, T, null, 0);
+      const ch = thick(o.ch, top, T, null, 0, inset);
       return ch === o.ch ? o : ({ ...o, ch, bb: warpMapOf(o).toS(ch.bb) } as CNode);
     }
   }

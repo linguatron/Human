@@ -207,9 +207,19 @@
     R.simNow += DT;
     const cbs = R.q.splice(0); for (const f of cbs) f();
     for (let k = 0; k < 4; k++) await null;
+    app.skinDissolveRender = true;
     app['frame'](R.simNow);
     // copy the WebGL image now (the drawing buffer is not preserved across tasks)
     R.bg.drawImage(app.renderer.domElement, 0, 0, W, H);
+    // a handover of the scan skin at an opening (ScanSkin.dissolve): the frame drawn again as it was before it,
+    // blended over this one and fading out — a dissolve instead of a cut (the app itself swaps in one frame)
+    const dis = app.skin?.dissolve;
+    if (dis && dis.w > 0) {
+      app.renderSkinState(dis.prev);
+      R.bg.globalAlpha = dis.w;
+      R.bg.drawImage(app.renderer.domElement, 0, 0, W, H);
+      R.bg.globalAlpha = 1;
+    }
     // narration requested by a stop: synthesise it (blocks the sim clock, not the video timeline); held while the
     // opening line plays (the tour may reach its first stop before that line ends)
     if (R.speech && R.speech.pending && R.v0 !== undefined && R.simNow >= (R.holdSpeechUntil || 0)) {
@@ -250,6 +260,12 @@
       }
       if (t < w1 + 1) titleOverlay(g, R.kicker, R.tour.title, Math.min(1, (t - w0) / 400, (w1 - t) / 500));
     }
+    // exposure: every frame where the lamp's correction moves by > 2 % (a brightness step), with its inputs
+    const lm = app.lighting?.meter, corr = lm?.correction, rs = app.lighting?.reachStrength ?? 0;
+    if (corr && R.lastCorr && (Math.abs(Math.log(corr / R.lastCorr)) > 0.02 || Math.abs(rs - (R.lastReach ?? rs)) > 0.01)) {
+      fetch(S + '/log', { method: 'POST', body: `${R.id} EXPOSURE n=${R.n} t=${((R.simNow - (R.v0 ?? R.simNow)) / 1000).toFixed(2)} corr=${R.lastCorr.toFixed(3)}->${corr.toFixed(3)} goal=${lm.goal.toFixed(3)} mean=${lm.last?.mean?.toFixed(1)} high=${lm.last?.high?.toFixed(1)} reach=${app.lighting.reachStrength.toFixed(3)}` }).catch(() => {});
+    }
+    R.lastCorr = corr; R.lastReach = rs;
     if (R.n % 30 === 0) {
       const st = app.lod.stats(), p = app.camera.position, mi = app.renderer.info.memory;
       fetch(S + '/log', { method: 'POST', body: `${R.id} n=${R.n} t=${((R.simNow - (R.v0 ?? R.simNow)) / 1000).toFixed(1)} #${v?.stopNumber} ${v?.phase} heap=${(performance.memory?.usedJSHeapSize / 1e6) | 0} tris=${st.triangles} meshes=${st.meshes} pend=${st.pending} geoms=${mi.geometries} tex=${mi.textures} pos=${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)} scale=${app.state.effectiveScale}` }).catch(() => {});
@@ -269,6 +285,8 @@
   async function settleFrame() {
     const sc = app.state.effectiveScale, ch = Math.abs(Math.log(sc / (R.lastScale || sc)));
     R.lastScale = sc;
+    // a dissolve of the scan skin (render/skin SKIN_FADE): the chunks the handover uncovered all meshed first
+    if (app.skin?.dissolve) { await settle(3000); return; }
     await settle(R.cinema && ch > 0.004 ? 250 : (R.settleMs ?? 60));
   }
 

@@ -1086,6 +1086,13 @@ describe('eye interior lighting and exposure warm-up', () => {
     // the scene got 6× darker at once (coarse LOD replaced by the real walls): recovered within ~1 s
     run(30, 88 / 6);
     expect(m.correction).toBeGreaterThan(2.4);
+    run(200, 88);
+    // a short swing (a glint sweeping past, one or two measurements): no step of the whole frame in 0.1 s
+    const c0 = m.correction;
+    let peak = c0;
+    for (let i = 0; i < 6; i++) { level = (88 / 3) * m.correction; step(true); peak = Math.max(peak, m.correction); }
+    for (let i = 0; i < 30; i++) { level = 88 * m.correction; step(true); peak = Math.max(peak, m.correction); }
+    expect(peak / c0).toBeLessThan(1.35);
     // a jump while the lamp is still fading in: the fast window waits for the meter to be active
     step(false, true);
     for (let i = 0; i < 30; i++) step(false);

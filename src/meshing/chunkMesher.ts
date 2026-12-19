@@ -73,7 +73,7 @@ import { DistEvaluator } from './evalDist';
 import { thickenTree } from './thicken';
 import { inflateThin } from './inflate';
 import { geometryOnly, materialTree } from '../sdf/geometry';
-import { treeGridLipschitzIn } from '../sdf/grid';
+import { treeGridFinestCell, treeGridLipschitzIn } from '../sdf/grid';
 import { makeWarp, treeWarpLipschitz, warpMapOf } from '../sdf/restMap';
 
 export { thickenTree, inflateThin };
@@ -327,6 +327,13 @@ const LEAF_SPLIT = 6;
 const MIN_BLOCK = 4;
 /** Tetrahedral tap distance for the gradient (Newton step direction and normal). */
 const TAP_EPS = 0.3;
+/**
+ * Normal taps near sampled grids (scan mode's hull): at least this many grid cells apart. The grid is
+ * trilinear per cell (its gradient jumps across cell faces), and taps 0.3 mesh cell apart in close-ups
+ * (mesh cells far below the grid's) shade every grid cell as a flat facet: a checkerboard on the
+ * nostril walls. One grid cell averages the jump out. Trees without grid leaves: unchanged.
+ */
+const GRID_NORMAL_CELLS = 1;
 /** How far a refined vertex may leave its cell. */
 const CLAMP = 0.5;
 /** Batch capacity (points per evaluator call). */
@@ -447,6 +454,8 @@ export class ChunkMesher {
   private cell = 1;
   private fill = 1;
   private margin = 1;
+  /** Finest sample spacing of the grid leaves of the current chunk's tree (0: none; treeGridFinestCell). */
+  private gridCell = 0;
   private readonly fit = { d: 0, gx: 0, gy: 0, gz: 0 };
   /** Vertex blocks of the current mesh (occGroups), shared by hullDepth and occStats. */
   private groups: [Int32Array, Int32Array, Float64Array] | null = null;
@@ -504,15 +513,15 @@ export class ChunkMesher {
    * cells thickened, solids thinner than inflateCells cells inflated), `geo` the vertex positions
    * (walls thickened only). Both are `root` when nothing is thin at this cell size.
    */
-  treesFor(root: CNode, cell: number, growClip: number): MeshTrees {
+  treesFor(root: CNode, cell: number, growClip: number, inset = 0): MeshTrees {
     let m = this.trees.get(root);
     if (!m) this.trees.set(root, (m = new Map()));
-    // growClip is fixed per root (see meshLayer), so the cell size alone identifies the rewrite
+    // growClip and inset are fixed per root (see meshLayer), so the cell size alone identifies the rewrite
     const key = Math.fround(cell);
     let t = m.get(key);
     if (!t) {
       const T = THICK_CELLS * cell;
-      const geo = this.minThickness > 0 && T > this.minThickness ? thickenTree(root, T, this.hull, growClip) : root;
+      const geo = this.minThickness > 0 && T > this.minThickness ? thickenTree(root, T, this.hull, growClip, inset) : root;
       const sign = this.inflateCells > 0 ? inflateThin(geo, this.inflateCells * cell) : geo;
       t = { sign, geo };
       if (m.size > 64) m.clear();
@@ -524,10 +533,11 @@ export class ChunkMesher {
   /**
    * Mesh one layer for the cubic node [min, min + size]³ with `res` cells per edge.
    * `timing` (optional) accumulates profiling counters. `growClip`: see thicken.ts (0 for the skin
-   * layer, INNER_GROW_CLIP for layers under the skin); must be the same for every call with a root.
+   * layer, INNER_GROW_CLIP for layers under the skin); `inset`: thicken.ts thickenTree (SKELETON_LUMEN_INSET
+   * for the skeleton); both must be the same for every call with a root.
    */
   meshLayer(
-    root: CNode | null, min: ArrayLike<number>, size: number, res: number, timing?: MeshTiming, growClip = 0,
+    root: CNode | null, min: ArrayLike<number>, size: number, res: number, timing?: MeshTiming, growClip = 0, inset = 0,
   ): LayerMeshResult {
     const t0 = now();
     // distances from the geometry-only tree, materials from the material tree (sdf/geometry.ts)
@@ -535,7 +545,7 @@ export class ChunkMesher {
     if (!root || !geoRoot) return { empty: true, mesh: null };
     const e0 = this.de.primEvals, m0 = this.be.primEvals;
     try {
-      return this.meshLayerImpl(geoRoot, materialTree(root) ?? geoRoot, min, size, res, t0, timing, growClip);
+      return this.meshLayerImpl(geoRoot, materialTree(root) ?? geoRoot, min, size, res, t0, timing, growClip, inset);
     } finally {
       if (timing) {
         timing.evals += this.de.primEvals - e0;
@@ -546,7 +556,7 @@ export class ChunkMesher {
 
   private meshLayerImpl(
     root: CNode, matRoot: CNode, min: ArrayLike<number>, size: number, res: number, t0: number, timing: MeshTiming | undefined,
-    growClip: number,
+    growClip: number, inset: number,
   ): LayerMeshResult {
     res = Math.max(2, Math.floor(res));
     const N = res + 3;
@@ -557,13 +567,15 @@ export class ChunkMesher {
 
     // 1. chunk-level cull over the whole sample grid (+ vertex padding)
     const box = this.rangeBox(0, 0, 0, N, N, N, VPAD);
-    const { sign, geo } = this.treesFor(root, cell, growClip);
+    const { sign, geo } = this.treesFor(root, cell, growClip, inset);
     // sampled grids may be Lipschitz > 1 (sdf/grid.ts): the margin and emptiness widen with them, by their
     // bound over this node's sample box (sdf/gridLip.ts: steep only near a few fades), not the global one
     const lip = Math.max(treeGridLipschitzIn(sign, box), treeGridLipschitzIn(geo, box), treeWarpLipschitz(sign), treeWarpLipschitz(geo));
     this.margin = marginCells(lip) * cell;
     this.fill = this.margin;
     const top = cull(sign, box, this.margin);
+    // (the culled tree: a grid far from this chunk — the hull around deep anatomy — is pruned away)
+    this.gridCell = top === EMPTY || top === FULL ? 0 : treeGridFinestCell(top as CNode);
     const t1 = now();
     if (timing) timing.prune += t1 - t0;
     if (top === EMPTY || top === FULL) {
@@ -820,6 +832,9 @@ export class ChunkMesher {
     const cell = this.cell, mx = this.mx, my = this.my, mz = this.mz;
     const cells = this.vertCells.data;
     const eG = TAP_EPS * cell;
+    // separate normal taps where the tree samples a grid finer than the taps resolve (GRID_NORMAL_CELLS)
+    const eN = this.gridCell > 0 ? Math.max(eG, GRID_NORMAL_CELLS * this.gridCell) : eG;
+    const sepN = eN > eG * 1.0001;
     const maxStep = cell;
     const pat = this.tissuePatterns;
     const fit = this.fit;
@@ -868,6 +883,24 @@ export class ChunkMesher {
         P[o] = clamp(px + nx, lx, lx + span);
         P[o + 1] = clamp(py + ny, ly, ly + span);
         P[o + 2] = clamp(pz + nz, lz, lz + span);
+      }
+
+      // ── normals from wider taps at the refined positions (grid trees, GRID_NORMAL_CELLS) ──
+      if (sepN) {
+        for (let j = 0; j < n; j++) {
+          const o = order[s + j] * 3, q = j * 4;
+          for (let k = 0; k < 4; k++) {
+            X[q + k] = P[o] + TX[k] * eN; Y[q + k] = P[o + 1] + TY[k] * eN; Z[q + k] = P[o + 2] + TZ[k] * eN;
+          }
+        }
+        de.dist(tree, X, Y, Z, n * 4, D);
+        for (let j = 0; j < n; j++) {
+          const o = order[s + j] * 3, q = j * 4;
+          if (!linearFit(X, Y, Z, D, q, P[o], P[o + 1], P[o + 2], fit)) continue;
+          const l = Math.sqrt(fit.gx * fit.gx + fit.gy * fit.gy + fit.gz * fit.gz);
+          if (!(l > 1e-12)) continue;
+          normal[o] = fit.gx / l; normal[o + 1] = fit.gy / l; normal[o + 2] = fit.gz / l;
+        }
       }
 
       // ── materials at the final positions ──

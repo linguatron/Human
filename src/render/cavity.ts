@@ -225,6 +225,46 @@ export function setScanOpenings(list: readonly { c: readonly number[]; D: readon
   }
 }
 
+/** Camera depth (m) along the opening's inward axis over which its term fades out (start, end). */
+export const OPENING_CAMERA_FADE: [number, number] = [-0.001, 0.002];
+/**
+ * …and from this depth (m, outside) for a camera close to the opening's axis (within half its radius): a
+ * flight straight into the opening. From −1 mm alone the lamp took over in the last second of the flight
+ * into the nostril — the underside of the nose, lit only by the studio lights from above, and the dark
+ * opening ahead filled the frame (mean ≈ 40 of 255) for ≈ 2 s. Only near the axis: «Путь пищи» passes the
+ * nostril 7 mm off its axis on the way to the mouth.
+ */
+export const OPENING_APPROACH_FADE = -0.014;
+
+/**
+ * Strength of opening i's term for a camera at p: 1 outside, fading to 0 as the camera enters the opening
+ * (within its lateral radius, depth OPENING_CAMERA_FADE along the axis; from OPENING_APPROACH_FADE near the axis). From inside the vestibule the
+ * opening's own walls are what the camera looks at, lit by its lamp (as the atlas's carved vestibule is):
+ * the light kept at depth from the rim models only the view from outside. Unset opening: 0.
+ */
+export function openingStrength(i: number, p: { x: number; y: number; z: number }, U: CavityUniforms = CAVITY_UNIFORMS): number {
+  const c = U.uTsOpC.value[i], d = U.uTsOpD.value[i];
+  if (!(c.w > 0)) return 0;
+  const qx = p.x - c.x, qy = p.y - c.y, qz = p.z - c.z;
+  const t = qx * d.x + qy * d.y + qz * d.z;
+  const rho = Math.hypot(qx - t * d.x, qy - t * d.y, qz - t * d.z);
+  const near = (1 - smoothstep(c.w, 1.5 * c.w, rho)) * smoothstep(OPENING_CAMERA_FADE[0], OPENING_CAMERA_FADE[1], t);
+  const axial = (1 - smoothstep(0.5 * c.w, 0.75 * c.w, rho)) * smoothstep(OPENING_APPROACH_FADE, OPENING_CAMERA_FADE[1], t);
+  return 1 - Math.max(near, axial);
+}
+
+/**
+ * How far a point is inside one of the scan's openings (0 outside every opening, 1 well inside one):
+ * 1 − openingStrength, largest over the openings. The vestibule of the nostril lies outside the scan
+ * hull (insideness 0), yet it is a tunnel like any other: the lighting switches to the headlamp there
+ * (lighting.ts insideFor) — the studio key and rim lights would otherwise reach its walls unshadowed.
+ */
+export function openingInside(p: { x: number; y: number; z: number }, U: CavityUniforms = CAVITY_UNIFORMS): number {
+  let r = 0;
+  for (let i = 0; i < MAX_OPENINGS; i++) if (U.uTsOpC.value[i].w > 0) r = Math.max(r, 1 - openingStrength(i, p, U));
+  return r;
+}
+
 const EYES: [number, number, number][] = [[HEAD.eyeL[0], HEAD.eyeL[1], HEAD.eyeL[2]], [HEAD.eyeR[0], HEAD.eyeR[1], HEAD.eyeR[2]]];
 
 /**
@@ -297,7 +337,16 @@ export function updateCavity(camera: THREE.Camera, state: AppState, xray: number
   const a = eyeStrength(0, tmp, s), b = eyeStrength(1, tmp, s);
   // inside an eyeball the camera is in a closed chamber (its front half lies outside the hull, so
   // insideness alone does not switch the hull term off): the lamp lights the globe from within
-  setCavityConstants(hullStrength(state, xray) * Math.min(a, b));
+  // in a scan opening (a nostril, an ear canal) the camera sees the opening's walls by its lamp: the opening
+  // term and the hull term fade out (the atlas lumen there lies deeper below the scanned hull than below the
+  // atlas's own carved hull, and would be shaded as deep cavity)
+  let op = 1;
+  for (let i = 0; i < MAX_OPENINGS; i++) {
+    const k = CAVITY_UNIFORMS.uTsOpC.value[i].w > 0 ? openingStrength(i, tmp) : 0;
+    CAVITY_UNIFORMS.uTsOpD.value[i].w = k;
+    if (CAVITY_UNIFORMS.uTsOpC.value[i].w > 0) op = Math.min(op, k);
+  }
+  setCavityConstants(hullStrength(state, xray) * Math.min(a, b) * op);
   CAVITY_UNIFORMS.uTsEyeA.value.w = a;
   CAVITY_UNIFORMS.uTsEyeB.value.w = b;
   // the scan-mode eye look (eyeLook.ts) fades out like the eye term as the camera enters a globe

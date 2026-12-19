@@ -7,7 +7,7 @@ import type { Box, CNode, SdfNode, V3 } from '../src/sdf/types';
 import { isCPrim } from '../src/sdf/types';
 import { cull, EMPTY, FULL, type Pruned, type XSub } from '../src/meshing/cull';
 import { DistEvaluator } from '../src/meshing/evalDist';
-import { thickenTree, classifySub } from '../src/meshing/thicken';
+import { thickenTree, classifySub, SKELETON_LUMEN_INSET } from '../src/meshing/thicken';
 import { rng } from '../src/meshing/testScenes';
 
 const resolver = { tissue: () => 0, label: () => 0 };
@@ -145,6 +145,56 @@ describe('cull: interval culling of SDF trees', () => {
       const { bad, compared } = check(thick, 600, 2 + T * 1000, [0.002, 0.1], [0.002, 0.02]);
       expect(bad).toBe(0);
       expect(compared).toBeGreaterThan(1000);
+    }
+  });
+
+  it('thickened root subtraction lids no lumen where a crosses it: growth stops T from the cavity wall', () => {
+    // a bone block whose +z face (z = 0) cuts across a 6 mm airway: there is no wall at that face, the
+    // lumen runs on through it. The cavity used to keep a T-thick membrane under a's surface (X = a + T):
+    // a flat slab across the airway at coarse levels.
+    const bone = S.box([0, 0, -0.02], [0.0065, 0.0065, 0.02]);
+    const airway = S.cylinder([0, 0, -0.06], [0, 0, 0.06], 0.006);
+    const layer = C(S.subtract(bone, airway));
+    const hull = C(S.sphere([0, 0, 0], 0.5));
+    const T = 0.002;
+    for (const h of [null, hull]) {
+      const thick = thickenTree(layer, T, h, 0);
+      const v = (p: V3) => { const X = new Float32Array([p[0]]), Y = new Float32Array([p[1]]), Z = new Float32Array([p[2]]), D = new Float32Array(1); de.dist(thick, X, Y, Z, 1, D); return D[0]; };
+      // on the axis just under the face: deep in the lumen, open (it was −0.5 mm: solid)
+      expect(v([0, 0, -0.0005])).toBeGreaterThan(0.003);
+      // the thin side wall (0.5 mm between the 6 mm airway and the 6.5 mm half-width) still grows to T
+      expect(v([0.0052, 0, -0.01])).toBeLessThan(0);
+      expect(v([0.0040, 0, -0.01])).toBeGreaterThan(0);
+      // the pruned trees agree with the full one
+      const { bad, compared } = check(thick, 300, 91, [0.001, 0.008], [0.0005, 0.003], 0.012);
+      expect(bad).toBe(0);
+      expect(compared).toBeGreaterThan(500);
+    }
+  });
+
+  it('skeleton lumen inset: a hole through a thin bone plate narrows by T − g only, under the 2 mm mucosa', () => {
+    // the bony choana: a 1.5 mm plate with a 10 mm hole. Thickened by the full T the hole narrowed by T all
+    // round, 2 mm proud of the airway mucosa (body layer, thickened by T − 2 mm): a pale bony frame inside
+    // the choana at coarse levels, gone at the fine ones
+    const plate = S.box([0, 0, 0], [0.02, 0.02, 0.00075]);
+    const hole = S.cylinder([0, 0, -0.01], [0, 0, 0.01], 0.005);
+    const layer = C(S.subtract(plate, hole));
+    const hull = C(S.sphere([0, 0, 0], 0.5));
+    const T = 0.004;
+    for (const h of [null, hull]) {
+      const val = (n: CNode, p: V3) => { const X = new Float32Array([p[0]]), Y = new Float32Array([p[1]]), Z = new Float32Array([p[2]]), D = new Float32Array(1); de.dist(n, X, Y, Z, 1, D); return D[0]; };
+      // the full T: solid 2 mm in from the hole's wall (the frame)
+      expect(val(thickenTree(layer, T, h, 0), [0.003, 0, 0])).toBeLessThan(0);
+      const thick = thickenTree(layer, T, h, 0, SKELETON_LUMEN_INSET);
+      // inset: the bone grows T − g = 1.5 mm into the hole, 0.5 mm short of the mucosa's T − 2 mm
+      expect(val(thick, [0.004, 0, 0])).toBeLessThan(0);
+      expect(val(thick, [0.0034, 0, 0])).toBeGreaterThan(0);
+      expect(val(thick, [0.003, 0, 0])).toBeGreaterThan(0);
+      // the plate itself stays
+      expect(val(thick, [0.008, 0, 0])).toBeLessThan(0);
+      const { bad, compared } = check(thick, 300, 92, [0.001, 0.008], [0.0005, 0.003], 0.012);
+      expect(bad).toBe(0);
+      expect(compared).toBeGreaterThan(500);
     }
   });
 

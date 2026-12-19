@@ -23,7 +23,7 @@ import { HEAD } from '../anatomy/landmarks';
 import type { Box, V3 } from '../sdf/types';
 import type { ViewSpace } from '../tours/session';
 import { viewDirection, yawPitchOf, type SavedView } from '../tours/views';
-import { setCinemaRoundCorners } from '../tours/cinema';
+import { SCAN_SMOOTH_SIZES, setCinemaRoundCorners, setCinemaSmoothSizes } from '../tours/cinema';
 
 export const SCAN_GRID_ID = 'scan_hull';
 export const SCAN_MAP_ID = 'scan';
@@ -163,6 +163,7 @@ export function mapAppToScan(space: ScanSpace, builtins: readonly Poi[], tours: 
   setScanOpenings(SCAN_NARES);
   // the video camera's tracks: legs mapped to S can meet with a sharp jog (tours/cinema.ts roundCorners)
   setCinemaRoundCorners(true);
+  setCinemaSmoothSizes(SCAN_SMOOTH_SIZES);
   return builtins.map((p) => poiToScan(map, p, space));
 }
 

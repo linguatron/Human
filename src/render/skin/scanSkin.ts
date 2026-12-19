@@ -51,6 +51,13 @@ export const SKIN_CULL_PAD = 0.02;
  * once the hull distance exceeds this many observer sizes (at least SKIN_HYST_MIN m).
  */
 export const SKIN_HYST = 0.05;
+/**
+ * Duration (s) of the dissolve the video recorder draws over a handover of the skin to the body chunks (and
+ * back): at an opening the scan's narrow nostril gives way to the atlas's wider vestibule in one frame, which
+ * reads as a cut. The app itself swaps at once; tools/video/rec.js renders the previous state again for this
+ * long and blends it out (ScanSkin.dissolve, App.renderSkinState).
+ */
+export const SKIN_FADE = 0.5;
 export const SKIN_HYST_MIN = 2e-4;
 /** Attributes kept from the asset (aRest: _AREST, reserved). */
 const KEEP = new Set(['position', 'normal', 'tangent', 'uv', 'aRest']);
@@ -349,10 +356,21 @@ export class ScanSkin {
   error = '';
   /** Drawn this frame (update). */
   drawn = false;
+  /**
+   * The last handover within SKIN_FADE (a flight, not a jump or the first frame): the state before it and its
+   * weight in the dissolve (1 → 0), null otherwise. Read by the video recorder.
+   */
+  get dissolve(): { prev: boolean; w: number } | null {
+    return this.swapAge < SKIN_FADE ? { prev: !this.drawn, w: 1 - this.swapAge / SKIN_FADE } : null;
+  }
   /** Resolves when loading ends: true ready, false failed (the procedural skin stays). */
   readonly ready: Promise<boolean>;
   private settle!: (ok: boolean) => void;
   private outside: boolean | null = null;
+  /** Time (s) since the last handover (dissolve); Infinity: none to dissolve. */
+  private swapAge = Infinity;
+  /** Last frame's skin could be drawn (ready, body layer shown): a swap from there is a handover. */
+  private couldDraw = false;
   private order = SKIN_ORDER_OPAQUE;
 
   constructor(private readonly materials: TissueMaterials) {
@@ -418,15 +436,21 @@ export class ScanSkin {
    * SKIN_HYST × `scale`). Never inside: while it is drawn the body chunks are not, and inside the hull the
    * camera is in a lumen or opening whose walls are body chunks.
    */
-  update(v: { body: boolean; hullD: number; scale: number }): boolean {
+  update(v: { body: boolean; hullD: number; scale: number; dt?: number }): boolean {
     const band = Math.max(SKIN_HYST * v.scale, SKIN_HYST_MIN);
     if (Number.isFinite(v.hullD)) {
       if (this.outside === null) this.outside = v.hullD > 0;
       else if (this.outside && v.hullD < 0) this.outside = false;
       else if (!this.outside && v.hullD > band) this.outside = true;
     }
-    this.drawn = this.status === 'ready' && v.body && this.outside !== false;
+    const was = this.drawn, could = this.couldDraw;
+    this.couldDraw = this.status === 'ready' && v.body;
+    this.drawn = this.couldDraw && this.outside !== false;
     this.group.visible = this.drawn;
+    // a handover in flight (not a load, the body layer switched, a frame without dt) starts a dissolve
+    const dt = v.dt !== undefined && Number.isFinite(v.dt) ? Math.max(v.dt, 0) : Infinity;
+    if (this.drawn !== was && could && this.couldDraw && dt < Infinity) this.swapAge = 0;
+    else this.swapAge += dt;
     return this.drawn;
   }
 

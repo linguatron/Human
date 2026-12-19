@@ -1192,6 +1192,21 @@ export function treeGridLipschitzIn(root: CNode, box: ArrayLike<number>): number
   return r;
 }
 
+/**
+ * The finest sample spacing (m) of the grid leaves a tree evaluates in its own space (0: none, or a grid
+ * not registered in this thread). The composite is trilinear per cell: its gradient jumps across cell
+ * faces, so normals taken from taps much closer than this show the cells as flat facets.
+ */
+export function treeGridFinestCell(root: CNode): number {
+  let h = 0;
+  for (const p of gridLeavesOf(root).direct) {
+    let g: GridData;
+    try { g = gridOf(p); } catch { continue; }
+    for (const l of g.levels) if (l.h > 0 && (h === 0 || l.h < h)) h = l.h;
+  }
+  return h;
+}
+
 /** The grid leaves of a tree (shared subtrees once; thickened `h` fields too): in its own space, and the largest L of those under warps. */
 const LEAVES = new WeakMap<object, { direct: CGrid[]; warped: number }>();
 function gridLeavesOf(root: CNode): { direct: CGrid[]; warped: number } {

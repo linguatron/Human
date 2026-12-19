@@ -41,7 +41,7 @@ import { StudioBackground } from './background';
 import { createStudioEnvironment, STUDIO_DIRS } from './environment';
 import { LAMP_SPEC, LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
 import { ExposureMeter, METER } from './exposureMeter';
-import { eyeApexDepth, eyeStrength } from './cavity';
+import { eyeApexDepth, eyeStrength, openingInside } from './cavity';
 
 /** Tunables (exported for tests). */
 export const LIGHT = {
@@ -120,7 +120,8 @@ export const LIGHT = {
    * while the exposure meter is range-limited (frame darker than its target while the near walls'
    * highlights already are at their limit: exposureMeter.ts meterPush) and shrinks while the frame is
    * brighter than the target — views the lamp already lights well (the eardrum, a short tube) stay as
-   * they were. Time (s) for σ to cross its range, normally and in the first second after a jump.
+   * they were. Time (s) for σ to cross its range at the full signal (the signal grows with the frame's
+   * brightness error, exposureMeter.ts METER.pushSpan), normally and in the first second after a jump.
    */
   reachRate: 1.2,
   reachRateFast: 0.3,
@@ -406,7 +407,8 @@ export class Lighting {
       const d = THREE.MathUtils.smoothstep(eyeApexDepth(i, p), LIGHT.eyeLampDepth[0], LIGHT.eyeLampDepth[1]);
       inEye = Math.max(inEye, (1 - eyeStrength(i, p, s)) * d);
     }
-    return THREE.MathUtils.clamp(Math.max(insideness, inEye), 0, 1);
+    // inside a scan opening (nostril vestibule, ear canal: outside the hull, yet a tunnel)
+    return THREE.MathUtils.clamp(Math.max(insideness, inEye, openingInside(p)), 0, 1);
   }
 
   /**
@@ -417,7 +419,7 @@ export class Lighting {
    * that enters through the cornea still lights them (diffuse).
    */
   static studioSpecFor(p: THREE.Vector3, s: number): number {
-    return Math.min(eyeStrength(0, p, s), eyeStrength(1, p, s));
+    return Math.min(eyeStrength(0, p, s), eyeStrength(1, p, s), 1 - openingInside(p));
   }
 
   /**

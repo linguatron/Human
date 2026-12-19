@@ -72,11 +72,25 @@ export interface CinemaParams {
   levelRate: number;
   levelRamp: number;
   /**
+   * Arrive level: a move is flown ahead once when it starts (go()), and the roll it would arrive with — a
+   * steep stretch (down the throat) carries the up along without levelling, up to 140° off — is spread over
+   * the whole move as an extra roll (smootherstep), so the camera reaches the stop level and holds still
+   * instead of levelling out during the narration.
+   */
+  arriveLevel: boolean;
+  /**
    * Round the sharp corners of the joined track (roundCorners). Off in the atlas: its tracks have no such
    * corners and stay exactly as they were; the scan mode turns it on (setCinemaRoundCorners: its legs are
    * mapped to S, where two legs can meet with a jog).
    */
   roundCorners: boolean;
+  /**
+   * Smooth the size along the joined track (smoothSizes): half-width in sizes of optical length, 0 = off. Off
+   * in the atlas (its tracks stay exactly as they were); the scan mode turns it on (setCinemaSmoothSizes): the
+   * free space next to the scanned skin comes from a sampled grid whose far field is clamped per level, so
+   * autoFill × free stalls and drops in steps on an approach to the face, and the picture zooms in jerks.
+   */
+  smoothSizes: number;
 }
 
 export const DEFAULT_CINEMA: Readonly<CinemaParams> = Object.freeze({
@@ -103,7 +117,9 @@ export const DEFAULT_CINEMA: Readonly<CinemaParams> = Object.freeze({
   levelTau: 1.2,
   levelRate: 0.45,
   levelRamp: 0.5,
+  arriveLevel: true,
   roundCorners: false,
+  smoothSizes: 0,
 });
 
 /** The process-wide default of CinemaParams.roundCorners (app/scanSpace.ts mapAppToScan turns it on). */
@@ -111,6 +127,13 @@ let roundDefault = false;
 export function setCinemaRoundCorners(on: boolean): void {
   roundDefault = on;
 }
+/** The process-wide default of CinemaParams.smoothSizes (app/scanSpace.ts mapAppToScan sets it). */
+let smoothDefault = 0;
+export function setCinemaSmoothSizes(w: number): void {
+  smoothDefault = w > 0 ? w : 0;
+}
+/** The half-width the scan mode smooths the sizes over (sizes of optical length: ~1 s at cruise speed). */
+export const SCAN_SMOOTH_SIZES = 3;
 
 /** A point of the track with a view target: a stop (held) or the opening shot (passed through). */
 export interface CinemaMark {
@@ -185,7 +208,7 @@ function pointPiece(poi: Poi, stop: RouteStop | null): Piece {
  * CinemaError where a link between two legs cannot be flown (a wall in the way).
  */
 export function planCinema(route: Route, free: Free, opening: Poi | null = null, params: Partial<CinemaParams> = {}): CinemaTrack {
-  const P = { ...DEFAULT_CINEMA, roundCorners: roundDefault, ...params };
+  const P = { ...DEFAULT_CINEMA, roundCorners: roundDefault, smoothSizes: smoothDefault, ...params };
   const rawSize = (p: V3) => {
     const f = free(p[0], p[1], p[2]);
     return Math.min(P.maxScale, Math.max(P.minScale, P.autoFill * (Number.isFinite(f) && f > 0 ? f : P.minScale / P.autoFill)));
@@ -313,6 +336,7 @@ export function planCinema(route: Route, free: Free, opening: Poi | null = null,
   const seg = (q: number[], i: number) => Math.hypot(q[3 * i] - q[3 * i - 3], q[3 * i + 1] - q[3 * i - 2], q[3 * i + 2] - q[3 * i - 1]);
   for (let i = n0 - 2; i >= 0; i--) scale[i] = Math.min(scale[i], scale[i + 1] + P.sizeRate * seg(pos, i + 1));
   for (let i = 1; i < n0; i++) scale[i] = Math.min(scale[i], scale[i - 1] + P.sizeRate * seg(pos, i));
+  if (P.smoothSizes > 0) smoothSizes(pos, scale, marks.filter((m) => m.stop).map((m) => m.i), P.smoothSizes);
   // ── no two samples more than half a size apart (linear in position, exponential in size)
   const Q: number[] = [], S: number[] = [], at: number[] = [];
   for (let i = 0; i < n0; i++) {
@@ -436,6 +460,56 @@ function roundCorners(pos: number[], scale: number[], free: Free, radius: number
 }
 
 /** Logarithmic mean of two sizes: the mean size along a segment whose size changes exponentially. */
+/**
+ * Smooth the log size along a track (CinemaParams.smoothSizes), never above the given size: the log size is
+ * eroded (the smallest within ±w sizes of optical length) and then averaged with a triangle of the same
+ * half-width — every sample averaged lies within w of this one, so its eroded value is at most this one's
+ * size: the fit only improves. The rate of the zoom becomes continuous (no stall, no sudden dive, no sudden
+ * halt where a dive meets a path). The windows end at the stops (pin: sample indices), whose curated size
+ * is kept, blended in over ±w.
+ */
+function smoothSizes(pos: number[], scale: number[], pin: number[], w: number): void {
+  const n = scale.length;
+  if (n < 3) return;
+  const lg = scale.map(Math.log);
+  const u = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    const d = Math.hypot(pos[3 * i] - pos[3 * i - 3], pos[3 * i + 1] - pos[3 * i - 2], pos[3 * i + 2] - pos[3 * i - 1]);
+    u[i] = u[i - 1] + d / logMean(scale[i - 1], scale[i]);
+  }
+  // the windows end at the stops (a stop's size does not leak into the moves on either side of it)
+  const seg0 = new Int32Array(n), seg1 = new Int32Array(n);
+  {
+    const cuts = [...new Set(pin.filter((p) => p > 0 && p < n - 1))].sort((a, b) => a - b);
+    let a = 0;
+    for (const c of [...cuts, n - 1]) { for (let i = a; i <= c; i++) { if (i > a || a === 0) seg0[i] = a; seg1[i] = c; } a = c; }
+  }
+  const lo = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let m = lg[i];
+    for (let j = i - 1; j >= seg0[i] && u[i] - u[j] <= w; j--) m = Math.min(m, lg[j]);
+    for (let j = i + 1; j <= seg1[i] && u[j] - u[i] <= w; j++) m = Math.min(m, lg[j]);
+    lo[i] = m;
+  }
+  // triangle weights × the optical length each sample stands for (the samples are not evenly spaced)
+  const du = (j: number) => 0.5 * ((j > 0 ? u[j] - u[j - 1] : 0) + (j < n - 1 ? u[j + 1] - u[j] : 0)) + 1e-9;
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let acc = lo[i] * du(i), ws = du(i);
+    for (let j = i - 1; j >= seg0[i] && u[i] - u[j] < w; j--) { const k = (1 - (u[i] - u[j]) / w) * du(j); acc += lo[j] * k; ws += k; }
+    for (let j = i + 1; j <= seg1[i] && u[j] - u[i] < w; j++) { const k = (1 - (u[j] - u[i]) / w) * du(j); acc += lo[j] * k; ws += k; }
+    out[i] = Math.min(lg[i], acc / ws);
+  }
+  // near a stop its curated size comes back, blended in over ±w (toward the stop's own size, not toward the
+  // raw sizes around it: no bump on the way in or out; never above the raw size)
+  for (let i = 0; i < n; i++) {
+    let b = 0, k = -1;
+    for (const p of pin) { const x = 1 - smoother(Math.abs(u[i] - u[p]) / w); if (x > b) { b = x; k = p; } }
+    const target = k >= 0 ? Math.min(lg[i], lg[k]) : lg[i];
+    scale[i] = Math.exp(out[i] + (target - out[i]) * b);
+  }
+}
+
 function logMean(a: number, b: number): number {
   const r = b / a;
   return Math.abs(r - 1) > 1e-6 ? (b - a) / Math.log(r) : Math.sqrt(a * b);
@@ -456,6 +530,8 @@ interface Move {
   Tb: number;
   /** One pan from the held view straight to the next stop's view (two framed views close together). */
   direct: boolean;
+  /** Extra roll (rad) reached at the end of the move, eased in along it (arriveLevel). */
+  roll: number;
 }
 
 /**
@@ -545,8 +621,9 @@ export class CinemaPilot {
     // slow the whole move down (time stretched, distance kept) for a pan that needs longer
     const slow = Math.min(2.5, Math.max(1, need / T));
     if (slow > 1) { c /= slow; ta *= slow; tc *= slow; td *= slow; T *= slow; }
-    this.move = { from: this.at, to: next, ua: a.u, D, c, ta, tc, td, T, Ta: Math.min(Ta, T), Tb: Math.min(Tb, T), direct };
+    this.move = { from: this.at, to: next, ua: a.u, D, c, ta, tc, td, T, Ta: Math.min(Ta, T), Tb: Math.min(Tb, T), direct, roll: 0 };
     this.tau = 0;
+    if (P.arriveLevel) this.move.roll = this.arrivalRoll();
   }
 
   private end(): void {
@@ -572,6 +649,8 @@ export class CinemaPilot {
       const f = 1 - smoother(this.tau / Math.max(1e-6, mv.Ta));
       off = [this.carry[0] * f, this.carry[1] * f, this.carry[2] * f];
       if (this.tau >= mv.T) {
+        // the extra roll is all in: it becomes the state's (the hold has nothing left to level)
+        if (mv.roll !== 0 && this.up && this.dir) { this.up = rotAbout(this.up, this.dir, mv.roll); this.rollVel = 0; }
         this.move = null;
         this.carry = [0, 0, 0];
         u = this.track.marks[mv.to].u;
@@ -589,6 +668,29 @@ export class CinemaPilot {
     }
     this.uNow = u;
     return this.pose(u, off, dt);
+  }
+
+  /**
+   * The roll (rad, about the view) the current move would arrive with against the level of the stop's view:
+   * the move flown ahead on a copy of the pilot at 60 fps. 0 for a steep arrival view (no level there, and
+   * the hold does not level it either).
+   */
+  private arrivalRoll(): number {
+    const mv = this.move;
+    if (!mv) return 0;
+    const sim = Object.assign(Object.create(Object.getPrototypeOf(this)) as CinemaPilot, this);
+    (sim as unknown as { events: CinemaEvent[] }).events = [];
+    sim.move = { ...mv, roll: 0 };
+    sim.paused = false;
+    const steps = Math.ceil((mv.T / Math.max(0.05, Math.min(this.rate, this.speedFactor))) * 60) + 120;
+    for (let i = 0; i < steps && sim.move; i++) sim.update(1 / 60);
+    const d = sim.dir, up = sim.up;
+    if (sim.move || !d || !up || Math.abs(d[1]) >= 0.8) return 0;
+    const lv = levelUp(d);
+    if (!lv) return 0;
+    // signed angle up → lv about d
+    const cx = up[1] * lv[2] - up[2] * lv[1], cy = up[2] * lv[0] - up[0] * lv[2], cz = up[0] * lv[1] - up[1] * lv[0];
+    return Math.atan2(cx * d[0] + cy * d[1] + cz * d[2], up[0] * lv[0] + up[1] * lv[1] + up[2] * lv[2]);
   }
 
   /** The pose at the start (for the opening teleport). */
@@ -785,6 +887,13 @@ export class CinemaPilot {
       }
     }
     this.up = [ux, uy, uz];
+    // the move's extra roll (arriveLevel): on the output only, the state flies on as planned
+    if (mv && mv.roll !== 0) {
+      const th = mv.roll * smoother(this.tau / Math.max(1e-6, mv.T));
+      const c = Math.cos(th), s = Math.sin(th);
+      const fx = d[1] * uz - d[2] * uy, fy = d[2] * ux - d[0] * uz, fz = d[0] * uy - d[1] * ux;
+      ux = ux * c + fx * s; uy = uy * c + fy * s; uz = uz * c + fz * s;
+    }
     // ── yaw / pitch / roll (three.js 'YXZ', as FlightModel)
     const pitch = Math.asin(Math.max(-1, Math.min(1, d[1])));
     if (Math.hypot(d[0], d[2]) > 1e-4) this.yaw = Math.atan2(-d[0], -d[2]);
@@ -797,6 +906,13 @@ export class CinemaPilot {
 }
 
 /** World up minus its component along d (null where d is vertical). */
+/** v rotated by angle a about the unit axis k (v ⟂ k: the up about the view). */
+function rotAbout(v: V3, k: V3, a: number): V3 {
+  const c = Math.cos(a), s = Math.sin(a);
+  const fx = k[1] * v[2] - k[2] * v[1], fy = k[2] * v[0] - k[0] * v[2], fz = k[0] * v[1] - k[1] * v[0];
+  return [v[0] * c + fx * s, v[1] * c + fy * s, v[2] * c + fz * s];
+}
+
 function levelUp(d: V3): V3 | null {
   const lx = -d[1] * d[0], ly = 1 - d[1] * d[1], lz = -d[1] * d[2];
   const l = Math.hypot(lx, ly, lz);

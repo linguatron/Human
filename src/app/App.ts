@@ -431,6 +431,40 @@ export class App {
     this.camera.updateProjectionMatrix();
   }
 
+  /**
+   * The video recorder draws a second image during a handover of the scan skin (ScanSkin.dissolve, SKIN_FADE):
+   * true switches the frame's anti-aliasing from TAA to FXAA while it does (renderSkinState).
+   */
+  skinDissolveRender = false;
+
+  /** The scan skin drawn or not, with the body chunks as its underlay or in full (per frame and for renderSkinState). */
+  private applySkinState(drawn: boolean): void {
+    const s = this.state;
+    if (this.skin) this.skin.group.visible = drawn;
+    // under the opaque skin the body chunks of the openings stay as its underlay: the walls beyond the scan's
+    // collars (LodManager.skinWindows, TissueMaterials.setBodyUnderlay); in X-ray the skin alone
+    const under = drawn && !s.xray && this.materials.xray === 0;
+    this.materials.setBodyDrawn(!drawn || under);
+    this.materials.setBodyUnderlay(under ? SCAN_UNDERLAY_DEPTH : 0);
+    // the eyes seen through the scan's lid fissures: shaded from their analytic shape while the skin covers
+    // the body (render/eyeLook.ts), fading with the X-ray as the skin does
+    EYE_LOOK_UNIFORMS.uTsEyeLook.value.x = drawn ? 1 - this.materials.xray : 0;
+  }
+
+  /**
+   * Video recorder (tools/video/rec.js): draw the current frame again with the scan skin drawn or not — the state
+   * before its last handover (ScanSkin.dissolve) — into the canvas, then restore the frame's state. The recorder
+   * blends this image over the frame's own (a dissolve instead of a cut at an opening).
+   */
+  renderSkinState(drawn: boolean): void {
+    const sk = this.skin;
+    if (!sk) return;
+    this.applySkinState(drawn);
+    sk.syncOrder();
+    this.renderer.render(this.scene, this.camera);
+    this.applySkinState(sk.drawn);
+  }
+
   private frame(timestamp?: number): void {
     this.timer.update(timestamp);
     const dt = Math.max(0, Math.min(this.timer.getDelta(), 0.1));
@@ -482,20 +516,15 @@ export class App {
       // still outside the hull — the body chunks draw the walls (the scan's collars are coarse tubes, not
       // meant to be seen from inside), so the skin gives way as if the camera were inside
       let hs = hd;
-      if (hd > 0 && this.anatomy.lumens && this.lod.skinWindows?.some((b) =>
-        rp[0] >= b[0] && rp[0] <= b[3] && rp[1] >= b[1] && rp[1] <= b[4] && rp[2] >= b[2] && rp[2] <= b[5])) {
+      const inWindow = hd > 0 && !!this.lod.skinWindows?.some((b) =>
+        rp[0] >= b[0] && rp[0] <= b[3] && rp[1] >= b[1] && rp[1] <= b[4] && rp[2] >= b[2] && rp[2] <= b[5]);
+      if (inWindow && this.anatomy.lumens) {
         if (evalD(this.anatomy.lumens, rp[0], rp[1], rp[2]) < 0) hs = -hd;
       }
-      const drawn = this.skin.update({ body: s.layers.body, hullD: hs, scale: s.effectiveScale });
-      // under the opaque skin the body chunks of the openings stay as its underlay: the walls beyond the scan's
-      // collars (LodManager.skinWindows, TissueMaterials.setBodyUnderlay); in X-ray the skin alone
-      const under = drawn && !s.xray && this.materials.xray === 0;
-      this.materials.setBodyDrawn(!drawn || under);
-      this.materials.setBodyUnderlay(under ? SCAN_UNDERLAY_DEPTH : 0);
+
+      const drawn = this.skin.update({ body: s.layers.body, hullD: hs, scale: s.effectiveScale, dt });
+      this.applySkinState(drawn);
       this.lod.skinCover = drawn;
-      // the eyes seen through the scan's lid fissures: shaded from their analytic shape while the skin covers
-      // the body (render/eyeLook.ts), fading with the X-ray as the skin does
-      EYE_LOOK_UNIFORMS.uTsEyeLook.value.x = drawn ? 1 - this.materials.xray : 0;
     }
 
     // depth range follows the observer size (log depth buffer handles the ratio)
@@ -521,6 +550,8 @@ export class App {
     this.lighting.update(this.camera, s, dt, this.materials.xray);
     // (the X-ray switch and fade changed the skin's transparency this frame: its draw order follows)
     this.skin?.syncOrder();
+    // (a second render this frame for the recorder's dissolve: the temporal AA would blend the two)
+    if (this.skinDissolveRender && this.skin?.dissolve) getActiveOutput()?.setMode('fxaa');
     this.renderer.render(this.scene, this.camera);
 
     this.fpsAcc += dt; this.fpsFrames++;

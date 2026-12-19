@@ -54,6 +54,12 @@ export type XSub = Extract<CNode, { op: 'sub' }> & {
   hFull?: boolean;
   /** Outward growth stays this far below h's surface (inner layers must not reach the skin). */
   hc?: number;
+  /**
+   * Root mode: inward growth stops this much short of T inside the cavity (X ≤ b + T − g): the bones stay
+   * under the airway's mucosa (another layer's 2 mm lumen wall, itself thickened by T − 2 mm) — see
+   * thicken.ts SKELETON_LUMEN_INSET.
+   */
+  g?: number;
   /** b is below −margin everywhere in the box (treated as −∞, not evaluated). */
   bFull?: boolean;
 };
@@ -595,7 +601,7 @@ function recSub(o: XSub, M: number, depth: number): Pruned {
 
 /**
  * Thickened subtraction (see evalDist.ts): d = max(A, −B) (smooth k), B = max(b, X),
- * without h: A = a, X = a + T; with h: X = min(a + T, −h − T), A = min(a, G),
+ * without h: A = a, X = min(a, b − g) + T; with h: X = min(a + T, b + T − g, −h − T), A = min(a, G),
  * G = max(b − T, a − T, h, −h − T).
  */
 function recThickSub(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number, M: number, depth: number): Pruned {
@@ -615,7 +621,7 @@ function recThickSub(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number,
     return { op: 'neg', ch: rb, bb: o.bb };
   }
   // h: EMPTY (far outside the hull) ⇒ X < −(M + k) and G > M + k: a plain subtraction;
-  //    FULL (deep inside) ⇒ X = a + T and G > M + k: inward growth only
+  //    FULL (deep inside) ⇒ X = min(a, b) + T and G > M + k: inward growth only
   const hc = o.hc ?? 0;
   let rh: CNode | null = null, hlo = 0, hhi = 0;
   let plain = false;
@@ -636,8 +642,9 @@ function recThickSub(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number,
     }
     if (rb !== FULL) { blo = LO; bhi = HI; }
   }
-  // X bounds
-  let xlo = alo + T, xhi = ahi + T;
+  // X bounds (X ≤ b + T − g: growth stops T − g from the cavity's wall)
+  const g = o.g ?? 0;
+  let xlo = Math.min(alo, blo - g) + T, xhi = Math.min(ahi, bhi - g) + T;
   if (rh) {
     xlo = Math.min(xlo, -hhi - T);
     xhi = Math.min(xhi, -hlo - T);
@@ -674,6 +681,7 @@ function recThickSub(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number,
   if (HI < -M) return FULL;
   const out: XSub = { op: 'sub', a: ra, b: rb === FULL ? o.b : rb, k, bb: o.bb, T };
   if (rb === FULL) out.bFull = true;
+  if (g) out.g = g;
   if (rh) {
     out.h = rh;
     if (hc) out.hc = hc;

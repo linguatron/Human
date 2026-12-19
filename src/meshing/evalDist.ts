@@ -3,9 +3,16 @@
  * plus the thin-wall subtraction of the mesher's thickened trees (see chunkMesher.ts, "Thin walls"):
  *
  *   sub with T:      d = max(A, −B)  (smooth k: smax(A, −B, k)),  B = max(b, X)
- *     without h:     A = a,  X = a + T                          — a − (b ∩ inset(a, T)): walls grow
- *                                                                  inwards (into the cavity) to T
- *     with h (hull): X = min(a + T, −h − T)                     — the same, but only deeper than T
+ *     without h:     A = a,  X = min(a, b) + T                  — a − (b ∩ inset(a, T)): walls grow
+ *                                                                  inwards (into the cavity) to T, and
+ *                                                                  never more than T from the cavity's
+ *                                                                  wall: where a's surface crosses the
+ *                                                                  open lumen (an airway through the face
+ *                                                                  of a bone primitive) there is no wall,
+ *                                                                  and a + T alone lidded it with a
+ *                                                                  T-thick membrane (flat slabs across
+ *                                                                  the choanae at coarse levels)
+ *     with h (hull): X = min(a + T, b + T − g, −h − T)          — the same, but only deeper than T
  *                                                                  below the hull surface;
  *                    A = min(a, G),  G = max(b − T, a − T, h + hc, −h − T)
  *                                                                — within that skin band, walls grow
@@ -17,6 +24,8 @@
  *                                                                — outward growth only, clipped by the
  *                                                                  hull (h = −∞ with hFull)
  *   hc (default 0): outward growth stops hc below the hull (inner layers must not reach the skin)
+ *   g (default 0): inward growth stops g short of T (X ≤ b + T − g; also without h: X = min(a, b − g) + T):
+ *                  the bones stay under the airway mucosa of the body layer (thicken.ts SKELETON_LUMEN_INSET)
  *   sub with bFull:  b is −∞ over the evaluated region
  *
  * Warp nodes (sdf/restMap.ts): as sdf/evalBatch — the child is evaluated at M(x) in double precision
@@ -110,7 +119,7 @@ export class DistEvaluator {
         const tmp = this.pool.get(out.length);
         if (x.bFull) tmp.fill(-1e30, 0, cnt);
         else this.dist(n.b, X, Y, Z, cnt, tmp);
-        const T = x.T ?? 0;
+        const T = x.T ?? 0, inset = x.g ?? 0;
         if (T > 0 && (x.h || x.out)) {
           // h only matters where a lumen is within T of the wall (b < a + T): growth needs
           // b − T < a, and X can only exceed b if b < a + T. Evaluate it for those points only.
@@ -150,10 +159,10 @@ export class DistEvaluator {
               }
             }
           } else {
-            // root: B = max(b, min(a + T, −h − T)); A = min(a, max(b − T, a − T, h + hc, −h − T))
+            // root: B = max(b, min(a + T, b + T − g, −h − T)); A = min(a, max(b − T, a − T, h + hc, −h − T))
             for (let j = 0; j < m; j++) {
               const i = sel![j], a = out[i], b = tmp[i], h = th![j];
-              const xa = a + T, xh = -h - T;
+              const bg = b - inset, xa = (a < bg ? a : bg) + T, xh = -h - T;
               const xv = xa < xh ? xa : xh;
               if (xv > b) tmp[i] = xv;
               let g = b - T;
@@ -165,7 +174,8 @@ export class DistEvaluator {
           }
           if (th) this.pool.put(th);
         } else if (T > 0) {
-          for (let i = 0; i < cnt; i++) { const c = out[i] + T; if (c > tmp[i]) tmp[i] = c; }
+          // X = min(a, b − g) + T: growth stops T − g from the cavity's wall (no lid where a's surface crosses it)
+          for (let i = 0; i < cnt; i++) { const a = out[i], b = tmp[i], bg = b - inset, c = (a < bg ? a : bg) + T; if (c > b) tmp[i] = c; }
         }
         const k = n.k;
         if (k > 0) {

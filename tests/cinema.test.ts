@@ -83,6 +83,8 @@ describe.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('ci
     const dt = 1 / 60;
     let prev: CinemaPose | null = null, prevV = 0, hold = -1, t = 0, reached: number[] = [], ended = false;
     let maxAcc = 0, maxTurn = 0, maxRollRate = 0, minFree = Infinity, frames = 0, flyT = 0;
+    // the picture's rotation during each hold (rad): the camera arrives level and holds still
+    let holdTwist = 0, maxHoldTwist = 0;
     ap.go();
     while (!ended && t < 600) {
       const p = ap.update(dt);
@@ -100,12 +102,13 @@ describe.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('ci
         const a = dir(prev), b = dir(p);
         maxTurn = Math.max(maxTurn, Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) / dt);
         maxRollRate = Math.max(maxRollRate, twist(prev, p) / dt);
+        if (hold > 0) { holdTwist += twist(prev, p); maxHoldTwist = Math.max(maxHoldTwist, holdTwist); } else holdTwist = 0;
       }
       prev = p;
     }
     console.log(`cinema ${id}: ${track.count} samples, ${route.stops.length} stops, flight ${flyT.toFixed(1)} s, `
       + `max accel ${maxAcc.toFixed(2)} sizes/s², max turn ${maxTurn.toFixed(2)} rad/s, max twist ${maxRollRate.toFixed(2)} rad/s, `
-      + `min free ${minFree.toFixed(2)} × radius·size, min fit ${track.minFit.toFixed(2)}`);
+      + `min free ${minFree.toFixed(2)} × radius·size, min fit ${track.minFit.toFixed(2)}, hold twist ${maxHoldTwist.toFixed(3)} rad`);
     expect(ended).toBe(true);
     expect(reached).toEqual(route.stops.map((s) => s.n));
     expect(minFree).toBeGreaterThan(1);
@@ -113,5 +116,41 @@ describe.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('ci
     expect(maxAcc).toBeLessThan(5);
     expect(maxTurn).toBeLessThan(0.9);
     expect(maxRollRate).toBeLessThan(0.6);
+    expect(maxHoldTwist).toBeLessThan(0.05);
+  }, 300_000);
+});
+
+describe('cinema: smoothSizes (scan mode)', () => {
+  /** Largest change of the zoom rate d(log size)/dt between frames (1/s²) over the first move, and the move's frames. */
+  const zoomJerk = (track: ReturnType<typeof planCinema>) => {
+    const ap = new CinemaPilot(track, free), dt = 1 / 60;
+    ap.go();
+    let prev = 0, rate = NaN, jerk = 0;
+    for (let i = 0; i < 60 * 120 && ap.moving; i++) {
+      const s = ap.update(dt).scale;
+      if (prev > 0) {
+        const r = Math.log(s / prev) / dt;
+        if (Number.isFinite(rate)) jerk = Math.max(jerk, Math.abs(r - rate) / dt);
+        rate = r;
+      }
+      prev = s;
+    }
+    return jerk;
+  };
+
+  it('keeps the fit and the stops\' sizes, and the zoom of the opening dive no rougher', () => {
+    const def = TOURS.find((t) => t.id === 'breath')!;
+    const route = new RouteResolver(ctx).resolve(def);
+    const opening = ctx.pois.find((p) => p.id === def.opening) ?? null;
+    const raw = planCinema(route, free, opening, { smoothSizes: 0 });
+    const smooth = planCinema(route, free, opening, { smoothSizes: 3 });
+    expect(smooth.minFit).toBeGreaterThan(1);
+    const stopSizes = (t: typeof raw) => t.marks.filter((m) => m.stop).map((m) => t.scale[m.i]);
+    const a = stopSizes(raw), b = stopSizes(smooth);
+    expect(b.length).toBe(a.length);
+    b.forEach((s, k) => expect(s / a[k]).toBeCloseTo(1, 9));
+    const jr = zoomJerk(raw), js = zoomJerk(smooth);
+    console.log(`cinema smoothSizes: zoom jerk of the opening dive ${jr.toFixed(2)} → ${js.toFixed(2)} 1/s²`);
+    expect(js).toBeLessThanOrEqual(jr + 1e-6);
   }, 300_000);
 });
