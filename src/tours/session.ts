@@ -10,6 +10,7 @@ import { LAYERS } from '../anatomy/types';
 import type { AppState } from '../app/state';
 import type { FlyControls } from '../controls/FlyControls';
 import { BELOW_SLACK, evalBelow, evalD, evalInfo } from '../sdf/evalScalar';
+import { withWarpEstimate } from '../sdf/restMap';
 import type { CNode, V3 } from '../sdf/types';
 import type { UI, UIActions } from '../ui/UI';
 import { storage } from '../ui/dom';
@@ -67,6 +68,28 @@ export function tourFree(anatomy: Anatomy): (x: number, y: number, z: number) =>
   };
 }
 
+/** Margin of the free-space estimate inside the body (sdf/restMap.ts withWarpEstimate). */
+export const VIEW_FREE_MARGIN = 1.1;
+
+/**
+ * Free space for sizing the video camera (tours/cinema.ts planCinema, CinemaPilot): tourFree, but inside the
+ * body hull an estimate of the warped walls' distance (sdf/restMap.ts withWarpEstimate) instead of the certified
+ * bound — in scan mode the bound is 2.6× short in the stomach, and the camera flew it 2.4× smaller than in the
+ * atlas: close along the folds, coarse seams refining in view («Путь пищи» 224–270 s). Outside the hull (the
+ * face, the lips) the certified value as before: there the estimate overshoots (1.3× at the lips). Without
+ * warped layers (the atlas) the same as tourFree.
+ */
+export function tourFreeView(anatomy: Anatomy): (x: number, y: number, z: number) => number {
+  const cert = tourFree(anatomy);
+  const hull = anatomy.hullGeo ?? anatomy.hull;
+  if (!hull) return cert;
+  return (x, y, z) => {
+    const c = cert(x, y, z);
+    if (!(c > 0) || !(evalD(hull, x, y, z) < 0)) return c;
+    return Math.max(c, withWarpEstimate(VIEW_FREE_MARGIN, () => cert(x, y, z)));
+  };
+}
+
 type SessionActions = Pick<UIActions,
   'getTours' | 'warmTours' | 'startTour' | 'stopTour' | 'pauseTour' | 'nextStop' | 'setTourSpeed' | 'setTourVoice' |
   'activeTourId' | 'getBookmarks' | 'saveBookmark' | 'goBookmark' | 'renameBookmark' | 'deleteBookmark' | 'viewLink'>;
@@ -105,6 +128,7 @@ export class TourSession {
       // the leg-start teleports are computed under the layers of the view before (a stop may hide the skin
       // and the bones): they are sized with the tour's own walls, the layers the teleport restores
       freeAll,
+      freeView: tourFreeView(A),
       teleport: (t) => host.teleport({
         id: 'tour', name: t.name, group: 'outside', pos: t.pos, look: t.look, scale: t.scale, layers: t.layers, xray: t.xray,
       }),

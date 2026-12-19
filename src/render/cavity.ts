@@ -262,7 +262,50 @@ export function openingStrength(i: number, p: { x: number; y: number; z: number 
 export function openingInside(p: { x: number; y: number; z: number }, U: CavityUniforms = CAVITY_UNIFORMS): number {
   let r = 0;
   for (let i = 0; i < MAX_OPENINGS; i++) if (U.uTsOpC.value[i].w > 0) r = Math.max(r, 1 - openingStrength(i, p, U));
+  for (const o of LAMP_OPENINGS) r = Math.max(r, 1 - lampOpeningStrength(o, p));
   return r;
+}
+
+/**
+ * An opening for the lighting switch only (scan mode, setScanLampOpenings): rim centre `c` (world), outward
+ * axis `D`, lateral radius `r` (m), `approach` (m, < 0: outside the rim) — the depth along the axis from which a
+ * camera close to the axis starts to count as inside —, and `depth` (m): beyond it (+1 cm) the opening ends
+ * (a camera behind the head on the axis' extension is not in it).
+ */
+export interface LampOpening {
+  c: readonly number[];
+  D: readonly number[];
+  r: number;
+  approach: number;
+  depth: number;
+}
+
+interface LampOpeningU { c: THREE.Vector3; d: THREE.Vector3; r: number; approach: number; depth: number }
+const LAMP_OPENINGS: LampOpeningU[] = [];
+
+/**
+ * Openings that switch the lighting to the lamp (lighting.ts insideFor, studioSpecFor) and fade the hull term
+ * out (updateCavity) like the scan openings of setScanOpenings, but without their per-surface term: the
+ * mouth. The channel from the parted lips past the teeth to the oral cavity lies outside the scanned hull, as
+ * a nostril vestibule does, but its walls are the atlas' lips, teeth and gums (no scan collar at hull depth
+ * ≈ 0 to darken), and the light kept at depth along its axis would grey the teeth seen from outside.
+ */
+export function setScanLampOpenings(list: readonly LampOpening[]): void {
+  LAMP_OPENINGS.length = 0;
+  for (const o of list) {
+    const d = new THREE.Vector3(-o.D[0], -o.D[1], -o.D[2]).normalize();
+    LAMP_OPENINGS.push({ c: new THREE.Vector3(o.c[0], o.c[1], o.c[2]), d, r: o.r, approach: o.approach, depth: o.depth });
+  }
+}
+
+/** Strength of a lamp opening's outside light for a camera at p (as openingStrength): 1 outside, 0 well inside. */
+function lampOpeningStrength(o: LampOpeningU, p: { x: number; y: number; z: number }): number {
+  const qx = p.x - o.c.x, qy = p.y - o.c.y, qz = p.z - o.c.z;
+  const t = qx * o.d.x + qy * o.d.y + qz * o.d.z;
+  const rho = Math.hypot(qx - t * o.d.x, qy - t * o.d.y, qz - t * o.d.z);
+  const near = (1 - smoothstep(o.r, 1.5 * o.r, rho)) * smoothstep(OPENING_CAMERA_FADE[0], OPENING_CAMERA_FADE[1], t);
+  const axial = (1 - smoothstep(0.5 * o.r, 0.75 * o.r, rho)) * smoothstep(o.approach, OPENING_CAMERA_FADE[1], t);
+  return 1 - Math.max(near, axial) * (1 - smoothstep(o.depth, o.depth + 0.01, t));
 }
 
 const EYES: [number, number, number][] = [[HEAD.eyeL[0], HEAD.eyeL[1], HEAD.eyeL[2]], [HEAD.eyeR[0], HEAD.eyeR[1], HEAD.eyeR[2]]];
@@ -346,6 +389,7 @@ export function updateCavity(camera: THREE.Camera, state: AppState, xray: number
     CAVITY_UNIFORMS.uTsOpD.value[i].w = k;
     if (CAVITY_UNIFORMS.uTsOpC.value[i].w > 0) op = Math.min(op, k);
   }
+  for (const o of LAMP_OPENINGS) op = Math.min(op, lampOpeningStrength(o, tmp));
   setCavityConstants(hullStrength(state, xray) * Math.min(a, b) * op);
   CAVITY_UNIFORMS.uTsEyeA.value.w = a;
   CAVITY_UNIFORMS.uTsEyeB.value.w = b;

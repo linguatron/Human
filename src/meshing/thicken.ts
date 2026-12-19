@@ -34,7 +34,7 @@ import type { Box, CNode, COp } from '../sdf/types';
 import { isCPrim } from '../sdf/types';
 import { cull, EMPTY, FULL, type XSub } from './cull';
 import { DistEvaluator } from './evalDist';
-import { warpMapOf } from '../sdf/restMap';
+import { restMapIdsOf, warpMapOf } from '../sdf/restMap';
 
 export type SubKind = 'closed' | 'open' | 'carve';
 
@@ -222,6 +222,39 @@ function concentric(
 const grow = (b: Box, e: number): Box => [b[0] - e, b[1] - e, b[2] - e, b[3] + e, b[4] + e, b[5] + e];
 
 /**
+ * The warp factor of a thickened root subtraction (cull.ts XSub.rs): the smallest product of warp factors σ on a
+ * path from its operands a and b to a warp node (1 without warps). rs·c / stretch is as Lipschitz as a
+ * certified value for a child value c (σ·‖J_M‖ ≤ 1 and stretch ≥ ‖J_M‖ at the point), so the growth terms of
+ * the stretch mode (evalDist.ts) keep the field's Lipschitz bound.
+ */
+export function rawScale(x: XSub): number {
+  return Math.min(rawOf(x.a), x.bFull ? 1 : rawOf(x.b));
+}
+
+const RAW = new WeakMap<object, number>();
+/** rawScale of a subtree (1: no warp below it). */
+function rawOf(n: CNode): number {
+  if (isCPrim(n)) return 1;
+  const memo = RAW.get(n);
+  if (memo !== undefined) return memo;
+  const o = n as COp;
+  let r = 1;
+  switch (o.op) {
+    case 'warp': r = o.s * rawOf(o.ch); break;
+    case 'union': case 'inter': for (const c of o.ch) r = Math.min(r, rawOf(c)); break;
+    case 'sub': {
+      const x = o as XSub;
+      r = Math.min(rawOf(o.a), x.bFull ? 1 : rawOf(o.b));
+      if (x.h) r = Math.min(r, rawOf(x.h));
+      break;
+    }
+    default: r = rawOf(o.ch);
+  }
+  RAW.set(n, r);
+  return r;
+}
+
+/**
  * Rewrite a layer tree so that walls are at least T thick (see the header). Unchanged subtrees are
  * shared with the input; T ≤ 0 returns the input. `hull` (the body surface) enables the root and
  * open-hollowing modes; without it those subtractions grow inwards / stay exact. `growClip`: how far
@@ -256,6 +289,15 @@ function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: 
         // outward growth within the skin band reaches up to T beyond a's box
         if (hull) { r.h = hull; r.bb = grow(o.bb, T); }
         if (hull && growClip) r.hc = growClip;
+        // a root over warps (the body layer of the scan: (skin shell ∪ warp(solids)) − warp(lumens)) measures its
+        // walls with the warps' values divided by the stretch at the point (restMap.ts withWarpStretch): the
+        // certified ones are up to 1 / σ ≈ 3× short (the stomach's 2.8 mm wall read as 1.5 mm and grew 1 mm into
+        // the lumen at 1 mm cells, past the one-cell skirt of the finer neighbour: the colon showed through)
+        const rs = rawScale(r);
+        if (rs < 1) {
+          r.rs = rs;
+          r.rm = [...restMapIdsOf(r.a, o.b)];
+        }
         return r;
       }
       const a = thick(o.a, false, T, hull, growClip), b = thick(o.b, false, T, hull, growClip);

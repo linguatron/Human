@@ -25,7 +25,7 @@ import { evalD } from '../src/sdf/evalScalar';
 import { symEigen3 } from '../src/sdf/math';
 import type { Box, CNode, M3, V3 } from '../src/sdf/types';
 import {
-  FittedMap, getRestMap, registerRestMap, restForward, restMapSpecs, unregisterRestMap, type RestMap,
+  FittedMap, getRestMap, registerRestMap, restForward, restMapSpecs, unregisterRestMap, withWarpEstimate, type RestMap,
 } from '../src/sdf/restMap';
 import { decodeFitted, type FittedData } from '../src/sdf/restMapFitted';
 import { registerFittedBytes } from '../src/sdf/restMapLoad';
@@ -325,5 +325,36 @@ describe('fitted rest map: transport and loaders', () => {
     const other = raw.slice();
     other[other.length - 1] ^= 1;
     expect(() => registerRestMap({ id: 'test-fitted-mini', type: 'fitted', buf: other.buffer })).toThrow(/different definition/);
+  });
+});
+
+describe('fitted rest map: the estimate mode (withWarpEstimate)', () => {
+  const res: Resolver = { tissue: () => 0, label: () => 0 };
+  const scene = S.union(S.sphere([0.01, 0.005, 0], 0.03), S.box([-0.03, -0.02, 0.01], [0.02, 0.01, 0.015]));
+
+  it('takes the larger of the certified value and |c| / (k · max(1, σ_max(J_M(x)))), never above |c|; off again after', () => {
+    const tree = compile(S.warp(scene, 'test-fitted-mini'), res);
+    const child = compile(scene, res);
+    const r = rng(31), sup = mini.support!, K = 1.1, P = [0, 0, 0];
+    let wins = 0;
+    for (let s = 0; s < 400; s++) {
+      const x = [0, 1, 2].map((k) => sup[k] + r() * (sup[k + 3] - sup[k]));
+      const cert = evalD(tree, x[0], x[1], x[2]);
+      const est = withWarpEstimate(K, () => evalD(tree, x[0], x[1], x[2]));
+      mini.apply(x[0], x[1], x[2], P, 0);
+      const c = evalD(child, P[0], P[1], P[2]);
+      const want = Math.abs(c) / (K * Math.max(1, svd3(jac(mini, x[0], x[1], x[2]))[0]));
+      expect(Math.sign(est)).toBe(Math.sign(c));
+      expect(Math.abs(est)).toBeGreaterThanOrEqual(Math.abs(cert));
+      expect(Math.abs(est)).toBeLessThanOrEqual(Math.abs(c));
+      expect(Math.abs(est)).toBeCloseTo(Math.max(Math.abs(cert), want), 12);
+      if (want > Math.abs(cert) * (1 + 1e-9)) wins++;
+      // the mode is scoped to the call
+      expect(evalD(tree, x[0], x[1], x[2])).toBe(cert);
+    }
+    expect(wins).toBeGreaterThan(40);
+    // k < 1 switches it off (an estimate never above the child's own distance)
+    const x = [sup[0] + 0.4 * (sup[3] - sup[0]), sup[1] + 0.5 * (sup[4] - sup[1]), sup[2] + 0.6 * (sup[5] - sup[2])];
+    expect(withWarpEstimate(0.5, () => evalD(tree, x[0], x[1], x[2]))).toBe(evalD(tree, x[0], x[1], x[2]));
   });
 });

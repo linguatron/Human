@@ -118,6 +118,27 @@ describe('teeth and mandible (midline)', () => {
     expect(front(false, upEdge + 0.0003) - front(true, loEdge - 0.0003), 'overjet at rest').toBeGreaterThan(0.002);
   });
 
+  it('are not meshed a second time by the body layer: its copy lies inside the enamel facing the mouth', () => {
+    // The oral lumen's wall is the body layer, and the lumen cut by the teeth gave the body their surface, meshed
+    // beside the skeleton's own: the two fought in the depth buffer (dark flecks across the upper incisors).
+    // The body is carved 0.3 mm into the teeth (LumenSystem.bodyNode, mouth.ts BODY_CARVE_INSET).
+    const box = boxToS([-0.004, 1.50, 0.06, 0.004, 1.59, 0.11]);
+    const B = local(A.layers.body.root, box), L = local(A.lumens, box), T = local(A.layers.skeleton.root, box);
+    let n = 0;
+    for (let y = 1.535; y <= 1.575; y += 0.001) {
+      // the labial face of the upper / lower incisor at this height: the first tooth crossing from the front
+      let z = 0.11;
+      while (z > 0.06 && D(T, [0.0003, y, z]) > 0) z -= 0.00005;
+      if (z <= 0.06) continue;
+      let hi = z + 0.00005, lo = z;
+      for (let i = 0; i < 6; i++) { const m = (hi + lo) / 2; if (D(T, [0.0003, y, m]) > 0) hi = m; else lo = m; }
+      if (!(D(L, [0.0003, y, hi + 0.0002]) < 0)) continue; // a face the oral lumen meets (not the bare slit)
+      n++;
+      expect(D(B, [0.0003, y, lo - 0.0001]), `body 0.1 mm inside the enamel at y ${y.toFixed(3)}`).toBeGreaterThan(0);
+    }
+    expect(n, 'probed faces').toBeGreaterThan(5);
+  });
+
   it('has a symphysis of an adult height with soft tissue over the chin', () => {
     const infradentale = Math.max(...mand.filter((p) => p.z > 0.065).map((p) => p.y));
     const menton = mand.reduce((a, b) => (b.y < a.y ? b : a));

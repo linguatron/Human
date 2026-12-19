@@ -271,8 +271,8 @@ export abstract class RestMap {
    * σ·c here; a map with a local σ field returns a larger magnitude where it may (FittedMap.scale). Always a
    * lower bound of the S distance when |c| is one of the P distance, odd and non-decreasing in c.
    */
-  scale(_x: number, _y: number, _z: number, c: number, s: number): number {
-    return s * c;
+  scale(x: number, y: number, z: number, c: number, s: number): number {
+    return WARP_STRETCH ? c / this.stretchSmooth(x, y, z) : s * c;
   }
 
   /** scale() over many points: out[i] = value for the child value D[i] at the S point (X, Y, Z)[i]. */
@@ -280,7 +280,59 @@ export abstract class RestMap {
     X: ArrayLike<number>, Y: ArrayLike<number>, Z: ArrayLike<number>, cnt: number,
     D: ArrayLike<number>, out: { [i: number]: number }, s: number,
   ): void {
+    if (WARP_STRETCH) { stretchBatch(this, X, Y, Z, cnt, D, out); return; }
     for (let i = 0; i < cnt; i++) out[i] = s * D[i];
+  }
+
+  /** max(1, σ_max(J_M(x))) — the stretch of M at x alone (memoised for the last point: one per tree query). */
+  stretchAt(x: number, y: number, z: number): number {
+    const m = this.stretchMemo;
+    if (m[0] === x && m[1] === y && m[2] === z) return m[3];
+    const J = STRETCH_J;
+    this.jacobian(x, y, z, STRETCH_P, J);
+    // σ_max² = the largest eigenvalue of JᵀJ
+    const g: M3 = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) g[3 * i + j] = J[i] * J[j] + J[3 + i] * J[3 + j] + J[6 + i] * J[6 + j];
+    const ev = symEigen3(g).val;
+    const s = Math.max(1, Math.sqrt(Math.max(ev[0], ev[1], ev[2])));
+    m[0] = x; m[1] = y; m[2] = z; m[3] = s;
+    return s;
+  }
+  private readonly stretchMemo = [NaN, NaN, NaN, 1];
+
+  /** Lattice spacing of stretchSmooth (0: stretchAt itself; a fitted map: its finest spline spacing). */
+  protected stretchCell = 0;
+  private stretchCache: Map<number, number> | null = null;
+
+  /**
+   * stretchAt trilinearly interpolated from a lattice of spacing stretchCell (the nodes cached): continuous,
+   * in [1, L], about 3× cheaper than a Jacobian per point where the lattice is warm (the stretch mode's batches).
+   */
+  stretchSmooth(x: number, y: number, z: number): number {
+    const h = this.stretchCell;
+    if (!(h > 0)) return this.stretchAt(x, y, z);
+    const fx = x / h, fy = y / h, fz = z / h;
+    const i = Math.floor(fx), j = Math.floor(fy), k = Math.floor(fz);
+    const tx = fx - i, ty = fy - j, tz = fz - k;
+    let v = 0;
+    for (let c = 0; c < 8; c++) {
+      const di = c & 1, dj = (c >> 1) & 1, dk = c >> 2;
+      const w = (di ? tx : 1 - tx) * (dj ? ty : 1 - ty) * (dk ? tz : 1 - tz);
+      if (w > 0) v += w * this.stretchNode(i + di, j + dj, k + dk, h);
+    }
+    return v;
+  }
+
+  private stretchNode(i: number, j: number, k: number, h: number): number {
+    const key = i + 4096 + 8192 * (j + 4096 + 8192 * (k + 4096));
+    const c = (this.stretchCache ??= new Map());
+    let v = c.get(key);
+    if (v === undefined) {
+      if (c.size >= STRETCH_CACHE_MAX) c.clear();
+      v = this.stretchAt(i * h, j * h, k * h);
+      c.set(key, v);
+    }
+    return v;
   }
 
   /** Certified bounds over an S box (identity bounds away from the support). */
@@ -586,6 +638,69 @@ const S2CRIT = [(3 - Math.sqrt(3)) / 6, 0.5, (3 + Math.sqrt(3)) / 6];
  * BoundPyramid uses them as its finest cells), a continuous local σ field (kmin). W = M⁻¹ is Newton on this same
  * M (restForward), seeded by the fixed point of the coarsest level alone.
  */
+/**
+ * Estimate mode of the warp value (0: off — the certified value). Not a bound: the sphere tracing, the culling
+ * and the collisions keep the certified one. Inside the body the global σ = 1 / L (L ≈ 3: the hands, the face)
+ * makes far walls look 2.6× nearer than they are (the stomach: 8.4 mm for 21.7 mm), and a size taken from the
+ * free space (the video camera, tours/session.ts tourFreeView) shrinks with them; the local σ field only reaches
+ * as far as its radii and the lower envelope over their balls. Measured along «Путь пищи» inside the body: the
+ * child distance divided by k · ‖J_M(x)‖ with k = 1.1 stays at 0.62–0.97 of the ray-cast free distance.
+ */
+let WARP_ESTIMATE = 0;
+const STRETCH_J = new Float64Array(9);
+const STRETCH_P = new Float64Array(3);
+
+/**
+ * Run f with the warp values of the fitted maps estimated (see WARP_ESTIMATE): each also offers |c| / (k ·
+ * max(1, ‖J_M(x)‖₂)) where that is larger than the certified value — never more than |c| (the two-sided form of
+ * the evaluators' thresholds holds). Scalar queries only (evalD, evalBelow, evalInfo on this thread).
+ */
+export function withWarpEstimate<T>(k: number, f: () => T): T {
+  const prev = WARP_ESTIMATE;
+  WARP_ESTIMATE = k >= 1 ? k : 0;
+  try {
+    return f();
+  } finally {
+    WARP_ESTIMATE = prev;
+  }
+}
+
+/**
+ * Stretch mode of the warp value (withWarpStretch): the child's P value divided by the stretch of M at x alone,
+ * c / max(1, σ_max(J_M(x))) (RestMap.stretchSmooth: interpolated over the finest spline spacing) — the
+ * first-order S distance where the nearest surface lies along the most stretched direction, so at most the S
+ * distance near the surface (curvature of M aside), and between σ·c and c (stretch ≤ L = 1 / σ).
+ * Not a bound: the mesher's thickened roots over warps measure their walls with it (meshing/evalDist.ts,
+ * XSub.rs), clamped by the certified growth.
+ */
+let WARP_STRETCH: { X: ArrayLike<number>; E: Map<string, ArrayLike<number>> } | null = null;
+/** Lattice nodes cached per map by stretchSmooth (then the cache starts over): ~10 MB. */
+const STRETCH_CACHE_MAX = 1 << 18;
+
+/** WARP_STRETCH's batch path: the caller's stretches E[id][i] when X is its point array, else per point. */
+function stretchBatch(
+  m: RestMap, X: ArrayLike<number>, Y: ArrayLike<number>, Z: ArrayLike<number>, cnt: number,
+  D: ArrayLike<number>, out: { [i: number]: number },
+): void {
+  const E = WARP_STRETCH!.X === X ? WARP_STRETCH!.E.get(m.id) : undefined;
+  if (E) for (let i = 0; i < cnt; i++) out[i] = D[i] / E[i];
+  else for (let i = 0; i < cnt; i++) out[i] = D[i] / m.stretchSmooth(X[i], Y[i], Z[i]);
+}
+
+/**
+ * Run f with every warp value in the stretch mode (see WARP_STRETCH). E: per rest map id, the stretches
+ * (RestMap.stretchAt) at the points of the array X, which batch queries on X itself then reuse.
+ */
+export function withWarpStretch<T>(X: ArrayLike<number>, E: Map<string, ArrayLike<number>>, f: () => T): T {
+  const prev = WARP_STRETCH;
+  WARP_STRETCH = { X, E };
+  try {
+    return f();
+  } finally {
+    WARP_STRETCH = prev;
+  }
+}
+
 export class FittedMap extends RestMap {
   override readonly local: boolean = false;
   readonly support: Box;
@@ -606,6 +721,7 @@ export class FittedMap extends RestMap {
     this.Linv = 1 / Math.min(1, smin);
     this.du = Math.max(t.du, o.du);
     this.maxDisp = d.maxDisp;
+    if (d.levels.length) this.stretchCell = d.levels[d.levels.length - 1].h;
     if (FittedMap.localSigma && d.kmin.length) {
       this.ks = d.kmin.map((k) => slopeLimitedKmin(k, KS_DELTA));
       // slope of a term min(k·|c|, r): k·‖J_M‖·Lip(child) ≤ 1 plus |∇k|·|c| with |c| ≤ r / k (see KS_DELTA)
@@ -628,6 +744,7 @@ export class FittedMap extends RestMap {
    * below r (|c| < r / k): ≤ ksSlope(δ)·r / g, so warpLip = 1 + that (≈ 1.12).
    */
   override scale(x: number, y: number, z: number, c: number, s: number): number {
+    if (WARP_STRETCH) return c / this.stretchSmooth(x, y, z);
     const ks = this.ks;
     const a = Math.abs(c);
     let best = s * a;
@@ -640,6 +757,11 @@ export class FittedMap extends RestMap {
         if (v > best) best = v;
       }
     }
+    // the estimate mode (withWarpEstimate): |c| shrunk by the stretch at x alone (≤ |c|: the two-sided form holds)
+    if (WARP_ESTIMATE > 0 && best < a) {
+      const v = a / (WARP_ESTIMATE * this.stretchAt(x, y, z));
+      if (v > best) best = Math.min(v, a);
+    }
     return c < 0 ? -best : best;
   }
 
@@ -647,6 +769,7 @@ export class FittedMap extends RestMap {
     X: ArrayLike<number>, Y: ArrayLike<number>, Z: ArrayLike<number>, cnt: number,
     D: ArrayLike<number>, out: { [i: number]: number }, s: number,
   ): void {
+    if (WARP_STRETCH) { stretchBatch(this, X, Y, Z, cnt, D, out); return; }
     for (let i = 0; i < cnt; i++) out[i] = this.scale(X[i], Y[i], Z[i], D[i], s);
   }
 

@@ -51,6 +51,11 @@ export interface TourHost {
    * the view before (e.g. a stop that hides the skin and the bones) are still on screen.
    */
   freeAll(x: number, y: number, z: number): number;
+  /**
+   * Free space for sizing the video camera (tours/session.ts tourFreeView: inside the body an estimate of the
+   * warped walls' distance, not the certified bound); absent: freeAll.
+   */
+  freeView?(x: number, y: number, z: number): number;
   /** Fade-teleport; the player waits while controls.teleporter is busy. */
   teleport(t: TourTeleport): void;
   /** A dialog is open (the tour holds). */
@@ -518,7 +523,8 @@ export class TourPlayer {
    * fade in at its start and hold there until the first stop or go(). False: cannot be planned (normal flight).
    */
   private startCinema(route: Route): boolean {
-    const free = (x: number, y: number, z: number) => this.host.freeAll(x, y, z);
+    const host = this.host;
+    const free = host.freeView ? (x: number, y: number, z: number) => host.freeView!(x, y, z) : (x: number, y: number, z: number) => host.freeAll(x, y, z);
     let cine: CinemaPilot;
     try {
       const op = route.def.opening;

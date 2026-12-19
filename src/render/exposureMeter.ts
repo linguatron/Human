@@ -44,6 +44,12 @@ export const METER = {
    * the heart, with 2 by ≈ 10 %, with 3 it darkened by ≈ 12 %.
    */
   xrayFadePow: 2,
+  /**
+   * While the X-ray fades in, and this long (s) after: the fast adaptation at once, without the farHold wait. The
+   * see-through view behind a wall is several times darker than the wall the lamp was metered for — a change of
+   * the scene by intent, not a glint (the left atrium in «Путь пищи»: mean 22 of 255 for ≈ 0.5 s, back ≈ 1 s later).
+   */
+  xrayFastFor: 0.4,
   /** Exponent from the highlight ratio to the exposure change (highlights are compressed by ACES). */
   highGain: 2.4,
   /** Rows sampled per measurement and the frame interval between measurements. */
@@ -233,6 +239,8 @@ export class ExposureMeter {
   /** Correction of the plain view (no X-ray): the X-ray fades back out to it (update()'s `xray`). */
   private plain = 1;
   private xrayLast = 0;
+  /** Time (s) left of the fast adaptation of an X-ray fade-in (METER.xrayFastFor). */
+  private xrayFast = 0;
   /** Where the X-ray began to fade out: its blend and the correction then (null: not fading out). */
   private fadeOut: { blend: number; correction: number } | null = null;
 
@@ -347,7 +355,8 @@ export class ExposureMeter {
     this.farT = far ? Math.min(this.farT + Math.max(dt, 0), METER.farHold + METER.farRamp) : Math.max(0, this.farT - Math.max(dt, 0));
     // a lasting big change speeds up gradually (log-blend of the time constants), a short swing not at all
     const base = this.goal < this.correction ? METER.tauDown : METER.tauUp;
-    const sf = this.fast > 0 ? 1 : smoothstep01((this.farT - METER.farHold) / METER.farRamp);
+    this.xrayFast = xray > this.xrayLast ? METER.xrayFastFor : Math.max(0, this.xrayFast - Math.max(dt, 0));
+    const sf = this.fast > 0 || this.xrayFast > 0 ? 1 : smoothstep01((this.farT - METER.farHold) / METER.farRamp);
     const tau = sf >= 1 ? METER.tauFast : sf <= 0 ? base : Math.exp(Math.log(base) + (Math.log(METER.tauFast) - Math.log(base)) * sf);
     // the fast window after a snap starts with the first measurements (the lamp fades in first)
     if (this.active) this.fast = Math.max(0, this.fast - dt);

@@ -67,6 +67,16 @@ const FAUCES = {
 const ARCH = { y: 1.5560, thTop: 1.15, thBottom: -1.0, zTop: 0.0200, zBottom: 0.0265 };
 /** Soft palate + uvula keep-out: the respiratory module's own geometry. */
 const PALATE_PROXY = { softPalate: PHARYNX.softPalate, uvula: PHARYNX.uvula };
+/**
+ * How far the oral lumen carved from the body layer (MouthParts.bodyLumen) reaches into the teeth, gums and
+ * tongue (m). The cavity's wall is the body layer, and the lumen cut by those solids gave the body their
+ * very surfaces, meshed a second time beside the skeleton's and the organs' own: the two meshings of one
+ * surface fought in the depth buffer (dark flecks across the upper incisors the parted scan lips bare,
+ * flicker on the gums and the tongue as the levels of detail change). 0.3 mm inside them the body's copy
+ * stays hidden at every level the mouth is seen at closely (chord error ≪ 0.3 mm), and still draws them
+ * with those layers off.
+ */
+export const BODY_CARVE_INSET = 0.0003;
 
 type Kind = 'incisor' | 'canine' | 'premolar' | 'molar';
 interface ToothSpec {
@@ -384,6 +394,8 @@ function palatalRugae(): SdfNode[] {
 
 export interface MouthParts {
   lumen: SdfNode;
+  /** The lumen as carved from the body layer: into the teeth, gums and tongue by BODY_CARVE_INSET. */
+  bodyLumen: SdfNode;
   teeth: SdfNode;
   gums: SdfNode;
   tongue: SdfNode;
@@ -473,15 +485,13 @@ export function buildMouth(): MouthParts {
     S.capsule(P.uvula.a, P.uvula.b, P.uvula.r),
   ), 0.0008), 'oral_mucosa', 'dig_soft_palate');
 
-  const cuts = S.union(
-    teeth,
-    gums,
-    ridges,
-    tg.body,
-    softPalate,
-    lifted(S.union(...palatalRugae())),
-  );
-  const lumen0 = S.subtract(cav, cuts, 0.0006);
+  const rugae = lifted(S.union(...palatalRugae()));
+  /** The cavity less the structures facing it; those another layer draws shrunk by `inset`. */
+  const carveCavity = (inset: number) => {
+    const own = (n: SdfNode) => (inset ? S.offset(n, -inset) : n);
+    return S.subtract(cav, S.union(own(teeth), own(gums), ridges, own(tg.body), softPalate, rugae), 0.0006);
+  };
+  const lumen0 = carveCavity(0);
 
   // palatoglossal arches: on each side a fold from the soft palate arching down and forward to the side
   // of the tongue — the lateral boundary of the faucial isthmus, in front of the palatine tonsil (the
@@ -507,10 +517,12 @@ export function buildMouth(): MouthParts {
     const ap = qs.map((q, i) => add(q, mul(ds[i], 0.0004 + 0.0012 * (1 - e(i)))));
     if (qs.length >= 3) arches.push(S.tube(ap, qs.map((_, i) => 0.0006 + 0.0011 * e(i)), { t: 'oral_mucosa', l: 'dig_fauces', smooth: 3 }));
   }
-  const lumen = arches.length ? S.subtract(lumen0, S.union(...arches), 0.0010) : lumen0;
+  const archCut = arches.length ? S.union(...arches) : null;
+  const withArches = (l: SdfNode) => (archCut ? S.subtract(l, archCut, 0.0010) : l);
 
   return {
-    lumen,
+    lumen: withArches(lumen0),
+    bodyLumen: withArches(carveCavity(BODY_CARVE_INSET)),
     teeth,
     gums,
     tongue: tg.solid,

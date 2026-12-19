@@ -9,6 +9,7 @@ import { cull, EMPTY, FULL, type Pruned, type XSub } from '../src/meshing/cull';
 import { DistEvaluator } from '../src/meshing/evalDist';
 import { thickenTree, classifySub, SKELETON_LUMEN_INSET } from '../src/meshing/thicken';
 import { rng } from '../src/meshing/testScenes';
+import { registerRestMap, getRestMap, withWarpStretch } from '../src/sdf/restMap';
 
 const resolver = { tissue: () => 0, label: () => 0 };
 const C = (n: SdfNode): CNode => compile(n, resolver);
@@ -339,5 +340,87 @@ describe('cull: interval culling of SDF trees', () => {
     expect(cull(s, [0.5, 0.5, 0.5, 0.6, 0.6, 0.6], 0.01)).toBe(EMPTY);
     expect(cull(s, [-0.01, -0.01, -0.01, 0.01, 0.01, 0.01], 0.01)).toBe(FULL);
     expect(cull(s, [0.09, -0.01, -0.01, 0.11, 0.01, 0.01], 0.01)).toBe(s);
+  });
+});
+
+describe('thickened roots over warps (XSub.rs: the stretch mode)', () => {
+  // a strong shear 30 cm away sets the map's global factor σ = 1 / L; around the wall M is the identity, so the
+  // certified values there are σ × the distance — the scan's body layer, whose root subtraction lies above its warps
+  registerRestMap({
+    id: 'test-thick-shear', type: 'synthetic',
+    params: { c: [0.3, 0, 0], r0: 0.01, r1: 0.05, t: [0, 0, 0], axis: [1, 0, 0], angle: 0, shear: { c: [0.3, 0, 0], r: 0.04, e: [0, 1, 0], d: [0, 0, 1], g: 0.6 }, n: 16 },
+  });
+  const sigma = 1 / getRestMap('test-thick-shear').L;
+  const W = (n: SdfNode) => S.warp(n, 'test-thick-shear');
+  const hull = C(S.sphere([0, 0, 0], 0.2));
+  // a 2 mm wall around a 10 mm cavity, both under the warp; T between σ·2 mm and 2 mm
+  const T = 0.0018;
+  const inner = (t: CNode): number => {
+    // the cavity's wall along +x: the first solid point from the centre
+    const n = 400, X = new Float32Array(n), Y = new Float32Array(n), Z = new Float32Array(n), D = new Float32Array(n);
+    for (let i = 0; i < n; i++) X[i] = 0.008 + (i * 0.003) / n;
+    de.dist(t, X, Y, Z, n, D);
+    for (let i = 0; i < n; i++) if (D[i] < 0) return X[i];
+    return NaN;
+  };
+
+  it('measures the wall with the stretch-mode values: no growth into a cavity whose wall is thicker than T', () => {
+    expect(sigma).toBeLessThan(0.85);
+    expect(sigma * 0.002).toBeLessThan(T);
+    const layer = C(S.subtract(W(S.sphere([0, 0, 0], 0.012)), W(S.sphere([0, 0, 0], 0.01))));
+    const thick = thickenTree(layer, T, hull) as XSub;
+    expect(thick.rs).toBeCloseTo(sigma, 12);
+    expect(thick.rm).toEqual(['test-thick-shear']);
+    expect(inner(thick)).toBeCloseTo(0.01, 4);
+    // the certified values alone (2 mm read as σ·2 mm) grew the wall into the cavity: to 12 mm − T / σ
+    const cert: XSub = { ...thick };
+    delete cert.rs;
+    expect(inner(cert)).toBeCloseTo(0.012 - T / sigma, 4);
+    // a wall thinner than T still grows (to T, as below a warp)
+    const thin = thickenTree(C(S.subtract(W(S.sphere([0, 0, 0], 0.0112)), W(S.sphere([0, 0, 0], 0.01)))), T, hull);
+    expect(inner(thin)).toBeCloseTo(0.0112 - T, 4);
+  });
+
+  it('culls exactly: the pruned a and b give the same stretch-mode growth (warp intervals widened to the P ones)', () => {
+    // a non-warp box in the union with the warped shell: the dominance between them must hold for both modes
+    const layer = C(S.subtract(
+      S.union(W(S.sphere([0, 0, 0], 0.012)), S.box([0.011, 0, 0], [0.003, 0.004, 0.004])),
+      S.union(W(S.sphere([0, 0, 0], 0.01)), W(S.capsule([-0.02, 0, 0], [0.02, 0, 0], 0.002))),
+    ));
+    const thick = thickenTree(layer, T, hull);
+    expect((thick as XSub).rs).toBeCloseTo(sigma, 12);
+    const { bad, compared, reduced } = check(thick, 600, 17, [0.001, 0.008], [0.0005, 0.003], 0.015);
+    expect(bad).toBe(0);
+    expect(compared).toBeGreaterThan(1000);
+    expect(reduced).toBeGreaterThan(50);
+    // the operands themselves: in the stretch mode the pruned a and b equal the full ones within their margins
+    // and keep their signs — the certified intervals alone dropped the box where the warped shell was
+    // certified shallower but deeper in P
+    const r = rng(23), n = 64;
+    const X = new Float32Array(n), Y = new Float32Array(n), Z = new Float32Array(n), F = new Float32Array(n), V = new Float32Array(n);
+    let wrong = 0, near = 0;
+    for (let t = 0; t < 800; t++) {
+      const h = 0.0005 + 0.004 * r();
+      const c = [0.006 + 0.008 * r(), (r() * 2 - 1) * 0.004, (r() * 2 - 1) * 0.004];
+      const box: Box = [c[0] - h, c[1] - h, c[2] - h, c[0] + h, c[1] + h, c[2] + h];
+      const m = 0.0003 + 0.001 * r();
+      const p = cull(thick, box, m);
+      if (p === EMPTY || p === FULL || (p as XSub).rs === undefined) continue;
+      for (let i = 0; i < n; i++) { X[i] = box[0] + r() * 2 * h; Y[i] = box[1] + r() * 2 * h; Z[i] = box[2] + r() * 2 * h; }
+      for (const k of ['a', 'b'] as const) {
+        withWarpStretch(X, new Map(), () => {
+          de.dist((thick as XSub)[k], X, Y, Z, n, F);
+          de.dist((p as XSub)[k], X, Y, Z, n, V);
+        });
+        // (recThickSub keeps b exact T further out only while the hull may clip the growth)
+        const mk = k === 'a' || (p as XSub).h ? m + T : m;
+        for (let i = 0; i < n; i++) {
+          if ((V[i] < 0) !== (F[i] < 0)) wrong++;
+          if (Math.abs(F[i]) < mk) { near++; if (Math.abs(V[i] - F[i]) > 1e-7) wrong++; }
+        }
+      }
+    }
+    expect(wrong).toBe(0);
+    expect(near).toBeGreaterThan(5000);
   });
 });

@@ -287,7 +287,22 @@
     R.lastScale = sc;
     // a dissolve of the scan skin (render/skin SKIN_FADE): the chunks the handover uncovered all meshed first
     if (app.skin?.dissolve) { await settle(3000); return; }
-    await settle(R.cinema && ch > 0.004 ? 250 : (R.settleMs ?? 60));
+    // the camera passed into another cavity: the line-of-sight panorama of the new one first (LodManager.updateSight
+    // drops the old one; until the new one lands — after the stale panorama from outside, ≈ 2 s of worker time —
+    // the walls in view stay as coarse as without it, then refine at once: coarse seams on the palate for 1.5 s
+    // and a jump at 37.6 s of «Путь пищи»). Waiting until the old one and then the new one landed. Only on a change
+    // of cavity (requested key ≠ the last panorama's): a panorama dropped for distance inside the same cavity is
+    // renewed in the background as usual (waiting for each would stall every long flight for nothing).
+    const lod = app.lod;
+    if (R.cinema && lod.occ && !lod.sight && lod.occSvc?.busy && lod.losReqKey !== lod.sightKey && lod.debug().hullD < 0) {
+      const t0 = performance.now();
+      while (performance.now() - t0 < 8000 && !lod.sight && lod.occSvc.busy) await tick();
+    }
+    // the size's rate per second of sim time, not per frame: at 60 fps the same dive changes it half as much per
+    // frame as at 30 fps, so a per-frame threshold (0.004) gave the 60 fps take a shorter settle on dives than the
+    // 30 fps one (the stomach-fold cracks at 242 s of «Путь пищи» were the body layer's over-thickening at coarse
+    // levels, fixed in the mesher: XSub.rs; this threshold only evens the settle out between the profiles)
+    await settle(R.cinema && ch / (DT / 1000) > 0.12 ? 250 : (R.settleMs ?? 60));
   }
 
   // start a tour off the record: the opening teleport, then (fromStop > 1) a jump to that stop
@@ -400,6 +415,8 @@
       const fileOf = Object.fromEntries(names.map((t) => [t.id, t.file]));
       R.num = Object.fromEntries(names.map((t, i) => [t.id, i + 1]));
       setFormat(await profile(opts.profile || 'rec-720p30'));
+      // opts.quality: the app's quality preset for the whole run (src/app/state.ts QUALITY; «medium» as published)
+      app.setQuality(opts.quality || 'medium');
       await document.fonts.load(font(700, 0.05 * H)).catch(() => {});
       const jobs = (list === 'all' ? names.map((t) => t.id) : list).map((x) => {
         const [id, ownFile, own] = Array.isArray(x) ? x : [x];

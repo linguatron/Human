@@ -17,7 +17,7 @@ import { getRestMap } from '../sdf/restMap';
 import { pointToScan, poiToScan, type ScanSpace } from '../anatomy/registry';
 import type { Poi } from '../anatomy/types';
 import type { TourDef } from '../data/tours';
-import { placeCavityLandmarks, setScanOpenings } from '../render/cavity';
+import { placeCavityLandmarks, setScanLampOpenings, setScanOpenings } from '../render/cavity';
 import { placeEyeLook } from '../render/eyeLook';
 import { HEAD } from '../anatomy/landmarks';
 import type { Box, V3 } from '../sdf/types';
@@ -109,6 +109,18 @@ export const SCAN_NARES = [
   { c: [-0.00982, 1.57326, 0.12478], D: SCAN_OPENINGS.nostrilR.D, r: 0.006 },
 ] as const;
 
+/**
+ * The mouth for the lighting switch (render/cavity.ts setScanLampOpenings). Between the parted lips a ~25 mm
+ * channel past the teeth to the oral cavity lies OUTSIDE the scan hull (insideness 0 until ~3 mm before the
+ * tongue): the studio lights do not reach in, and the lamp came on only past the teeth — «Путь пищи» went
+ * dark (mean ≈ 15 of 255) for ≈ 3 s between the lips and the tongue. Rim: the middle of the lips' inner edges
+ * at the midline (upper lip z 0.1164–0.1196 at y 1.5478, lower 0.116–0.120 at y 1.5430); axis: the channel
+ * to the oral cavity (the tour's track from the lips to the tongue); radius: as the nostrils'. Approach
+ * 2.5 mm: the tour's first stop between the lips' front edges (2.7 mm out on the axis) keeps the studio light,
+ * the lamp takes over as the camera leaves it. Depth 35 mm: past the oral cavity (inside the hull anyway).
+ */
+export const SCAN_MOUTH = { c: [-0.0002, 1.5452, 0.117], D: [0, -0.05, 1], r: 0.008, approach: -0.0025, depth: 0.035 } as const;
+
 /** The unit vector along a + b. */
 const unit = (a: readonly number[], b: readonly number[]): number[] => {
   const v = [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -161,6 +173,7 @@ export function mapAppToScan(space: ScanSpace, builtins: readonly Poi[], tours: 
   placeCavityLandmarks((p) => toS(p));
   placeEyeLook((p) => toS(p));
   setScanOpenings(SCAN_NARES);
+  setScanLampOpenings([SCAN_MOUTH]);
   // the video camera's tracks: legs mapped to S can meet with a sharp jog (tours/cinema.ts roundCorners)
   setCinemaRoundCorners(true);
   setCinemaSmoothSizes(SCAN_SMOOTH_SIZES);
@@ -199,14 +212,23 @@ export function scanBox(space: ScanSpace, b: readonly number[]): Box {
  */
 export function scanWindows(space: ScanSpace): Box[] {
   const map = getRestMap(space.map);
-  const box = (p: readonly number[], r: number): Box => {
+  /** S box from lo to hi (m) around the image of atlas point p. */
+  const span = (p: readonly number[], lo: readonly number[], hi: readonly number[]): Box => {
     const c = pointToScan(map, p as number[]);
-    return [c[0] - r, c[1] - r, c[2] - r, c[0] + r, c[1] + r, c[2] + r];
+    return [c[0] + lo[0], c[1] + lo[1], c[2] + lo[2], c[0] + hi[0], c[1] + hi[1], c[2] + hi[2]];
   };
+  const box = (p: readonly number[], r: number): Box => span(p, [-r, -r, -r], [r, r, r]);
+  const m = HEAD.mouthCenter;
   return [
     box(HEAD.eyeL, 0.022), box(HEAD.eyeR, 0.022),
     box(HEAD.nostrilL, 0.015), box(HEAD.nostrilR, 0.015),
-    box(HEAD.mouthCenter, 0.035),
+    box(m, 0.035),
+    // the oral cavity and the pharynx behind the parted lips, as far as they are seen through the mouth slit
+    // from outside (the cheeks' inner walls, the fauces, the back wall of the oropharynx): without them the
+    // background showed through the slit (grey-blue) until the skin gave way to the body chunks at the lips,
+    // and the slit went dark in one frame
+    span(m, [-0.045, -0.035, -0.090], [0.045, 0.035, 0]),
+    span(m, [-0.030, -0.035, -0.135], [0.030, 0.035, -0.090]),
     box(HEAD.earCanalEntryL, 0.02), box(HEAD.earCanalEntryR, 0.02),
   ];
 }

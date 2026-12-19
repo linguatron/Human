@@ -1,7 +1,8 @@
 /**
  * Assembles anatomy modules into compiled render/collision layers.
  *
- *   body     = (skinShell ∪ walls[body]) − allLumens,   skinShell = hull − inset(hull, SKIN_T)
+ *   body     = (skinShell ∪ walls[body]) − bodyLumens,  skinShell = hull − inset(hull, SKIN_T)
+ *              (bodyLumens: allLumens with LumenSystem.bodyNode in place of node where given)
  *   L        = (solids[L] ∪ walls[L]) − allLumens        for skeleton / organs / vessels / nervous / muscles
  *              ∪ solids that keep clear of the lumens (SolidPart.outsideLumens: not carved)
  *   glass    = ∪ membranes                                (not carved, not solid)
@@ -246,6 +247,8 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
 
   const hull: SdfNode | null = hullParts.length ? (hullParts.length === 1 ? hullParts[0] : S.smooth(HULL_K, ...hullParts)) : null;
   const lumenAll: SdfNode | null = systems.length ? S.union(...systems.map((s) => s.node)) : null;
+  /** The lumens as carved from the body layer (LumenSystem.bodyNode). */
+  const lumenBody: SdfNode | null = systems.some((s) => s.bodyNode) ? S.union(...systems.map((s) => s.bodyNode ?? s.node)) : lumenAll;
 
   const wallOf = (s: LumenSystem): SdfNode => {
     const w = S.tag(S.offset(s.node, s.wall), s.wallTissue);
@@ -263,6 +266,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     return carveParts.length ? S.subtract(g, W(carveParts.length === 1 ? carveParts[0] : S.union(...carveParts)), SCAN_CARVE_K) : g;
   })();
   const lumenS: SdfNode | null = lumenAll ? W(lumenAll) : null;
+  const lumenBodyS: SdfNode | null = lumenBody === lumenAll ? lumenS : lumenBody ? W(lumenBody) : null;
 
   /**
    * A layer in S. The body layer is built around the scanned hull: its 4 mm shell, the lumen walls of the
@@ -285,7 +289,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     const free = lumenFree.body;
     if (!parts.length && !free.length) return null;
     const u = parts.length ? U(parts) : null;
-    const carved = u && lumenS ? S.subtract(u, lumenS) : u;
+    const carved = u && lumenBodyS ? S.subtract(u, lumenBodyS) : u;
     return free.length ? S.union(...(carved ? [carved] : []), W(U(free))) : carved;
   };
 
@@ -297,7 +301,8 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     const free = lumenFree[id];
     if (!parts.length && !free.length) return null;
     const u = parts.length === 1 ? parts[0] : parts.length ? S.union(...parts) : null;
-    const carved = u && lumenAll ? S.subtract(u, lumenAll) : u;
+    const lum = id === 'body' ? lumenBody : lumenAll;
+    const carved = u && lum ? S.subtract(u, lum) : u;
     return free.length ? S.union(...(carved ? [carved] : []), ...free) : carved;
   };
 

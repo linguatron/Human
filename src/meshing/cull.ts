@@ -60,6 +60,15 @@ export type XSub = Extract<CNode, { op: 'sub' }> & {
    * thicken.ts SKELETON_LUMEN_INSET.
    */
   g?: number;
+  /**
+   * Root mode over warps (thicken.ts): where the growth is active, the growth terms (X, G; not a and b
+   * themselves) also take a and b in the stretch mode (restMap.ts withWarpStretch) — the walls measured with
+   * the warps' values divided by the stretch at the point instead of the certified ones (up to 3× short) —
+   * scaled by rs, the smallest product of warp factors σ on a path to the warps (see evalDist.ts).
+   */
+  rs?: number;
+  /** With rs: the ids of the rest maps of the warps below. */
+  rm?: string[];
   /** b is below −margin everywhere in the box (treated as −∞, not evaluated). */
   bFull?: boolean;
 };
@@ -172,6 +181,13 @@ let qx0 = 0, qy0 = 0, qz0 = 0, qx1 = 0, qy1 = 0, qz1 = 0;
 let cx = 0, cy = 0, cz = 0, qr = 0;
 /** Interval of the last rec() result. */
 let LO = 0, HI = 0;
+/**
+ * Inside a and b of a root over warps (XSub.rs): the intervals must also hold for the stretch-mode values
+ * (evalDist.ts evaluates the pruned a and b both ways; restMap.ts withWarpStretch: between the certified value
+ * and the P one), so warp nodes take the union of their certified and P intervals — every dominance and margin
+ * decision above them then holds for either (a local map's certified interval is that union already).
+ */
+let RAWCTX = false;
 /** Gap of the node of the last quickLo() call. */
 let QG = 0;
 
@@ -354,8 +370,14 @@ function recWarp(o: Extract<COp, { op: 'warp' }>, M: number, depth: number): Pru
   const r = rec(o.ch, M / s, depth + 1);
   qx0 = s0x; qy0 = s0y; qz0 = s0z; qx1 = s1x; qy1 = s1y; qz1 = s1z; cx = scx; cy = scy; cz = scz; qr = sr;
   const [lo, hi] = warpInterval(map, LO, HI, s);
-  LO = lo;
-  HI = hi;
+  if (RAWCTX) {
+    // the child's interval is the P one
+    LO = Math.min(lo, LO);
+    HI = Math.max(hi, HI);
+  } else {
+    LO = lo;
+    HI = hi;
+  }
   if (r === EMPTY || r === FULL) return r;
   if (LO > M) return EMPTY;
   if (HI < -M) return FULL;
@@ -559,7 +581,10 @@ function recSub(o: XSub, M: number, depth: number): Pruned {
   const T = o.T ?? 0;
   const Mc = M + k;
   // a feeds −a − T inside thickened subtractions: keep it exact T deeper
+  const raw0 = RAWCTX;
+  if (o.rs !== undefined) RAWCTX = true;
   const ra = rec(o.a, Mc + T, depth + 1);
+  RAWCTX = raw0;
   const alo = LO, ahi = HI;
   if (ra === EMPTY) return EMPTY;
   if (T > 0) return o.out ? recThickOut(o, ra, alo, ahi, M, depth) : recThickSub(o, ra, alo, ahi, M, depth);
@@ -602,7 +627,7 @@ function recSub(o: XSub, M: number, depth: number): Pruned {
 /**
  * Thickened subtraction (see evalDist.ts): d = max(A, −B) (smooth k), B = max(b, X),
  * without h: A = a, X = min(a, b − g) + T; with h: X = min(a + T, b + T − g, −h − T), A = min(a, G),
- * G = max(b − T, a − T, h, −h − T).
+ * G = max(b − T, a − T, h, −h − T). With rs (stretch-mode growth over warps) the value lies between that and a − b.
  */
 function recThickSub(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number, M: number, depth: number): Pruned {
   const k = o.k, T = o.T!, Mc = M + k;
@@ -633,8 +658,12 @@ function recThickSub(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number,
   // b (growth needs it exact T further out)
   let rb: Pruned = FULL;
   let blo = -Infinity, bhi = -Mc - T;
+  const raw = o.rs !== undefined;
   if (!o.bFull) {
+    const raw0 = RAWCTX;
+    if (raw) RAWCTX = true;
     rb = rec(o.b, rh ? Mc + T : Mc, depth + 1);
+    RAWCTX = raw0;
     if (rb === EMPTY) {
       // nothing carved and no lumen within reach of growth: result = a
       LO = alo; HI = ahi;
@@ -666,22 +695,25 @@ function recThickSub(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number,
     const glo = Math.max(blo - T, alo - T, hlo + hc, -hhi - T), ghi = Math.max(bhi - T, ahi - T, hhi + hc, -hlo - T);
     Alo = Math.min(alo, glo);
     Ahi = Math.min(ahi, ghi);
-    if (glo >= ahi && Blo >= -alo + k) {
+    // (the stretch-mode growth may stop short of X: only b itself then bounds B from below)
+    if (glo >= ahi && (raw ? blo : Blo) >= -alo + k) {
       // no growth anywhere in the box and nothing carved: result = a
       LO = alo; HI = ahi;
       return ra;
     }
-  } else if (alo + Blo >= k) {
+  } else if (alo + (raw ? blo : Blo) >= k) {
     LO = alo; HI = ahi;
     return ra;
   }
+  // the stretch-mode growth lies between none and the certified growth: the value between this one and a − b
   LO = umax(Alo, -Bhi, k);
-  HI = umax(Ahi, -Blo, k);
+  HI = raw ? umax(ahi, -blo, k) : umax(Ahi, -Blo, k);
   if (LO > M) return EMPTY;
   if (HI < -M) return FULL;
   const out: XSub = { op: 'sub', a: ra, b: rb === FULL ? o.b : rb, k, bb: o.bb, T };
   if (rb === FULL) out.bFull = true;
   if (g) out.g = g;
+  if (raw) { out.rs = o.rs; out.rm = o.rm; }
   if (rh) {
     out.h = rh;
     if (hc) out.hc = hc;

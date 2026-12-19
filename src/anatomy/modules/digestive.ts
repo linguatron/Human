@@ -33,7 +33,7 @@ export const digestiveModule: AnatomyModule = {
     const si = smallIntestine();
     return {
       lumens: [
-        { id: 'dig_oral', name: 'Полость рта', node: mouth.lumen, wall: 0.003, wallLayer: 'body', wallTissue: 'muscle', clipToHull: true },
+        { id: 'dig_oral', name: 'Полость рта', node: mouth.lumen, bodyNode: mouth.bodyLumen, wall: 0.003, wallLayer: 'body', wallTissue: 'muscle', clipToHull: true },
         { id: 'dig_esophagus', name: 'Пищевод', node: eso.lumen, wall: 0.003, wallLayer: 'body', wallTissue: 'gi_wall' },
         { id: 'dig_stomach', name: 'Желудок', node: st.lumen, wall: 0.003, wallLayer: 'body', wallTissue: 'stomach_wall' },
         { id: 'dig_small_intestine', name: 'Тонкая кишка', node: S.union(du.lumen, si.lumen), wall: SI.wall, wallLayer: 'body', wallTissue: 'gi_wall' },

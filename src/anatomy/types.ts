@@ -67,6 +67,13 @@ export interface LumenSystem {
   wallLayer: LayerId;
   wallTissue: string;
   clipToHull?: boolean;
+  /**
+   * The lumen as carved from the body layer, when it differs from `node`. A cavity with a body-layer wall
+   * that faces solids of other layers (the teeth, gums and tongue in the mouth) is carved a little into them
+   * from the body, so that the body's surface lies hidden behind theirs instead of on them: two meshings of
+   * one surface fight in the depth buffer. The other layers, the walls and the lumens' own uses take `node`.
+   */
+  bodyNode?: SdfNode;
 }
 
 export interface SolidPart {

@@ -35,6 +35,40 @@ describe('exposure meter: X-ray fade-out', () => {
     expect(mid).toBeLessThan(Math.sqrt(3 * plain));
   });
 
+  it('follows the darker see-through view at once while the X-ray fades in', () => {
+    // a meter with a fake WebGL2 context whose readback returns the frame brightness the scene asks for
+    let level = 88;
+    const gl = {
+      PIXEL_PACK_BUFFER: 1, STREAM_READ: 2, RGBA: 3, UNSIGNED_BYTE: 4, SYNC_GPU_COMMANDS_COMPLETE: 5, SYNC_STATUS: 6, SIGNALED: 7,
+      drawingBufferWidth: 8, drawingBufferHeight: 8,
+      isContextLost: () => false, isBuffer: () => true, createBuffer: () => ({}), deleteBuffer: () => {}, bindBuffer: () => {},
+      bufferData: () => {}, readPixels: () => {}, fenceSync: () => ({}), deleteSync: () => {}, getSyncParameter: () => 7,
+      getBufferSubData: (_t: number, _o: number, dst: Uint8Array) => { for (let i = 0; i < dst.length; i += 4) { dst[i] = dst[i + 1] = dst[i + 2] = Math.min(255, Math.round(level)); dst[i + 3] = 255; } },
+    } as unknown as WebGL2RenderingContext;
+    const m = new ExposureMeter(gl);
+    const dt = 1 / 30;
+    // the esophagus wall right in front of the lamp: metered down to ≈ ×0.3 (the left atrium stop, the test take)
+    const wall = 88 / 0.3;
+    for (let i = 0; i < 300; i++) { level = wall * m.correction; m.update(dt, true, false, 0); m.capture(); }
+    expect(m.correction).toBeCloseTo(0.3, 1);
+    // the X-ray fades in over 0.5 s: the see-through view behind the wall is ≈ 6× darker (mean 22 of 255 at ×0.29)
+    const lows: number[] = [];
+    let reached = -1;
+    for (let i = 0; i < 60; i++) {
+      const x = Math.min(1, (i + 1) * dt / 0.5);
+      const base = wall * Math.exp(Math.log(1 / 6) * x);
+      level = base * m.correction;
+      lows.push(level);
+      if (reached < 0 && x >= 1 && level > 0.75 * 88) reached = (i + 1) * dt;
+      m.update(dt, true, false, x); m.capture();
+    }
+    // no dark dip below ≈ half the target, back near the target ≈ 0.3 s after the fade (was ≈ 1 s)
+    expect(Math.min(...lows)).toBeGreaterThan(40);
+    expect(reached).toBeGreaterThan(0);
+    expect(reached).toBeLessThan(0.85);
+    m.dispose();
+  });
+
   it('leaves the correction alone without an X-ray', () => {
     const m = new ExposureMeter(null);
     m.correction = m.goal = 1;
