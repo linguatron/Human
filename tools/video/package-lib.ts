@@ -22,6 +22,11 @@ export const LEAVE_AFTER_S = 1.8;
 export const CHAPTER_MIN_S = 10;
 export const CHAPTER_MIN_FRAC = 0.02;
 /**
+ * How late a chapter may start after its narration began when the chapter before it is too short and the next one
+ * has to move later as well (07 «Глаз», 2026-12-20: a 7 s hook, the iris from 7 s to 19 s).
+ */
+export const CHAPTER_LATE_S = 4;
+/**
  * Subtitle rules (Netflix Russian timed text guide): ≤ 42 characters a line, ≤ 2 lines, 1–7 s, a 2-frame gap.
  * Reading speed: cues aim at 17 characters/s, but the captions are verbatim and the synthesised voice reads
  * some sentences at 18–20, so only more than 20 (maxCpsHard) is a problem: a slower cue would lag the voice.
@@ -94,11 +99,16 @@ export function chapters(clips: Clip[], duration: number, overrides: Record<numb
   }
   const min = Math.max(CHAPTER_MIN_S, CHAPTER_MIN_FRAC * duration);
   // a chapter that would leave the one before it too short starts a little later (≤ a few seconds after its
-  // narration began) when it stays long enough itself: a short opening line (≈ 9 s) keeps its own chapter
+  // narration began) when it stays long enough itself: a short opening line (≈ 9 s) keeps its own chapter.
+  // When it would not, it may still move if the next chapter can follow it within CHAPTER_LATE_S of its own
+  // narration (the next pass moves that one).
+  const said = list.map((c) => c.start);
   for (let i = 1; i < list.length; i++) {
     const want = list[i - 1].start + Math.ceil(min);
+    if (list[i].start >= want) continue;
     const end = i + 1 < list.length ? list[i + 1].start : duration;
-    if (list[i].start < want && end - want >= min) list[i].start = want;
+    const endLate = i + 1 < list.length ? Math.max(end, said[i + 1] + CHAPTER_LATE_S) : duration;
+    if (end - want >= min || (want - said[i] <= CHAPTER_LATE_S && endLate - want >= min)) list[i].start = want;
   }
   const out: Chapter[] = [];
   for (let i = 0; i < list.length; i++) {

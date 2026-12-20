@@ -290,6 +290,10 @@ uniform float uTsBump;
 uniform float uTsCoat;
 uniform float uTsTime;
 uniform float uTsScale;
+// glass: the near fade of a membrane, from x to y observer sizes (materials.ts glassNearRange)
+uniform vec2 uTsGlassNear;
+// opacity share of glass while the camera is near a glass surface (materials.ts GLASS_WALL)
+uniform float uTsGlassWall;
 uniform vec3 uTsBackTint;
 // skin relief: weights of the furrow network (x) and the pores (y)
 uniform vec2 uTsSkinPat;
@@ -746,8 +750,11 @@ ${CAVITY_FRAG_APPLY}
   float tsSpec = min( dot( totalSpecular * vTsOcc, vec3( 0.3333 ) ), 0.5 );
   diffuseColor.a = clamp( tsBase + 0.5 * tsGf + tsSpec, 0.0, 0.92 );
   // a membrane the camera flies through (valve cusps on a tour, the eardrum, the cornea) dissolves
-  // within ~1 observer size instead of being cut by the near plane into ragged triangles
-  diffuseColor.a *= smoothstep( 0.3, 1.1, length( vViewPosition ) / max( uTsScale, 1e-9 ) );
+  // near the camera instead of being cut by the near plane into ragged triangles: within ~1 observer
+  // size at rest, farther ahead while the camera moves (materials.ts glassNearRange)
+  diffuseColor.a *= smoothstep( uTsGlassNear.x, uTsGlassNear.y, length( vViewPosition ) / max( uTsScale, 1e-9 ) );
+  // crossing a glass surface (into the cornea, between the lens layers) the glass beyond fades in (materials.ts GLASS_WALL)
+  diffuseColor.a *= uTsGlassWall;
 }
 #endif
 `;

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { TissueMaterials, bandsForQuality } from '../src/render/materials';
+import { GLASS_NEAR, GLASS_WALL, TissueMaterials, bandsForQuality, glassNearRange, glassWallShare } from '../src/render/materials';
 import { patchTissueShader } from '../src/render/tissueShader';
 import * as TS from '../src/render/tissueShader';
 import { LIGHT_PATCH_OK, LIGHTS_PARS_SCALE_FREE, LIGHT_SOFT, ChunkPatcher } from '../src/render/shaderUtil';
@@ -178,6 +178,78 @@ describe('TissueMaterials', () => {
     tm.layers.body.onBeforeCompile(sb as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
     expect(sb.uniforms.uTsXray).toBeDefined();
     expect(sb.uniforms.uTsCamHi).toBe(sh.uniforms.uTsCamHi);
+  });
+
+  it('glass near fade: ~1 size at rest, farther ahead while the camera flies, a teleport is not motion', () => {
+    // «Слух»: the eardrum's cone and the round window flashed as the camera flew through them (materials.ts GLASS_NEAR)
+    expect(TS.TISSUE_FRAG_ALPHA).toContain('smoothstep( uTsGlassNear.x, uTsGlassNear.y, length( vViewPosition ) / max( uTsScale, 1e-9 ) )');
+    expect(TISSUE_FRAG_PARS).toContain('uniform vec2 uTsGlassNear;');
+    expect(glassNearRange(0)).toEqual([GLASS_NEAR.from, GLASS_NEAR.to]);
+    expect(glassNearRange(NaN)).toEqual([GLASS_NEAR.from, GLASS_NEAR.to]);
+    expect(glassNearRange(-3)).toEqual([GLASS_NEAR.from, GLASS_NEAR.to]);
+    const [a2, b2] = glassNearRange(2);
+    expect(b2).toBeGreaterThan(3.5);
+    expect(a2).toBeGreaterThan(1);
+    expect(glassNearRange(50)).toEqual(glassNearRange(GLASS_NEAR.maxSpeed));
+
+    const tm = new TissueMaterials(fakeAnatomy);
+    const state = new AppState();
+    state.effectiveScale = 0.001;
+    const cam = new THREE.PerspectiveCamera();
+    const sh = physicalShader();
+    tm.layers.glass.onBeforeCompile(sh as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+    const near = sh.uniforms.uTsGlassNear.value as THREE.Vector2;
+    const dt = 1 / 60;
+    let t = 0;
+    cam.position.set(0.05, 1.6, 0.01);
+    tm.update(cam, state, t);
+    expect(near.y).toBeCloseTo(GLASS_NEAR.to, 9);
+    // a jump of 30 cm (a teleport) leaves it at rest
+    cam.position.x += 0.3; cam.updateMatrixWorld();
+    tm.update(cam, state, (t += dt));
+    expect(near.y).toBeCloseTo(GLASS_NEAR.to, 9);
+    // 2 sizes / s for 2 s: the fade reaches far ahead
+    for (let i = 0; i < 120; i++) { cam.position.x -= 2 * 0.001 * dt; cam.updateMatrixWorld(); tm.update(cam, state, (t += dt)); }
+    expect(near.y).toBeGreaterThan(glassNearRange(2)[1] - 0.05);
+    expect(near.x).toBeGreaterThan(glassNearRange(2)[0] - 0.05);
+    // holding still: back to the rest range within ~2 s
+    for (let i = 0; i < 120; i++) tm.update(cam, state, (t += dt));
+    expect(near.y).toBeLessThan(GLASS_NEAR.to + 0.05);
+  });
+
+  it('glass fades while the camera crosses a glass surface (the cornea and the lens in «Глаз»)', () => {
+    // «Глаз» 0:38.4 / 1:08.7: through the cornea and between the lens layers a pale veil filled the frame in one frame
+    expect(TS.TISSUE_FRAG_ALPHA).toContain('diffuseColor.a *= uTsGlassWall;');
+    expect(TISSUE_FRAG_PARS).toContain('uniform float uTsGlassWall;');
+    const s = 0.001;
+    expect(glassWallShare(Infinity, s)).toBe(1); // no glass layer / far from glass: as before
+    expect(glassWallShare(NaN, s)).toBe(1);
+    expect(glassWallShare(0, s)).toBe(0); // on the surface: glass is not drawn
+    expect(glassWallShare(1e-9, s)).toBeLessThan(1e-5);
+    expect(glassWallShare(GLASS_WALL.dist * s, s)).toBe(1);
+    expect(glassWallShare(0.75 * s, s)).toBe(1); // the pupil stop, 0.75 sizes deep: as before
+    const steps = Array.from({ length: 21 }, (_, i) => glassWallShare((i / 20) * GLASS_WALL.dist * s, s));
+    for (let i = 1; i < steps.length; i++) {
+      expect(steps[i]).toBeGreaterThanOrEqual(steps[i - 1]);
+      expect(steps[i] - steps[i - 1]).toBeLessThan(0.08); // no step: ≤ 8 % per 1/20 of the distance
+    }
+
+    const tm = new TissueMaterials(fakeAnatomy);
+    const state = new AppState();
+    state.effectiveScale = s;
+    const cam = new THREE.PerspectiveCamera();
+    const sh = physicalShader();
+    tm.layers.glass.onBeforeCompile(sh as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+    tm.update(cam, state, 0);
+    expect(state.glassDist).toBe(Infinity);
+    expect(sh.uniforms.uTsGlassWall.value).toBe(1);
+    state.glassDist = 0.25 * GLASS_WALL.dist * s;
+    tm.update(cam, state, 1 / 60);
+    expect(sh.uniforms.uTsGlassWall.value).toBeGreaterThan(0.1);
+    expect(sh.uniforms.uTsGlassWall.value).toBeLessThan(0.3);
+    state.glassDist = 2 * s;
+    tm.update(cam, state, 2 / 60);
+    expect(sh.uniforms.uTsGlassWall.value).toBe(1);
   });
 
   it('update splits the camera position exactly and fades X-ray in/out', () => {

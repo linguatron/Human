@@ -273,8 +273,11 @@ function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: 
   switch (o.op) {
     case 'union': case 'inter': {
       let changed = false;
+      // a layer root clipped by an intersection (the scan's trims, anatomy/registry.ts ScanSpace.trims) keeps
+      // its root mode: inter(warp(root), clip) is thickened as the warp alone, the clip (no subtractions) as is
       const ch = o.ch.map((c) => {
-        const t = thick(c, false, T, hull, growClip);
+        const root = top && o.op === 'inter' && (c as COp).op === 'warp';
+        const t = root ? thick(c, true, T, hull, growClip, inset) : thick(c, false, T, hull, growClip);
         if (t !== c) changed = true;
         return t;
       });

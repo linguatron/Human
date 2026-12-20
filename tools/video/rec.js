@@ -26,6 +26,14 @@
   let FPS = 30, DT = 1000 / FPS, W = 1280, H = 720, L = layout(W, H);
   R.FPS = FPS;
   const P = app.tours.player;
+  // the cold-open dolly (recordTour): its pose is set right after the player's own update, as the cinema camera's
+  // is (the flight model's step must not move it before the frame is drawn); a later run of this script swaps the step
+  window.__recDollyStep = () => dollyStep();
+  if (!P.__recDolly) {
+    const upd = P.update.bind(P);
+    P.update = (dt) => { upd(dt); window.__recDollyStep?.(); };
+    P.__recDolly = true;
+  }
 
   if (!R.installed) {
     R.installed = true;
@@ -239,7 +247,7 @@
     const g = R.g, t = R.simNow, v = P.view();
     // slow zoom while the camera holds (a stop, the closing line, the tail): eased both ways
     const dt = DT / 1000, Z = L.hold;
-    const holding = !R.cinema && (!!R.tail || R.outroOn || (v && v.phase === 'stop'));
+    const holding = !R.cinema && !R.dolly && (!!R.tail || R.outroOn || (v && v.phase === 'stop'));
     R.zoomT = holding ? Math.min(Z.zoom, R.zoomT + (Z.zoom / Z.zoomS) * dt) : 0;
     R.zoom += (R.zoomT - R.zoom) * (1 - Math.exp(-dt / Z.easeS));
     const z = 1 + R.zoom, sw = W / z, sh = H / z;
@@ -333,19 +341,48 @@
     }
   }
 
+  /**
+   * Cold open over a view stop (no flight leads to the first stop: «Слух», «Глаз»): the take opens with the camera
+   * `dolly` × farther from the view's look point and moves in to the stop's pose while the opening line plays,
+   * easing to a halt during the first stop's narration — instead of ≈ 20 s of a still close-up. The pose is the
+   * stop's own but for the position (view, roll and size kept); dollyStep sets it every frame until it arrives.
+   */
+  function dollyStart(tour, opts, fromStop) {
+    R.dolly = null;
+    const k = opts.dolly ?? (tour.hook ? 1.8 : 0);
+    const leg = P.route?.legs?.[0], v = P.view();
+    if (!(k > 1) || fromStop > 1 || opts.noIntro || opts.cinema || leg?.kind !== 'view' || v?.phase !== 'stop') return;
+    const m = app.controls.model, p1 = m.restPos(), L = leg.poi.look;
+    const p0 = [0, 1, 2].map((i) => L[i] + k * (p1[i] - L[i]));
+    R.dolly = { p0, p1: [p1[0], p1[1], p1[2]], yaw: m.yaw, pitch: m.pitch, roll: m.roll, scale: m.scale, t0: null, dur: 0 };
+    dollyStep();
+  }
+
+  function dollyStep() {
+    const D = R.dolly;
+    if (!D) return;
+    const u = D.t0 === null ? 0 : Math.min(1, (R.simNow - D.t0) / D.dur);
+    // already moving on the first frame (a cold open), easing out: most of the way under the opening line
+    const w = 1 - (1 - u) ** 3;
+    const p = [0, 1, 2].map((i) => D.p0[i] + w * (D.p1[i] - D.p0[i]));
+    app.controls.rig(p, D.yaw, D.pitch, D.roll, D.scale);
+    if (u >= 1) R.dolly = null;
+  }
+
   async function recordTour(id, file, opts) {
     const tour = opts.def || (await import('/src/data/tours.ts')).TOURS.find((t) => t.id === id);
     if (!tour) throw new Error(`no tour «${id}» in src/data/tours.ts`);
     R.off = opts.stopOffset || 0; R.total = opts.stopTotal || 0;
     R.tour = tour; R.id = opts.key ?? id; R.n = 0; R.cap = null; R.speech = null; R.v0 = undefined;
     R.tail = null; R.outroOn = false; R.zoom = 0; R.zoomT = 0; R.holdSpeechUntil = 0; R.titleWin = [-1, -1]; R.restoreSpeed = undefined;
-    R.cinema = !!opts.cinema; R.lastScale = 0;
+    R.cinema = !!opts.cinema; R.lastScale = 0; R.dolly = null;
     R.extent = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
     R.kicker = `ПУТЕШЕСТВИЕ ПО ТЕЛУ ЧЕЛОВЕКА · ЭКСКУРСИЯ ${R.num?.[id] ?? ''}`.trim();
     await post(`/begin?tour=${R.id}`, '');
     R.status = `${id}: warm-up`;
     const fromStop = opts.fromStop ?? 1, toStop = opts.toStop ?? Infinity;
     await startTour(id, tour, opts, fromStop);
+    dollyStart(tour, opts, fromStop);
     // pause and let the first view mesh fully
     P.togglePause();
     R.speech = null;
@@ -359,6 +396,7 @@
       const j = await post(`/tts?tour=${R.id}&t=0&kind=${tour.hook ? 'hook' : 'intro'}&file=${clip(text)}`, text);
       if (!(j.dur > 0)) throw new Error('tts: ' + JSON.stringify(j));
       R.holdSpeechUntil = R.v0 + j.dur * 1000 + 400;
+      if (R.dolly) { R.dolly.t0 = R.v0; R.dolly.dur = j.dur * 1000 + (opts.dollyHoldS ?? 6) * 1000; }
       const [a, b] = R.prof.titleOverlay || [1.0, 4.0];
       R.titleWin = [R.v0 + a * 1000, R.v0 + b * 1000];
       // fly slower under the opening line, so that it plays over the flight rather than over a stop (the cinema

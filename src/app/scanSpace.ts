@@ -43,7 +43,7 @@ export async function loadScanSpace(base: string, progress?: (msg: string) => vo
 
 /** The scan space of the registered assets (with the POI overrides). */
 export function scanSpaceOf(): ScanSpace {
-  return { grid: SCAN_GRID_ID, map: SCAN_MAP_ID, pois: SCAN_POI_OVERRIDES, tissues: SCAN_TISSUE_OVERRIDES };
+  return { grid: SCAN_GRID_ID, map: SCAN_MAP_ID, pois: SCAN_POI_OVERRIDES, tissues: SCAN_TISSUE_OVERRIDES, trims: SCAN_TRIMS };
 }
 
 /**
@@ -100,6 +100,14 @@ export const SCAN_OPENINGS = {
 } as const;
 
 /**
+ * The ear canals' trim balls (ScanSpace.trims): 15 mm around a point 5 mm into each canal opening, which
+ * covers the scan's canal (≈ 5 mm deep) and its junction with the atlas canal.
+ */
+export const SCAN_TRIMS = [SCAN_OPENINGS.earL, SCAN_OPENINGS.earR].map((o) => ({
+  c: [o.c[0] - o.D[0] * 0.005, o.c[1] - o.D[1] * 0.005, o.c[2] - o.D[2] * 0.005], r: 0.015,
+}));
+
+/**
  * The nostrils for the cavity lighting's opening term (render/cavity.ts setScanOpenings): the axis through
  * the centroid of the scan's collar tube 4 mm in (the left one is elongated towards the tip), taken back to
  * the rim's level; the opening's axis; a lateral radius covering the collar (widest: left 7.5, right 4.4 mm).
@@ -150,6 +158,17 @@ export const SCAN_POI_OVERRIDES: Readonly<Record<string, { pos: number[]; look: 
     pos: along(SCAN_OPENINGS.nostrilL.c, [[0, -1, 0], 0.0015], [[0, 0, 1], 0.008]),
     look: along(SCAN_OPENINGS.nostrilL.c, [SCAN_OPENINGS.nostrilL.D, -0.002]),
   },
+  // The eye tour's first two stops (2026-12-20). Through W the camera stood 16 / 12 mm from the eye: at that
+  // range the scan's lids and lashes are a blur of a few texels, and the lid margins meet the atlas globe in
+  // ragged white bits (the nasal sclera seen past them).
+  //  - eye_tour_outside: W's pose (pos 41.96, 1617.21, 104.42 mm; look 29.86, 1613.37, 94.36 mm) pulled back
+  //    1.5× along the view line, to 24 mm: the whole lid fissure with the brow's shadow.
+  //  - eye_tour_cornea: W put the camera at the lateral canthus, the corneal dome in profile above the ragged
+  //    upper lid margin; farther back the lids hide the dome. 0.8 mm nearer the axis and 4 mm forward (pos
+  //    40.30, 1613.11, 97.50 → 39.50, 1613.11, 101.50 mm), same look point: the dome shows as a glassy
+  //    bulge at the iris' nasal edge over a clean lower lid.
+  eye_tour_outside: { pos: [0.04801, 1.61913, 0.10945], look: [0.02986, 1.61337, 0.09436] },
+  eye_tour_cornea: { pos: [0.0395, 1.61311, 0.1015], look: [0.0288, 1.61246, 0.09489] },
 };
 
 /**

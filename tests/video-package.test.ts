@@ -62,6 +62,17 @@ describe('chapters', () => {
     expect(ch.map((c) => c.title)).toEqual(['Вступление', 'Остановка 1', 'Остановка 2', 'Остановка 3', 'Остановка 4', 'Остановка 5', 'Итог']);
     expect(checkChapters(ch, end)).toEqual([]);
   });
+  it('a 7 s hook keeps its own chapter: the next two start a few seconds after their narration (07 «Глаз»)', () => {
+    const at = [0, 7, 19, 33, 51];
+    const eye: Clip[] = at.map((s, i) => ({
+      k: i, t: s * 1000, dur: i ? (at[i + 1] ?? 70) - s - 1.5 : 7.1, text: `Фраза ${i}.`,
+      kind: i ? 'stop' : 'hook', stop: i || undefined, title: i ? `Остановка ${i}` : undefined,
+    }));
+    const ch = chapters(eye, 80, {});
+    expect(ch.map((c) => c.start)).toEqual([0, 10, 20, 33, 51]);
+    expect(ch.map((c) => c.title)).toEqual(['Вступление', 'Остановка 1', 'Остановка 2', 'Остановка 3', 'Остановка 4']);
+    expect(checkChapters(ch, 80)).toEqual([]);
+  });
   it('write times as YouTube does', () => {
     expect([formatTime(0), formatTime(59.9), formatTime(61), formatTime(3725)]).toEqual(['00:00', '00:59', '01:01', '1:02:05']);
   });

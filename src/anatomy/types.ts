@@ -74,6 +74,13 @@ export interface LumenSystem {
    * one surface fight in the depth buffer. The other layers, the walls and the lumens' own uses take `node`.
    */
   bodyNode?: SdfNode;
+  /**
+   * The lumen as carved from the layers other than the body, when it differs from `node`: a body-walled lumen
+   * through bone (the external ear canal) is carved a little wider from the bone, so that the bone's surface
+   * lies behind the wall's instead of on it (the bone's rim showed in the canal as a ragged line where the
+   * bone ends). The walls and the lumens' own uses take `node`.
+   */
+  solidNode?: SdfNode;
 }
 
 export interface SolidPart {

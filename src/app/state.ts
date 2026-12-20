@@ -115,6 +115,8 @@ export class AppState implements StateFields {
   region: Region = { lid: 0, label: null, where: 'outside' };
   aim: AimTarget | null = null;
   insideness = 0;
+  /** Distance (m) from the observer's rest point to the nearest glass surface (cornea, lens, eardrum); ∞ without the glass layer. */
+  glassDist = Infinity;
   wallDist = 10;
   flying = false;
   physio = false;

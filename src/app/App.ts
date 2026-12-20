@@ -508,6 +508,8 @@ export class App {
       const inside = THREE.MathUtils.clamp(-hd / Math.max(s.effectiveScale * 2, 0.002) + 0.5, 0, 1);
       s.insideness = THREE.MathUtils.lerp(s.insideness, inside, 1 - Math.exp(-dt * 12));
     }
+    // distance to the nearest glass surface (one evaluation, ≈ 7 µs): glass fades while the camera crosses one (GLASS_WALL)
+    s.glassDist = s.layers.glass ? Math.abs(this.runtime.glassD(rp[0], rp[1], rp[2])) : Infinity;
     // the scan skin stands in for the body layer's outer surface while the camera is outside: the body
     // chunks are not drawn then, and the muscles stay hidden whatever else is switched off
     if (this.skin) {

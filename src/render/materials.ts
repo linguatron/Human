@@ -39,6 +39,48 @@ import { SKIN_CLASS_BUMP, SKIN_CLASS_WET, SKIN_ROUGH } from './skin/skinGlsl';
 
 type U<T> = { value: T };
 
+/**
+ * Near fade of the glass layer (TISSUE_FRAG_ALPHA): a membrane closer than `from` observer sizes is not drawn,
+ * from there to `to` it fades in. At rest 0.3–1.1: a stop 1 size from a membrane (the round window, 0.5 mm
+ * at a 0.44 mm observer) still shows it. While the camera moves both ends grow with its speed (per size / s,
+ * up to `maxSpeed`): only one (the nearest) glass surface is drawn per pixel, so in «Слух» the eardrum's cone
+ * and the round window flashed — a pale veil filled the frame as the camera neared the membrane, and right after
+ * it went through the first sheet the next one (the cone's apex, 1–2 sizes ahead) took over at full opacity
+ * in one frame (2026-12-20: mean Y 47 → 91 at 1:16.7, 56 → 105 at 2:01.2). Flying at ≈ 2 sizes / s the
+ * membrane now dissolves from ≈ 4 sizes ahead. `tau` smooths the speed (s): stopping in front of a membrane
+ * brings it back over about a second.
+ */
+export const GLASS_NEAR = { from: 0.3, to: 1.1, fromPerSpeed: 0.5, toPerSpeed: 1.5, maxSpeed: 2, tau: 0.4, jump: 20 };
+
+/** The glass near fade [from, to] (observer sizes) at a camera speed (observer sizes / s). */
+export function glassNearRange(speed: number): [number, number] {
+  const v = Math.min(Math.max(Number.isFinite(speed) ? speed : 0, 0), GLASS_NEAR.maxSpeed);
+  return [GLASS_NEAR.from + GLASS_NEAR.fromPerSpeed * v, GLASS_NEAR.to + GLASS_NEAR.toPerSpeed * v];
+}
+
+/**
+ * Glass near a glass surface: opacity × smoothstep(0, `dist` observer sizes, the camera's distance to the nearest
+ * glass surface, inside or outside). Seen from outside, a membrane's front face is the nearest glass surface and
+ * hides its far side (depth prepass); once the camera passed the front face the far side took over at full opacity
+ * in one frame — «Глаз» 2026-12-20, 0:38.4: flying through the cornea into the aqueous humour (one glass volume,
+ * cornea + anterior chamber) a pale veil filled the frame (mean Y 42 → 62 in one frame), and 1:08.7 inside the lens
+ * (nested thin glass layers). Now it fades in over the first half size away from the surface:
+ *  - every glass fragment fades, not only back faces: the far side's ragged folds at coarse detail face the camera
+ *    and stood out as dark shards in the pupil while the rest was still faint;
+ *  - on both sides of the surface: fading only inside left a 6-frame flash in the lens, where the camera passes
+ *    thin gaps between its layers (outside → full opacity for a moment).
+ * The surface the camera is near is near-faded anyway (GLASS_NEAR). The stops are ≥ 0.75 size from glass (anterior
+ * chamber 0.9, pupil 0.75 sizes deep, the round window 1 size in front): unchanged.
+ */
+export const GLASS_WALL = { dist: 0.5 };
+
+/** Opacity share of glass for a camera `dist` m from the nearest glass surface at observer size `scale` (GLASS_WALL). */
+export function glassWallShare(dist: number, scale: number): number {
+  if (!(dist >= 0)) return 1;
+  const x = Math.min(dist / Math.max(GLASS_WALL.dist * scale, 1e-12), 1);
+  return x * x * (3 - 2 * x);
+}
+
 /** Shared uniforms (same objects in every layer material). */
 interface SharedUniforms {
   uTsCamHi: U<THREE.Vector3>;
@@ -48,6 +90,10 @@ interface SharedUniforms {
   uTsCoat: U<number>;
   uTsTime: U<number>;
   uTsScale: U<number>;
+  /** Glass near fade, from x to y observer sizes (glassNearRange). */
+  uTsGlassNear: U<THREE.Vector2>;
+  /** Opacity share of glass while the camera is near a glass surface (glassWallShare). */
+  uTsGlassWall: U<number>;
   uTsBackTint: U<THREE.Color>;
   /**
    * Weights of the skin relief's two parts (TISSUE_FRAG_NORMAL): x the furrow network, y the pores. 1, 1 in
@@ -152,6 +198,9 @@ export class TissueMaterials {
   private qualityId = '';
   private lastTime = 0;
   private camPos = new THREE.Vector3();
+  /** Camera position of the previous update and the camera's smoothed speed (observer sizes / s; glassNearRange). */
+  private readonly prevCam = new THREE.Vector3(NaN, NaN, NaN);
+  private camSpeed = 0;
   /** Depth-only twin of the glass material (prepass, see the class comment). */
   readonly glassDepth: THREE.MeshPhysicalMaterial;
   /**
@@ -194,6 +243,8 @@ export class TissueMaterials {
       uTsCoat: { value: 0.9 },
       uTsTime: { value: 0 },
       uTsScale: { value: 0.25 },
+      uTsGlassNear: { value: new THREE.Vector2(GLASS_NEAR.from, GLASS_NEAR.to) },
+      uTsGlassWall: { value: 1 },
       // a darker, redder variant of the subcutis colour for the inside of cut tissue
       uTsBackTint: { value: new THREE.Color(bc[0] * 0.55, bc[1] * 0.22, bc[2] * 0.18) },
       uTsSkinPat: { value: new THREE.Vector2(1, 1) },
@@ -470,6 +521,8 @@ export class TissueMaterials {
     this.shared.uTsCamLo.value.set(lx, ly, lz);
     this.shared.uTsTime.value = time;
     this.shared.uTsScale.value = state.effectiveScale;
+    this.updateGlassNear(dt, state.effectiveScale);
+    this.shared.uTsGlassWall.value = glassWallShare(state.glassDist, state.effectiveScale);
     syncFiberTable(this.shared.uTsFib);
 
     if (state.quality.id !== this.qualityId) {
@@ -494,6 +547,21 @@ export class TissueMaterials {
     updateCavity(camera, state, u.value);
 
     if (++this.frames >= 3) this.prewarm(camera);
+  }
+
+  /**
+   * The glass near fade from the camera's speed (glassNearRange). A jump of more than GLASS_NEAR.jump sizes in
+   * one update (a teleport, a reload of the view) is not motion: the speed keeps its value.
+   */
+  private updateGlassNear(dt: number, scale: number): void {
+    const s = Math.max(scale, 1e-9);
+    if (dt > 0 && Number.isFinite(this.prevCam.x)) {
+      const d = this.camPos.distanceTo(this.prevCam) / s;
+      if (d < GLASS_NEAR.jump) this.camSpeed += (d / dt - this.camSpeed) * (1 - Math.exp(-dt / GLASS_NEAR.tau));
+    }
+    this.prevCam.copy(this.camPos);
+    const [a, b] = glassNearRange(this.camSpeed);
+    this.shared.uTsGlassNear.value.set(a, b);
   }
 
   /** Every tissue program material (layers + the glass depth twin). */

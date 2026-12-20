@@ -350,6 +350,13 @@ export class AnatomyRuntime {
     return h ? evalD(h, x, y, z) : 1;
   }
 
+  /** Signed distance to the glass layer (membranes: cornea, lens, eardrum, valve cusps; negative inside), 1 without it. */
+  glassD(x: number, y: number, z: number): number {
+    const g = this.anatomy.layers.glass;
+    const n = g?.geo ?? g?.root;
+    return n ? evalD(n, x, y, z) : 1;
+  }
+
   /** Signed distance to all cavities (negative inside a lumen). */
   lumenD(x: number, y: number, z: number): number {
     return this.anatomy.lumens ? evalD(this.anatomy.lumens, x, y, z) : 1;

@@ -22,6 +22,12 @@ import { earNavigation } from './ear/nav';
 
 const both = (n: SdfNode): SdfNode => S.union(n, S.mirrorX(n));
 
+/**
+ * The external canal is carved this much wider from the bone it passes through than from its skin wall
+ * (LumenSystem.solidNode): the bone lies behind the skin, not on the same surface (m).
+ */
+export const CANAL_BONE_INSET = 0.0003;
+
 export const earModule: AnatomyModule = {
   id: 'ear',
   name: 'Ухо',
@@ -32,7 +38,11 @@ export const earModule: AnatomyModule = {
     return {
       hull: [auricle, S.mirrorX(auricle)],
       lumens: [
-        { id: 'ear_outer', name: 'Наружный слуховой проход', node: both(S.subtract(canalLumen(), cavityInclusions())), wall: 0.002, wallLayer: 'body', wallTissue: 'skin', clipToHull: true },
+        {
+          id: 'ear_outer', name: 'Наружный слуховой проход', node: both(S.subtract(canalLumen(), cavityInclusions())),
+          solidNode: both(S.subtract(S.offset(canalLumen(), CANAL_BONE_INSET), cavityInclusions())),
+          wall: 0.002, wallLayer: 'body', wallTissue: 'skin', clipToHull: true,
+        },
         { id: 'ear_middle', name: 'Среднее ухо', node: both(middleEarLumen()), wall: 0.0015, wallLayer: 'skeleton', wallTissue: 'bone' },
         { id: 'ear_eustachian', name: 'Слуховая труба', node: both(eustachianCartLumen()), wall: 0.0015, wallLayer: 'skeleton', wallTissue: 'cartilage' },
         // the oval-window channel reaches past the stapes footplate: keep the footplate (it closes the window)

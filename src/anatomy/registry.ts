@@ -25,6 +25,9 @@ import { getRestMap, restForward, type RestMap } from '../sdf/restMap';
 
 export const SKIN_T = 0.004;
 export const HULL_K = 0.003;
+/** Depth below the scanned hull to which the layers under the skin are trimmed in ScanSpace.trims (m). */
+export const SCAN_TRIM_DEPTH = 0.0003;
+
 /** Smoothing of the face openings carved into the scanned hull (as body/head.ts SCAN_CARVE_K). */
 export const SCAN_CARVE_K = 0.0008;
 
@@ -100,6 +103,13 @@ export interface ScanSpace {
    * the scanned person rather than the atlas' generic one (the iris colour of the scan's eyes).
    */
   tissues?: Readonly<Record<string, Partial<Pick<TissueDef, 'color' | 'rough' | 'wet' | 'bump'>>>>;
+  /**
+   * Balls (S-space centre, radius) in which the layers under the skin are kept SCAN_TRIM_DEPTH below the
+   * scanned hull (app/scanSpace.ts SCAN_TRIMS: the ear canals). The canal's skin wall is clipped to the hull,
+   * so where the scan's canal is wider than the atlas canal nothing covered the canal's bone: a pale bony
+   * crescent stood in the canal at the stop «Наружный слуховой проход».
+   */
+  trims?: readonly { readonly c: readonly number[]; readonly r: number }[];
 }
 
 export interface BuildOptions {
@@ -249,6 +259,8 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   const lumenAll: SdfNode | null = systems.length ? S.union(...systems.map((s) => s.node)) : null;
   /** The lumens as carved from the body layer (LumenSystem.bodyNode). */
   const lumenBody: SdfNode | null = systems.some((s) => s.bodyNode) ? S.union(...systems.map((s) => s.bodyNode ?? s.node)) : lumenAll;
+  /** The lumens as carved from the other layers (LumenSystem.solidNode). */
+  const lumenSolid: SdfNode | null = systems.some((s) => s.solidNode) ? S.union(...systems.map((s) => s.solidNode ?? s.node)) : lumenAll;
 
   const wallOf = (s: LumenSystem): SdfNode => {
     const w = S.tag(S.offset(s.node, s.wall), s.wallTissue);
@@ -274,7 +286,14 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
    * layer is the P-space layer (lumen walls clipped to the procedural hull, carved in P) through one warp.
    */
   const layerNodeS = (id: LayerId): SdfNode | null => {
-    if (id !== 'body') { const n = layerNode(id); return n ? W(n) : null; }
+    if (id !== 'body') {
+      const n = layerNode(id);
+      if (!n) return null;
+      // within the trim balls nothing under the skin comes closer than SCAN_TRIM_DEPTH to the scanned hull
+      // (the root stays the warp: meshing/thicken.ts passes a top-level intersection's root mode to it)
+      const balls = scan?.trims?.length && hullS ? scan.trims.map((t) => S.sphere([t.c[0], t.c[1], t.c[2]], t.r)) : null;
+      return balls ? S.inter(W(n), S.union(S.offset(hullS!, -SCAN_TRIM_DEPTH), S.neg(S.union(...balls)))) : W(n);
+    }
     const parts: SdfNode[] = [];
     if (hullS) parts.push(S.subtract(hullS, S.tag(S.offset(hullS, -SKIN_T), 'subcutis')));
     const clipped: SdfNode[] = [], plain: SdfNode[] = [...solids.body];
@@ -301,7 +320,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     const free = lumenFree[id];
     if (!parts.length && !free.length) return null;
     const u = parts.length === 1 ? parts[0] : parts.length ? S.union(...parts) : null;
-    const lum = id === 'body' ? lumenBody : lumenAll;
+    const lum = id === 'body' ? lumenBody : lumenSolid;
     const carved = u && lum ? S.subtract(u, lum) : u;
     return free.length ? S.union(...(carved ? [carved] : []), ...free) : carved;
   };
