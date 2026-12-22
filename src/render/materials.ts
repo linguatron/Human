@@ -31,7 +31,7 @@ import { hexToLinear } from '../anatomy/tissues';
 import type { AppState } from '../app/state';
 import { bakeNoiseSlice, NOISE_SIZE, splitCoord } from './precision';
 import { patchTissueShader } from './tissueShader';
-import { LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
+import { DEPTH_PULL_VESSELS, LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
 import { CAVITY, updateCavity } from './cavity';
 import { getActiveRenderer } from './renderer';
 import { createFiberTable, syncFiberTable } from './fiberTable';
@@ -176,6 +176,18 @@ export function skinPrewarmGeometry(tangents = false): THREE.BufferGeometry {
   return g;
 }
 
+/**
+ * Centre of the aortic valve and the unit axis of the outflow, from two POIs of the cardio module: the valve's own
+ * look point and the view on that axis 3 cm above it. null without them (synthetic anatomies).
+ */
+export function aorticRoot(anatomy: Pick<Anatomy, 'pois'>): { c: THREE.Vector3; n: THREE.Vector3 } | null {
+  const valve = anatomy.pois?.find((p) => p.id === 'cardio_aortic_valve')?.look;
+  const above = anatomy.pois?.find((p) => p.id === 'cardio_tour_aortic_root')?.pos;
+  if (!valve || !above) return null;
+  const c = new THREE.Vector3(...valve);
+  return { c, n: new THREE.Vector3(...above).sub(c).normalize() };
+}
+
 export class TissueMaterials {
   readonly layers: Record<LayerId, THREE.Material>;
 
@@ -232,7 +244,11 @@ export class TissueMaterials {
   /** The skin clusters carry tangents (SkinMaps.tangents: the prewarm geometry). */
   private skinTangents = false;
 
+  /** Aortic valve frame of the vessel layer's depth pull (shaderUtil.ts DEPTH_PULL_ROOT). */
+  private readonly root: { c: THREE.Vector3; n: THREE.Vector3 } | null;
+
   constructor(anatomy: Anatomy) {
+    this.root = aorticRoot(anatomy);
     const back = anatomy.tissues.find((t) => t.key === 'subcutis');
     const bc = hexToLinear(back?.color ?? '#e6c46e');
     this.shared = {
@@ -338,6 +354,9 @@ export class TissueMaterials {
     if (fibers) { m.defines.TS_FIBERS = ''; m.name += '+fibers'; }
     const uniforms: Record<string, { value: unknown }> = { ...this.shared };
     if (xray) Object.assign(uniforms, this.xrayU);
+    // per material (the program is shared): the vessels lie in front of the heart they share a surface with
+    uniforms.uTsPull = { value: id === 'vessels' && this.root ? DEPTH_PULL_VESSELS : 0 };
+    if (this.root) { uniforms.uTsRootC = { value: this.root.c }; uniforms.uTsRootN = { value: this.root.n }; }
     m.onBeforeCompile = (shader) => {
       const missing = patchTissueShader(shader, uniforms);
       if (missing.length) {

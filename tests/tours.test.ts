@@ -406,6 +406,36 @@ beforeAll(() => {
 }, 120_000);
 
 describe('tours: definitions resolved against the anatomy', () => {
+  it('the observer keeps its size while a stop is read (the lamp follows it: a changing size pulsed the picture)', () => {
+    const R = new RouteResolver(ctx);
+    let worst = 0, where = '';
+    for (const def of TOURS) {
+      for (const leg of R.resolve(def).legs) {
+        if (leg.kind !== 'path') continue;
+        for (const st of leg.stops) {
+          const ap = new Autopilot({ spline: leg.spline, s0: leg.s0, s1: leg.s1, stops: [st.s], looks: [st.look ?? null], speed: leg.speed }, free, { maxScale: 0.03 });
+          const m = new FlightModel({ free });
+          const s0 = Math.max(leg.s0, st.s - 1e-4), p = leg.spline.pointAt(s0);
+          const sc = Math.min(0.03, 0.8 * free(...p));
+          const set: FlightSettings = { collision: true, autoScale: true, userScale: sc };
+          m.place(p, leg.spline.pointAt(Math.min(leg.s1, s0 + Math.max(3 * sc, 0.002))), sc, set);
+          ap.resetAt(s0);
+          const world: V3 = [0, 0, 0], inp: MoveInput = { forward: 0, right: 0, up: 0, sprint: false, world };
+          let lo = Infinity, hi = 0;
+          for (let i = 0; i < 60 * 4; i++) {
+            set.userScale = ap.drive(1 / 60, m, world);
+            m.update(1 / 60, inp, set);
+            // (settled after two seconds)
+            if (i > 60 * 2 && ap.phase === 'hold') { lo = Math.min(lo, m.scale); hi = Math.max(hi, m.scale); }
+          }
+          expect(ap.phase, `${def.id} ${st.key}`).toBe('hold');
+          if (hi / lo - 1 > worst) { worst = hi / lo - 1; where = `${def.id} ${st.key}`; }
+        }
+      }
+    }
+    expect(worst, where).toBeLessThan(0.005);
+  }, 120_000);
+
   it('the paused view at the start of every path leg holds still (the intro under the title card of a video)', () => {
     const R = new RouteResolver(ctx);
     let worst = 0, where = '';
@@ -628,6 +658,24 @@ describe('tours: player', () => {
     h.player.stopTour();
     expect(h.player.active).toBe(false);
     expect(h.views.at(-1)).toBeNull();
+  });
+
+  it('a last stop at the end of its path finishes without another frame of flight (the view stays on its target)', () => {
+    const h = makeHost(field, paths, pois, labels, lumen);
+    h.player.dwellScale = 0.05;
+    // the last stop looks sideways, away from the path's direction
+    const d: TourDef = { ...def, segments: [{ kind: 'path', path: 'p', stops: [{ at: 'end', look: { point: [0.12, 0, 0.01] }, label: 'b', text: 'Конец.' }] }] };
+    h.player.start(d);
+    let yaw = NaN, moved = 0, phases = '';
+    for (let i = 0; i < 60 * 60 && h.player.view()?.phase !== 'done'; i++) {
+      h.frame();
+      const ph = h.player.view()?.phase ?? '';
+      if (ph === 'stop') yaw = h.model.yaw;
+      else if (Number.isFinite(yaw)) { moved = Math.max(moved, Math.abs(h.model.yaw - yaw)); phases += ph; }
+    }
+    expect(phases).toBe('done');
+    expect(moved).toBeLessThan(0.01);
+    expect(h.player.view()?.progress).toBe(1);
   });
 
   it('pause holds the dwell and the flight; next() leaves a stop or jumps to the next one', () => {

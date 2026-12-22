@@ -247,7 +247,7 @@
     const g = R.g, t = R.simNow, v = P.view();
     // slow zoom while the camera holds (a stop, the closing line, the tail): eased both ways
     const dt = DT / 1000, Z = L.hold;
-    const holding = !R.cinema && !R.dolly && (!!R.tail || R.outroOn || (v && v.phase === 'stop'));
+    const holding = !R.cinema && !R.dolly && (!!R.tail || R.outroOn || (v && (v.phase === 'stop' || v.phase === 'done')));
     R.zoomT = holding ? Math.min(Z.zoom, R.zoomT + (Z.zoom / Z.zoomS) * dt) : 0;
     R.zoom += (R.zoomT - R.zoom) * (1 - Math.exp(-dt / Z.easeS));
     const z = 1 + R.zoom, sw = W / z, sh = H / z;
@@ -293,6 +293,9 @@
   async function settleFrame() {
     const sc = app.state.effectiveScale, ch = Math.abs(Math.log(sc / (R.lastScale || sc)));
     R.lastScale = sc;
+    // a teleport stays black until the new place is meshed: give the workers real time, not black frames
+    // (≈ 1 s of black at quality «high» otherwise)
+    if (P.view()?.phase === 'teleport') { await settle(1500); return; }
     // a dissolve of the scan skin (render/skin SKIN_FADE): the chunks the handover uncovered all meshed first
     if (app.skin?.dissolve) { await settle(3000); return; }
     // the camera passed into another cavity: the line-of-sight panorama of the new one first (LodManager.updateSight
@@ -354,7 +357,7 @@
     if (!(k > 1) || fromStop > 1 || opts.noIntro || opts.cinema || leg?.kind !== 'view' || v?.phase !== 'stop') return;
     const m = app.controls.model, p1 = m.restPos(), L = leg.poi.look;
     const p0 = [0, 1, 2].map((i) => L[i] + k * (p1[i] - L[i]));
-    R.dolly = { p0, p1: [p1[0], p1[1], p1[2]], yaw: m.yaw, pitch: m.pitch, roll: m.roll, scale: m.scale, t0: null, dur: 0 };
+    R.dolly = { p0, p1: [p1[0], p1[1], p1[2]], yaw: m.yaw, pitch: m.pitch, roll: m.roll, scale: m.scale, t0: null, dur: 0, pow: opts.dollyPow ?? 3 };
     dollyStep();
   }
 
@@ -363,7 +366,7 @@
     if (!D) return;
     const u = D.t0 === null ? 0 : Math.min(1, (R.simNow - D.t0) / D.dur);
     // already moving on the first frame (a cold open), easing out: most of the way under the opening line
-    const w = 1 - (1 - u) ** 3;
+    const w = 1 - (1 - u) ** D.pow;
     const p = [0, 1, 2].map((i) => D.p0[i] + w * (D.p1[i] - D.p0[i]));
     app.controls.rig(p, D.yaw, D.pitch, D.roll, D.scale);
     if (u >= 1) R.dolly = null;
@@ -386,7 +389,9 @@
     // pause and let the first view mesh fully
     P.togglePause();
     R.speech = null;
-    for (let i = 0; i < 400; i++) { await frame(); await settle(60); if (i > 15 && app.lod.stats().pending < 40) break; }
+    // (quality «high» at 1440p queues ≈ 3000 chunks: 400 rounds left 1900 of them, with ragged holes in the first second)
+    for (let i = 0; i < 2000; i++) { await frame(); await settle(60); if (i > 15 && app.lod.stats().pending < 3) break; }
+    fetch(S + '/log', { method: 'POST', body: `${R.id} warm-up done, pending ${app.lod.stats().pending}` }).catch(() => {});
     R.v0 = R.simNow + DT;
     // cold open: the tour runs from the first frame; a stop the tour starts at is read again (pausing cancelled it)
     P.togglePause();
@@ -419,6 +424,8 @@
     if (last) {
       // the closing line over the held last view, then the end-screen tail (no text, darkened, fade to black)
       R.cap = null; R.outroOn = true;
+      // the finished tour let go of the camera: hold it as it is (else its roll eases to level, its size adapts)
+      if (!app.controls.pilot) app.controls.pilot = { drive: (_dt, model, input) => { const w = input.world ?? (input.world = [0, 0, 0]); w[0] = w[1] = w[2] = 0; return model.scale; } };
       const run = async (until, what) => {
         while (R.simNow < until) { if (R.abort) throw new Error('aborted'); await frame(); await settleFrame(); await emit(); R.status = `${id}: ${what} ${R.n}`; }
       };

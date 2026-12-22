@@ -78,6 +78,21 @@ describe('teleport arrival', () => {
     expect(fades[fades.length - 1]).toEqual([0, undefined]);
   });
 
+  it('jumped() reports the jump once, at full black, with the new pose set (the exposure snaps)', async () => {
+    const { frames, host, tp, fade } = setup();
+    const seen: string[] = [];
+    tp.arrival = { jumped: () => seen.push(`${host.pose.name}@${tp.fade}`) };
+    const done = tp.teleport({ name: 'B' }, fade);
+    expect(seen).toEqual([]);
+    await run(frames);
+    await done;
+    expect(seen).toEqual(['B@1']);
+    const back = tp.back(fade);
+    await run(frames);
+    await back;
+    expect(seen).toEqual(['B@1', 'start@1']);
+  });
+
   it('holds at least holdMin even when the destination is ready at once (exposure metering)', async () => {
     const { frames, tp, fade } = setup();
     tp.arrival = { progress: () => 1 };

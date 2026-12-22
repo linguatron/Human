@@ -25,6 +25,8 @@ export interface TeleportHost<P> {
 export interface ArrivalHooks<P> {
   /** A transition towards `target` starts (at the start of the fade-out). */
   begin?(target: P): void;
+  /** The jump has just been made (screen black): the view is another one, however near the old one it is. */
+  jumped?(): void;
   /** After the jump: readiness of the destination in [0, 1]; the fade-in starts at 1 (or holdMax). */
   progress?(): number;
 }
@@ -137,6 +139,7 @@ export class Teleporter<P> {
     }
     if (target !== undefined) {
       try { this.host.setPose(target); } catch (e) { console.error('[controls] teleport failed', e); }
+      try { this.arrival?.jumped?.(); } catch (e) { console.error('[controls] arrival.jumped failed', e); }
     }
     if (tr.onJump) {
       try { tr.onJump(); } catch (e) { console.error('[controls] onJump failed', e); }

@@ -22,7 +22,8 @@
  * faded out (anti-aliasing, also handles grazing angles). See precision.ts for the hi/lo camera
  * split that keeps the lattice exact at micrometre scale.
  */
-import { bindLightUniforms, ChunkPatcher, LAMP_SPEC, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, wrapDirectionalDirect, wrapLightDirect } from './shaderUtil';
+import { Vector3 } from 'three';
+import { bindLightUniforms, ChunkPatcher, LAMP_SPEC, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, VERTEX_DEPTH_PULL, VERTEX_DEPTH_PULL_PARS, wrapDirectionalDirect, wrapLightDirect } from './shaderUtil';
 import { BAND_SKIP, NOISE_G, NOISE_P, NOISE_R, TRI_DROP, TRI_OFFSETS } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 // physiology animation (src/physio): vertex displacement d(p, t), uniform-branched (off: free)
@@ -775,9 +776,12 @@ export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, {
   Object.assign(shader.uniforms, uniforms, CAVITY_UNIFORMS, PHYSIO_UNIFORMS, EYE_LOOK_UNIFORMS);
   bindLightUniforms(shader.uniforms);
   shader.uniforms.uTsLampSpec = LAMP_SPEC;
+  shader.uniforms.uTsPull ??= { value: 0 };
+  shader.uniforms.uTsRootC ??= { value: new Vector3() };
+  shader.uniforms.uTsRootN ??= { value: new Vector3() };
 
   const v = new ChunkPatcher(shader.vertexShader);
-  v.after('common', TISSUE_VERT_PARS + CAVITY_VERT_PARS + physioVertPars());
+  v.after('common', VERTEX_DEPTH_PULL_PARS + TISSUE_VERT_PARS + CAVITY_VERT_PARS + physioVertPars());
   v.after('begin_vertex', PHYSIO_VERT_BEGIN);
   v.after('project_vertex', TISSUE_VERT_MAIN + CAVITY_VERT_MAIN);
 
@@ -804,7 +808,7 @@ export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, {
   f.before('lights_fragment_end', TISSUE_FRAG_ENV_SPEC);
   f.after('lights_fragment_end', CAVITY_FRAG_DIRECT);
   f.before('opaque_fragment', TISSUE_FRAG_ALPHA);
-  patchVertexLogDepth(v, f);
+  patchVertexLogDepth(v, f, VERTEX_DEPTH_PULL);
 
   shader.vertexShader = v.src;
   shader.fragmentShader = f.src;

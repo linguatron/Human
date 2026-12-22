@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { GLASS_NEAR, GLASS_WALL, TissueMaterials, bandsForQuality, glassNearRange, glassWallShare } from '../src/render/materials';
 import { patchTissueShader } from '../src/render/tissueShader';
 import * as TS from '../src/render/tissueShader';
-import { LIGHT_PATCH_OK, LIGHTS_PARS_SCALE_FREE, LIGHT_SOFT, ChunkPatcher } from '../src/render/shaderUtil';
+import { LIGHT_PATCH_OK, LIGHTS_PARS_SCALE_FREE, LIGHT_SOFT, ChunkPatcher, DEPTH_PULL_REL, DEPTH_PULL_VESSELS, VERTEX_DEPTH_PULL } from '../src/render/shaderUtil';
 import { Lighting, LIGHT } from '../src/render/lighting';
 import { bakeNoiseSlice, bandNoise, bandNoiseBaked, bandWeights2, bandWeights3, CAM_HI_GRID, detailLevel, noised, NOISE_G, NOISE_P, NOISE_R, NOISE_SIZE, NOISE_Z, sampleSlice, splitCoord, triplanarWeights, TRI_DROP } from '../src/render/precision';
 import { BRAIN_TISSUES } from '../src/anatomy/modules/nervous/brain';
@@ -444,6 +444,24 @@ describe('Lighting', () => {
     expect(L.key.position.x).toBeGreaterThan(0);
   });
 
+  it('studio frame turns at once with a teleport, smoothly with an ordinary turn', () => {
+    const { camera, state, L } = rig();
+    camera.position.set(0, 1, 3);
+    camera.lookAt(0, 1, 0);
+    settle(L, camera, state);
+    // an ordinary quarter turn: the lights lag behind
+    camera.lookAt(-3, 1, 3);
+    L.update(camera, state, 1 / 60);
+    expect(Math.abs(L.yaw)).toBeLessThan(0.2);
+    settle(L, camera, state);
+    expect(L.yaw).toBeCloseTo(Math.PI / 2, 2);
+    // a teleport that turns the view: in place on the very first frame
+    camera.lookAt(0, 1, 0);
+    L.viewJumped();
+    L.update(camera, state, 1 / 60);
+    expect(L.yaw).toBeCloseTo(0, 6);
+  });
+
   it('dispose removes everything it added', () => {
     const { scene, camera, state, L } = rig();
     L.update(camera, state, 0.016);
@@ -498,6 +516,51 @@ describe('depth / light softening / pattern sizes', () => {
         expect(windowDepth).toBeLessThanOrEqual(1 + 1e-12);
       }
     }
+  });
+
+  it('the vessels lie a few micrometres in front of the heart they share a surface with (aortic root)', () => {
+    const tm = new TissueMaterials({ tissues: TISSUES, pois: [{ id: 'cardio_aortic_valve', look: [0, 0, 0] }, { id: 'cardio_tour_aortic_root', pos: [0, 0.03, 0] }] } as unknown as Anatomy);
+    const pull = (m: THREE.Material): number => {
+      const sh = physicalShader();
+      m.onBeforeCompile(sh as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+      const vs = resolveIncludes(sh.vertexShader);
+      expect(vs.indexOf('uniform float uTsPull;')).toBeGreaterThan(-1);
+      expect(vs.indexOf(VERTEX_DEPTH_PULL)).toBeGreaterThan(vs.indexOf(VLD));
+      expect(vs.indexOf('vTsRel = (')).toBeGreaterThan(-1);
+      expect(vs.indexOf('vTsRel = (')).toBeLessThan(vs.indexOf(VERTEX_DEPTH_PULL));
+      return sh.uniforms.uTsPull.value as number;
+    };
+    for (const [id, m] of Object.entries(tm.layers)) {
+      expect(pull(m), id).toBe(id === 'vessels' ? DEPTH_PULL_VESSELS : 0);
+      if (m.userData.fiberTwin) expect(pull(m.userData.fiberTwin), `${id}+fibers`).toBe(id === 'vessels' ? DEPTH_PULL_VESSELS : 0);
+    }
+    // the pull in metres, read back from the clip depth: the shader's formula, in float32
+    const f = Math.fround, FC = 2 / Math.log2(61);
+    for (const w of [1e-4, 0.003, 0.008, 0.05, 1]) {
+      const z = (Math.log2(1 + w) * FC - 1) * w;
+      const p = Math.min(DEPTH_PULL_VESSELS, DEPTH_PULL_REL * w);
+      const z2 = z - (p * 1.442695 / (1 + w)) * FC * w;
+      const w2 = 2 ** ((z2 / w + 1) / FC) - 1;
+      expect((w - w2) / p).toBeCloseTo(1, 1);
+      // never more than 0.4 % of the distance, always resolved by the 32-bit float depth buffer
+      expect(w - w2).toBeLessThanOrEqual(DEPTH_PULL_REL * w * 1.01);
+      expect(f((z2 / w + 1) / 2)).toBeLessThan(f((z / w + 1) / 2));
+    }
+  });
+
+  it('the pull is tied to the aortic valve of the anatomy; none without its POIs', () => {
+    const pois = [{ id: 'cardio_aortic_valve', look: [1, 2, 3] }, { id: 'cardio_tour_aortic_root', pos: [1, 2.03, 3] }];
+    const tm = new TissueMaterials({ tissues: TISSUES, pois } as unknown as Anatomy);
+    const sh = physicalShader();
+    tm.layers.vessels.onBeforeCompile(sh as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+    expect((sh.uniforms.uTsRootC.value as THREE.Vector3).toArray()).toEqual([1, 2, 3]);
+    expect((sh.uniforms.uTsRootN.value as THREE.Vector3).distanceTo(new THREE.Vector3(0, 1, 0))).toBeLessThan(1e-9);
+    const bare = physicalShader();
+    new TissueMaterials(fakeAnatomy).layers.vessels.onBeforeCompile(bare as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+    expect(bare.uniforms.uTsPull.value).toBe(0);
+    expect(bare.uniforms.uTsRootC.value).toBeInstanceOf(THREE.Vector3);
+    // GLSL float literals only
+    for (const m of VERTEX_DEPTH_PULL.matchAll(/smoothstep\( ([-\d.]+), ([-\d.]+),/g)) for (const x of [m[1], m[2]]) expect(x).toMatch(/^-?\d+\.\d+$/);
   });
 
   it('every pattern has a natural size, compiled into the shader', () => {

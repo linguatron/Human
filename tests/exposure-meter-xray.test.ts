@@ -76,6 +76,21 @@ describe('exposure meter: X-ray fade-out', () => {
   });
 });
 
+describe('exposure: a teleport nearby', () => {
+  it('snaps when told, although the jump is short (aortic bulb → coronary ostium, 2 cm at 3.7 mm)', () => {
+    const L = new Lighting(new THREE.Scene());
+    const r = L as unknown as { detectJump(p: THREE.Vector3, s: number): boolean };
+    const a = new THREE.Vector3(-0.0119, 1.2587, 0.0409), b = new THREE.Vector3(-0.0021, 1.2402, 0.0405);
+    r.detectJump(a, 0.0037);
+    expect(r.detectJump(b, 0.0038)).toBe(false); // too near to be recognised by itself
+    r.detectJump(a, 0.0037);
+    L.viewJumped();
+    expect(r.detectJump(b, 0.0038)).toBe(true);
+    expect(r.detectJump(b, 0.0038)).toBe(false); // once
+    L.dispose();
+  });
+});
+
 describe('lamp reach: X-ray fade-out', () => {
   type Reach = { xrayReach(d0: number, jumped: boolean, xray: number): void };
   const d0 = 1e-3;

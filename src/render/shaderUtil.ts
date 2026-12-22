@@ -211,6 +211,43 @@ const VERTEX_LOG_DEPTH = /* glsl */ `
 #endif
 `;
 
+/**
+ * Depth pull (m, capped at DEPTH_PULL_REL of the distance) of the vessel layer towards the camera.
+ * The heart and the vessel walls are carved by the same lumens, so where a great vessel runs inside the
+ * heart (the aortic root) both layers show the SAME surface; their meshes differ by micrometres, and
+ * single triangles of the heart showed through the aorta at the upper edge of the overlap, where the heart
+ * ends. With the pull the vessel, whose wall goes on, covers that edge. At the lower edge, in the outflow
+ * tract, it is the vessel that ends: pulled there, its own edge would show as a ring, so the pull fades
+ * out inside the overlap (DEPTH_PULL_ROOT) and is 0 everywhere else. (polygonOffset cannot do this: its units
+ * vanish in the 32-bit float depth buffer near the camera, its slope factor alone left some triangles.)
+ */
+export const DEPTH_PULL_VESSELS = 4e-5;
+export const DEPTH_PULL_REL = 0.004;
+/**
+ * Where the pull acts, in the frame of the aortic valve (centre and outflow axis from the anatomy's own POIs, so it
+ * follows the body model: uTsRootC, uTsRootN; materials.ts aorticRoot). Metres. h: heights above the valve where it
+ * starts and is full (the vessel wall ends 1 mm below the valve, the heart wall 6.6 mm above it or higher); r:
+ * distances from the valve where it starts to fade and is 0 (the heart's edge lies within 17.9 mm; the right
+ * ventricle's outflow, with an overlap of its own, begins at 19.1 mm). Checked by tests/aortic-root-pull.test.ts.
+ */
+export const DEPTH_PULL_ROOT = { h: [0.0005, 0.005], r: [0.018, 0.0195] } as const;
+
+/** Its uniforms (vertex shader). */
+export const VERTEX_DEPTH_PULL_PARS = 'uniform float uTsPull;\nuniform vec3 uTsRootC;\nuniform vec3 uTsRootN;\n';
+
+/** GLSL after VERTEX_LOG_DEPTH: d(depth)/dw × the pull of uniform uTsPull around the aortic root. */
+export const VERTEX_DEPTH_PULL = /* glsl */ `
+#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+  {
+    float tsW = max( gl_Position.w, 0.0 );
+    vec3 tsRoot = cameraPosition + vTsRel - uTsRootC;
+    float tsPull = uTsPull * smoothstep( ${DEPTH_PULL_ROOT.h.join(', ')}, dot( tsRoot, uTsRootN ) )
+      * ( 1.0 - smoothstep( ${DEPTH_PULL_ROOT.r.join(', ')}, length( tsRoot ) ) );
+    gl_Position.z -= min( tsPull, ${DEPTH_PULL_REL} * tsW ) * 1.4426950 / ( 1.0 + tsW ) * logDepthBufFC * tsW;
+  }
+#endif
+`;
+
 const VERTEX_LOG_DEPTH_FRAG = '// logarithmic depth is written per vertex (keeps the early depth test)';
 
 /**
@@ -220,11 +257,11 @@ const VERTEX_LOG_DEPTH_FRAG = '// logarithmic depth is written per vertex (keeps
  * works. This patch writes the SAME logarithmic mapping per vertex instead and removes the
  * gl_FragDepth write. Chunk triangles are small relative to their distance (LOD), so the
  * interpolation error is ~1e-4 of the distance — far below the separation of distinct surfaces;
- * materials using three's own logarithmic depth stay compatible with it.
+ * materials using three's own logarithmic depth stay compatible with it. `extra`: GLSL after it.
  */
-export function patchVertexLogDepth(v: ChunkPatcher, f: ChunkPatcher): void {
+export function patchVertexLogDepth(v: ChunkPatcher, f: ChunkPatcher, extra = ''): void {
   v.after('logdepthbuf_pars_vertex', VERTEX_LOG_DEPTH_PARS);
-  v.after('logdepthbuf_vertex', VERTEX_LOG_DEPTH);
+  v.after('logdepthbuf_vertex', VERTEX_LOG_DEPTH + extra);
   f.replace('logdepthbuf_fragment', VERTEX_LOG_DEPTH_FRAG);
 }
 

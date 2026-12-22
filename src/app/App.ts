@@ -187,6 +187,7 @@ export class App {
     // fades in once it is complete there (at most Teleporter.holdMax later)
     this.controls.teleporter.arrival = {
       begin: (p) => this.lod.prefetch(p.pos, p.look, p.scale),
+      jumped: () => this.lighting.viewJumped(),
       progress: () => this.lod.arrivalProgress(this.camera.position),
     };
 

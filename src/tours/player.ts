@@ -609,10 +609,17 @@ export class TourPlayer {
   private leaveStop(): void {
     this.narrator.cancel();
     this.speechDone = true;
-    const leg = this.leg;
+    const leg = this.leg, at = this.stop;
     this.stop = null;
     if (this.cine) { this.cineXrayOff(); this.phase = 'fly'; this.cine.go(); this.emit(); return; }
     if (!leg || leg.kind === 'view' || !this.pilot) { this.nextLeg(); this.emit(); return; }
+    // the last stop of the tour lies at the end of its path: nothing left to fly (one more frame of flight
+    // turned the view from the stop's own target toward the path's end — a jerk before the closing line)
+    if (this.legIndex === (this.route?.legs.length ?? 0) - 1 && at && at.s >= leg.s1 - 1e-6) {
+      this.doneLen += leg.s1 - leg.s0;
+      this.finish();
+      return;
+    }
     this.pilot.go();
     this.phase = 'fly';
     this.emit();

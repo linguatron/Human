@@ -200,6 +200,8 @@ export class Lighting {
   private readonly lastCam = new THREE.Vector3(NaN, NaN, NaN);
   private lastScale = NaN;
   private initialised = false;
+  /** A teleport was announced (viewJumped) and not yet lit. */
+  private jumpPending = false;
   /** Seconds left in which `inside` follows its target without smoothing (after a jump). */
   private followFast = 0;
   private readonly tmpV = new THREE.Vector3();
@@ -312,11 +314,13 @@ export class Lighting {
       this.inside += (targetInside - this.inside) * (this.followFast > 0 ? 1 : damp(5, dt));
       this.lampOn += (targetLamp - this.lampOn) * damp(10, dt);
     }
+    const snapYaw = this.followFast > 0;
     this.followFast = Math.max(0, this.followFast - dt);
     if (Math.abs(this.inside - targetInside) < 1e-4) this.inside = targetInside;
     const inside = this.inside, out = 1 - inside;
 
-    // ── studio frame follows the camera yaw (smoothed) ──
+    // ── studio frame follows the camera yaw (smoothed; at once right after a jump: a teleport that also turns
+    // the view would otherwise fade in while the highlights still swing across the scene) ──
     camera.getWorldDirection(this.tmpV);
     const hl = Math.hypot(this.tmpV.x, this.tmpV.z);
     if (hl > 0.15) {
@@ -325,7 +329,7 @@ export class Lighting {
       else {
         let d = yaw - this.yaw;
         d = Math.atan2(Math.sin(d), Math.cos(d));
-        this.yaw += d * damp(2.5, dt);
+        this.yaw += d * (snapYaw ? 1 : damp(2.5, dt));
       }
     }
     this.initialised = true;
@@ -512,13 +516,22 @@ export class Lighting {
     this.reach = d0 * Math.pow(Math.max(this.reachFar / d0, 1), this.reachStrength);
   }
 
+  /**
+   * The next frame shows another view (a teleport): snap the exposure whatever the distance. A teleport by less
+   * than exposureSnapJump sizes (aortic bulb → the ostium of the left coronary artery, 2 cm at 3.7 mm) kept the
+   * old view's correction ×3 and faded in washed out for ≈ 1 s.
+   */
+  viewJumped(): void { this.jumpPending = true; }
+
   /** True on the first frame, a teleport / big jump (> exposureSnapJump × scale) or a big scale step. */
   private detectJump(p: THREE.Vector3, s: number): boolean {
     const jump = p.distanceTo(this.lastCam);
     const scaleJump = Math.abs(Math.log(s / this.lastScale));
     this.lastCam.copy(p);
     this.lastScale = s;
-    return !(jump <= LIGHT.exposureSnapJump * s) || !(scaleJump < 0.7);
+    const told = this.jumpPending;
+    this.jumpPending = false;
+    return told || !(jump <= LIGHT.exposureSnapJump * s) || !(scaleJump < 0.7);
   }
 
   /**

@@ -176,6 +176,8 @@ export class Autopilot {
    * an obstruction while shrinking (each step a fraction of an ever smaller size) counts as stuck. */
   private bestScale = 0;
   private stuckT = 0;
+  /** The size cap while holding at a stop: the smallest since the arrival (Infinity in flight). */
+  private holdCap = Infinity;
   private slowT = 0;
   private readonly freeCache = new Map<number, number>();
   private readonly tmpA: V3 = [0, 0, 0];
@@ -245,7 +247,12 @@ export class Autopilot {
     const back = 2 * scale + 0.0005, fwd = 4 * scale + 0.001;
     const pr = sp.project(pos, Math.max(L.s0, this.s - back), Math.min(L.s1, this.s + fwd));
     this.s = pr.s;
-    const cap = this.sizeCap(scale);
+    let cap = this.sizeCap(scale);
+    // holding: the size only settles downwards. The probes ahead are measured in sizes on a 0.5 mm grid, so the
+    // size and its own cap could chase each other (grow → the farthest probe steps into a narrower cell → shrink →
+    // grow …): the lamp follows the size, and the still picture at the aqueduct pulsed by 4 % every 0.6 s
+    if (this.phase === 'hold') cap = this.holdCap = Math.min(this.holdCap, cap);
+    else this.holdCap = Infinity;
 
     world[0] = world[1] = world[2] = 0;
     this.look(dt, body, scale);
