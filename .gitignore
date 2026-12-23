@@ -1,7 +1,13 @@
 node_modules
 dist
 .DS_Store
-out/
+# of out/ only the YouTube texts, subtitles and thumbnails are kept; videos stay out of git
+out/*
+!out/youtube/
+out/youtube/*
+!out/youtube/0[1-9]_*/
+out/youtube/*/*.mp4
+out/youtube/*/thumbnail.png
 *.log
 __pycache__/
 # local scan-skin working sets and backups (the committed set is public/skin/)
