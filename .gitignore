@@ -6,6 +6,11 @@ out/*
 !out/youtube/
 out/youtube/*
 !out/youtube/0[1-9]_*/
+# other languages: out/youtube/en/01_breathing
+!out/youtube/[a-z][a-z]/
+out/youtube/[a-z][a-z]/*
+!out/youtube/[a-z][a-z]/0[1-9]_*/
+out/youtube/[a-z][a-z]/*/*.mp4
 out/youtube/*/*.mp4
 out/youtube/*/thumbnail.png
 *.log

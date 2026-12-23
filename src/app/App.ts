@@ -73,7 +73,7 @@ export class App {
 
   /**
    * False while the scan skin (scan mode) is loading or failed to load: tools that capture images
-   * (tools/views, tools/video/rec.js) wait for it. The app itself never waits (the first frames show
+   * (tools/views, tools/video/plate.js) wait for it. The app itself never waits (the first frames show
    * the procedural skin).
    */
   get skinReady(): boolean {
@@ -453,7 +453,7 @@ export class App {
   }
 
   /**
-   * Video recorder (tools/video/rec.js): draw the current frame again with the scan skin drawn or not — the state
+   * Video recorder (tools/video/plate.js): draw the current frame again with the scan skin drawn or not — the state
    * before its last handover (ScanSkin.dissolve) — into the canvas, then restore the frame's state. The recorder
    * blends this image over the frame's own (a dissolve instead of a cut at an opening).
    */

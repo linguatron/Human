@@ -21,7 +21,7 @@
  *
  * Loading never reaches App.start: the GLTFLoader and the decoder are imported on demand, and any error
  * leaves status 'failed' with the procedural skin in place. The first frame is not delayed; tools that
- * capture images wait for App.skinReady (tools/views, tools/video/rec.js).
+ * capture images wait for App.skinReady (tools/views, tools/video/plate.js).
  *
  * Drawing (App.frame → update / syncOrder): shown with the body layer while the camera is outside the
  * hull (with a hysteresis band), never inside the body. While it is shown the procedural body layer is
@@ -54,7 +54,7 @@ export const SKIN_HYST = 0.05;
 /**
  * Duration (s) of the dissolve the video recorder draws over a handover of the skin to the body chunks (and
  * back): at an opening the scan's narrow nostril gives way to the atlas's wider vestibule in one frame, which
- * reads as a cut. The app itself swaps at once; tools/video/rec.js renders the previous state again for this
+ * reads as a cut. The app itself swaps at once; tools/video/plate.js renders the previous state again for this
  * long and blends it out (ScanSkin.dissolve, App.renderSkinState).
  */
 export const SKIN_FADE = 0.5;

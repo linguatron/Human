@@ -1,11 +1,11 @@
 [
- { "id": "breath", "file": "01_dyhanie" },
- { "id": "food", "file": "02_put_pishchi" },
- { "id": "hearing", "file": "03_sluh" },
- { "id": "heart_small", "file": "04_serdce_malyi_krug" },
- { "id": "systemic", "file": "05_bolshoi_krug" },
- { "id": "csf", "file": "06_likvor" },
- { "id": "eye", "file": "07_glaz" },
- { "id": "intestine", "file": "08_kishechnik" },
- { "id": "coronary", "file": "09_venechnye_arterii" }
+ { "id": "breath", "file": "01_dyhanie", "thumb": "Путь\nвдоха", "rec": { "cinema": true } },
+ { "id": "food", "file": "02_put_pishchi", "thumb": "Путь\nпищи", "rec": { "cinema": true } },
+ { "id": "hearing", "file": "03_sluh", "thumb": "Путь\nзвука", "rec": { "dollyS": 14 } },
+ { "id": "heart_small", "file": "04_serdce_malyi_krug", "thumb": "Малый\nкруг", "rec": { "hookSpeed": 0.5, "over": 4 } },
+ { "id": "systemic", "file": "05_bolshoi_krug", "thumb": "Большой\nкруг", "rec": { "hookSpeed": 0.8, "over": 5 } },
+ { "id": "csf", "file": "06_likvor", "thumb": "Желудочки\nмозга", "rec": { "hookSpeed": 0.25, "over": 8 } },
+ { "id": "eye", "file": "07_glaz", "thumb": "Путь\nсвета", "rec": { "dollyS": 14 } },
+ { "id": "intestine", "file": "08_kishechnik", "thumb": "Кишечник\nизнутри", "rec": { "cinema": true, "speed": 2.5, "hookSpeed": 0.33, "over": 6 } },
+ { "id": "coronary", "file": "09_venechnye_arterii", "thumb": "Артерии\nсердца", "rec": { "dollyS": 24, "dollyPow": 1.6 } }
 ]

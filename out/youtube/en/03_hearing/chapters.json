@@ -1,0 +1,79 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 10,
+  "title": "Auricle",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 20,
+  "title": "External ear canal",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 35,
+  "title": "Eardrum",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 53,
+  "title": "Tympanic cavity",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 80,
+  "title": "Round window",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 98,
+  "title": "Cochlea",
+  "stops": [
+   6
+  ]
+ },
+ {
+  "start": 117,
+  "title": "Vestibulocochlear nerve",
+  "stops": [
+   7
+  ]
+ },
+ {
+  "start": 140,
+  "title": "Auditory (Eustachian) tube",
+  "stops": [
+   8
+  ]
+ },
+ {
+  "start": 160,
+  "title": "Opening of the auditory tube",
+  "stops": [
+   9
+  ]
+ },
+ {
+  "start": 189,
+  "title": "Summary",
+  "stops": [
+   10
+  ]
+ }
+]

@@ -1,0 +1,79 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 10,
+  "title": "Left atrium",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 21,
+  "title": "Left ventricle",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 42,
+  "title": "Aortic valve",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 59,
+  "title": "Arch of the aorta",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 80,
+  "title": "Thoracic aorta",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 106,
+  "title": "Abdominal aorta",
+  "stops": [
+   6
+  ]
+ },
+ {
+  "start": 131,
+  "title": "Left common iliac artery",
+  "stops": [
+   7
+  ]
+ },
+ {
+  "start": 152,
+  "title": "Femoral artery",
+  "stops": [
+   8
+  ]
+ },
+ {
+  "start": 190,
+  "title": "Popliteal artery",
+  "stops": [
+   9
+  ]
+ },
+ {
+  "start": 246,
+  "title": "Summary",
+  "stops": [
+   10
+  ]
+ }
+]

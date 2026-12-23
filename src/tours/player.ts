@@ -138,7 +138,7 @@ export class TourPlayer {
   cinema = false;
   /**
    * Why the last start() with cinema set fell back to the normal flight (the planner's error), null when the
-   * video camera is flying it (or cinema is off). tools/video/rec.js refuses to record such a fallback.
+   * video camera is flying it (or cinema is off). tools/video/plate.js refuses to record such a fallback.
    */
   cinemaFailure: string | null = null;
   stats: TourStats = newStats('');

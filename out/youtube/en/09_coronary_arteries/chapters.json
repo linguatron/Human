@@ -1,0 +1,51 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 10,
+  "title": "Anterior interventricular groove",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 25,
+  "title": "Aortic bulb (sinuses of Valsalva)",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 42,
+  "title": "Left coronary artery (main stem)",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 64,
+  "title": "Anterior interventricular branch",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 94,
+  "title": "Anterior interventricular branch at the apex",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 117,
+  "title": "Summary",
+  "stops": [
+   6
+  ]
+ }
+]

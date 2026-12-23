@@ -1,34 +1,20 @@
 {
- "rec-720p30": {
-  "about": "what recserver.py writes today (out/videos-new): the recorder's own output, before any YouTube mastering",
-  "width": 1280, "height": 720, "fps": 30,
-  "lufsRange": [-19.5, -15], "tp": -1.0,
-  "youtube": false
- },
- "yt-v1-720p30": {
-  "about": "v1: the published 720p30 recordings remastered for YouTube without re-recording (remaster.py → out/youtube)",
-  "width": 1280, "height": 720, "fps": 30,
-  "keyint": 15, "crf": 16, "preset": "slow",
-  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 11, "limiter": 0.63,
-  "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
-  "youtube": true
- },
- "test-v2-720p30": {
-  "about": "a quick test take of the v2 recipe (cold open, labels, end-screen tail) at 720p30, fast encode: for checking a cut, not for publishing",
-  "width": 1280, "height": 720, "fps": 30,
-  "keyint": 15, "crf": 23, "preset": "veryfast",
-  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 15, "limiter": 0.63,
-  "audioBitrate": "192k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
-  "titleOverlay": [1.0, 4.0], "frameFormat": "jpeg", "jpegQuality": 0.85, "lodHeight": 720,
-  "youtube": true
- },
- "yt-v2-1440p60": {
-  "about": "v2: native 1440p60 recording (decision D-06): cold open, labels, end-screen tail (rec.js), encoded and mastered by recserver.py; JPEG 0.95 frames (PNG at 1440p: ≈ 6 MB and slow to encode in the page)",
+ "plate-1440p60": {
+  "about": "the clean picture recorded by plate.js / plateserver.py (out/plates): near-lossless, without text, voice or zoom",
   "width": 2560, "height": 1440, "fps": 60,
-  "keyint": 30, "crf": 14, "preset": "slow",
+  "keyint": 30, "crf": 10, "preset": "medium", "jpegQuality": 0.95, "lodHeight": 720
+ },
+ "plate-720p30": {
+  "about": "a quick test plate",
+  "width": 1280, "height": 720, "fps": 30,
+  "keyint": 15, "crf": 14, "preset": "veryfast", "jpegQuality": 0.9, "lodHeight": 720
+ },
+ "yt-v3-1440p60": {
+  "about": "v3: compose.py puts the plate, the texts and the narration of one language together (out/videos-<lang>)",
+  "width": 2560, "height": 1440, "fps": 60,
+  "keyint": 30, "crf": 16, "preset": "medium",
   "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 15, "limiter": 0.63,
-  "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5,
-  "titleOverlay": [1.0, 4.0], "frameFormat": "jpeg", "jpegQuality": 0.95, "lodHeight": 720,
+  "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5, "titleOverlay": [1.0, 4.0],
   "youtube": true
  }
 }

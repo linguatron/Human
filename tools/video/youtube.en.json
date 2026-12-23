@@ -1,0 +1,76 @@
+{
+ "about": "YouTube metadata of the English series (package.ts --lang en); the fields are those of youtube.json. The title ends with «| 3D Anatomy Tour N».",
+ "series": "Journey Through the Human Body",
+ "hashtags": ["#HumanBody", "#anatomy"],
+ "tags": ["human anatomy", "3D anatomy", "inside the human body"],
+ "playlistUrl": "https://www.youtube.com/playlist?list=PLZPtMR-nVCvg",
+ "appUrl": "",
+ "credits": "Script and 3D model: original work.",
+ "disclaimer": "For education only, not medical advice.",
+ "corrections": "Spotted an inaccuracy? Tell us in the comments: we will check it and correct it in the next version.",
+ "tours": {
+  "breath": {
+   "hashtag": "#breathing", "url": "",
+   "title": "The Path of Air: from the Nose to the Alveoli | 3D Anatomy Tour 1",
+   "lead": "Where does the air go when you breathe in? Fly through the airways: nose, throat, larynx, trachea and bronchi, down to the alveoli.",
+   "about": "We follow the path that 10,000 to 12,000 liters of air take every day: through the left nostril into the nasal cavity, the throat and the larynx, down the trachea and the right bronchus to the alveoli, where oxygen passes into the blood. The route is about 50 cm long.",
+   "tags": ["respiratory system", "how breathing works", "airways", "lungs", "alveoli", "trachea and bronchi"]
+  },
+  "food": {
+   "hashtag": "#digestion", "url": "",
+   "title": "The Path of Food: Mouth, Stomach and Intestine | 3D Anatomy Tour 2",
+   "lead": "Where does food go after you swallow? Fly through the digestive tract: mouth, throat, esophagus and stomach, to the small intestine.",
+   "about": "We follow a bite of food: through the mouth and the throat, behind the larynx, down the esophagus and through the diaphragm into the stomach, then through the pylorus into the duodenum, where bile and pancreatic juice continue digestion.",
+   "tags": ["digestive system", "how digestion works", "esophagus", "stomach", "inside the stomach", "small intestine"]
+  },
+  "hearing": {
+   "hashtag": "#hearing", "url": "",
+   "title": "How We Hear: from the Outer Ear to the Cochlea | 3D Anatomy Tour 3",
+   "lead": "How does sound become a nerve signal? Fly through the ear: the ear canal, the eardrum and the ossicles, to the cochlea.",
+   "about": "Sound is a vibration of the air. We follow it from the auricle along the ear canal to the eardrum, through the middle ear and into the cochlea, where vibrations become nerve impulses. At the end, we look into the auditory tube.",
+   "tags": ["how hearing works", "ear anatomy", "middle ear", "cochlea", "eardrum", "ossicles", "Eustachian tube"]
+  },
+  "heart_small": {
+   "hashtag": "#heart", "url": "https://youtu.be/K5gFpykU0fs",
+   "title": "Pulmonary Circulation: Heart and Lungs | 3D Anatomy Tour 4",
+   "lead": "How does blood pick up oxygen? Fly around the pulmonary circuit: the right heart, the pulmonary trunk, the lung, and back to the heart.",
+   "about": "Venous blood, which has given its oxygen to the tissues, returns to the heart through the venae cavae. We follow it: along the inferior vena cava into the right atrium, through the tricuspid valve into the right ventricle, along the pulmonary trunk to the right lung, and back along a pulmonary vein to the left atrium.",
+   "tags": ["pulmonary circulation", "heart anatomy", "heart valves", "pulmonary artery", "right ventricle", "blood flow through the heart"]
+  },
+  "systemic": {
+   "hashtag": "#circulation", "url": "https://youtu.be/va9F488RtAk",
+   "title": "Systemic Circulation: from Heart to Knee | 3D Anatomy Tour 5",
+   "lead": "How does blood get from the heart to the legs? Fly along the systemic circuit: left ventricle, aorta, iliac and femoral arteries.",
+   "about": "This is the longest vessel route of the series, about 1.3 m: from the left atrium through the left ventricle into the aorta, along its arch and down the spine, through the iliac and femoral arteries to the back of the knee.",
+   "tags": ["systemic circulation", "circulatory system", "aorta", "aortic valve", "arteries of the leg", "femoral artery"]
+  },
+  "csf": {
+   "hashtag": "#brain", "url": "https://youtu.be/KjjhF8jEWd4",
+   "title": "Ventricles of the Brain and Spinal Fluid | 3D Anatomy Tour 6",
+   "lead": "What bathes the brain from the inside? Fly through the ventricles of the brain along the path of the cerebrospinal fluid.",
+   "about": "The brain is surrounded by cerebrospinal fluid. It is made in the choroid plexuses of the ventricles and flows along a strict route. We fly around the lateral ventricle and then follow the fluid: through the interventricular foramen into the third ventricle and along the aqueduct into the fourth.",
+   "tags": ["brain ventricles", "cerebrospinal fluid", "CSF flow", "brain anatomy", "cerebral aqueduct", "hippocampus"]
+  },
+  "eye": {
+   "hashtag": "#eye", "url": "https://youtu.be/3Uhjb4GL0E0",
+   "title": "How the Eye Works: the Path of a Light Ray | 3D Anatomy Tour 7",
+   "lead": "How does the eye turn light into a nerve signal? Fly along a light ray: cornea, pupil, lens and vitreous body, to the retina.",
+   "about": "We follow a ray of light: through the cornea and the anterior chamber, the pupil and the lens, and across the vitreous body to the retina, where light becomes a nerve signal.",
+   "tags": ["eye anatomy", "how the eye works", "how we see", "vision", "retina", "lens of the eye", "cornea"]
+  },
+  "intestine": {
+   "hashtag": "#intestine", "url": "",
+   "title": "Inside the Intestine: Small and Large Bowel | 3D Anatomy Tour 8",
+   "lead": "What does the intestine look like inside? Fly through three meters of the small intestine and the whole large intestine.",
+   "about": "This is the longest part of the digestive tract. We fly through about three meters of the small intestine, from the duodenum through the loops of the jejunum and the ileum, and then along the large intestine from the cecum to the anus.",
+   "tags": ["intestine", "intestine anatomy", "inside the intestine", "small intestine", "large intestine", "colon", "digestion"]
+  },
+  "coronary": {
+   "hashtag": "#heart", "url": "https://youtu.be/eRtdXm1mPZc",
+   "title": "Coronary Arteries: How Blood Feeds the Heart | 3D Anatomy Tour 9",
+   "lead": "What feeds the heart itself? Fly through the coronary arteries: from the aortic bulb into the left coronary artery and its branches.",
+   "about": "The heart supplies the whole body with blood, and needs more of it than many other organs. It is fed by the coronary arteries, which begin just above the aortic valve. We fly from the aortic bulb into the left coronary artery and its anterior interventricular branch.",
+   "tags": ["coronary arteries", "heart blood supply", "heart anatomy", "inside the heart", "left coronary artery", "heart attack"]
+  }
+ }
+}

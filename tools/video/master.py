@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Mastering of the tour videos for YouTube, shared by recserver.py (new recordings) and remaster.py (old ones):
-narration clips as recorded, the voice track with an optional music bed ducked under the voice, linear loudness
-normalisation, H.264 encoding of the recorder's frames and the final mux. Targets: tools/video/profile.json.
+"""Mastering of the tour videos for YouTube, used by plateserver.py and compose.py: the voice track with an optional
+music bed ducked under the voice, linear loudness normalisation, the x264 settings and the final mux. Targets:
+tools/video/profile.json.
 
-As a command it re-masters the sound of a recorded tour (e.g. after choosing a music track), copying the picture:
-
-  python3 tools/video/master.py <id> [--profile yt-v2-1440p60] [--music file] [--out out/videos-new] [--work out/video-work]
-
-The music track (YouTube Audio Library, instrumental) can also be named in tools/video/youtube.json:
-tours.<id>.music (a path relative to the repository); --music overrides it, --music none drops it.
+The music track (YouTube Audio Library, instrumental) is named in tools/video/youtube.json: tours.<id>.music (a path
+relative to the repository).
 """
-import json, os, re, shutil, subprocess
+import json, os, re, subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -45,31 +41,6 @@ def duration(f):
     return float(run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).stdout)
 
 
-def snapshot_clip(name, want, dst_dir, voice_dir):
-    """The recording of `name` that lasts `want` s, kept in dst_dir: the working copy or a version from git history
-    (a newer recording of the same text may have replaced it in the voice folder)."""
-    dst = os.path.join(dst_dir, name)
-    if os.path.exists(dst) and abs(duration(dst) - want) < 0.03:
-        return dst
-    os.makedirs(dst_dir, exist_ok=True)
-    cur = os.path.join(voice_dir, name)
-    if os.path.exists(cur) and abs(duration(cur) - want) < 0.03:
-        shutil.copy(cur, dst)
-        return dst
-    rel = os.path.relpath(cur, ROOT)
-    for rev in run(['git', 'rev-list', '--all', '--', rel], cwd=ROOT).stdout.split():
-        blob = subprocess.run(['git', 'show', f'{rev}:{rel}'], cwd=ROOT, capture_output=True)
-        if blob.returncode:
-            continue
-        with open(dst, 'wb') as f:
-            f.write(blob.stdout)
-        if abs(duration(dst) - want) < 0.03:
-            return dst
-    if os.path.exists(dst):
-        os.remove(dst)
-    raise RuntimeError(f'no version of {name} lasts {want:.2f} s (working copy or git history)')
-
-
 def loudnorm_stats(f, P, extra=''):
     r = run(['ffmpeg', '-hide_banner', '-nostats', '-i', f, '-af',
              f"loudnorm=I={P['lufs']}:TP={P['tp']}:LRA={P['lra']}{extra}:print_format=json", '-f', 'null', '-'])
@@ -77,7 +48,7 @@ def loudnorm_stats(f, P, extra=''):
 
 
 def voice_stem(events, clips, E, out):
-    """The narration clips at their moments (as recserver.py mixed them), 48 kHz stereo, E s long."""
+    """The narration clips at their moments, 48 kHz stereo, E s long."""
     inputs, filt, labels = [], [], []
     for i, (e, c) in enumerate(zip(events, clips)):
         inputs += ['-i', c]
@@ -155,18 +126,6 @@ def x264(P):
             '-x264-params', f"keyint={P['keyint']}:min-keyint={P['keyint']}:scenecut=0:open-gop=0:bframes=2"]
 
 
-def encode_frames(frames_dir, ext, P, out):
-    """The recorder's frames → H.264 BT.709 limited range with all four colour tags (JPEG frames are BT.601
-    full-range YCbCr, PNG frames RGB)."""
-    W, H = P['width'], P['height']
-    src = 'in_color_matrix=bt601:in_range=pc:' if ext == 'jpg' else ''
-    vf = (f'scale={W}:{H}:flags=lanczos+accurate_rnd+full_chroma_int:{src}out_color_matrix=bt709:out_range=tv,'
-          f'format=yuv420p,{COLOR_TAGS}')
-    run(['ffmpeg', '-y', '-v', 'error', '-framerate', str(P['fps']), '-i', os.path.join(frames_dir, f'%06d.{ext}'),
-         '-vf', vf, *x264(P), '-an', '-movflags', '+faststart', out])
-    return out
-
-
 def mux(video, audio, P, out):
     """Picture copied, sound AAC-LC; moov first, no edit lists; the last fadeOutS seconds fade out."""
     E = duration(video)
@@ -179,44 +138,7 @@ def mux(video, audio, P, out):
     return out
 
 
-def music_for(tour, override=None):
-    if override == 'none':
-        return None
-    if override:
-        return os.path.abspath(override)
+def music_for(tour):
     cfg = json.load(open(os.path.join(HERE, 'youtube.json'))).get('tours', {}).get(tour, {})
     m = cfg.get('music')
     return os.path.join(ROOT, m) if m else None
-
-
-def finish(tour, work_dir, out_file, P, voice_dir, music=None):
-    """A recorded tour (WORK/<id>: video.mp4 = the final picture, events.json) → the YouTube master out_file."""
-    events = json.load(open(os.path.join(work_dir, 'events.json')))
-    video = os.path.join(work_dir, 'video.mp4')
-    clips = [snapshot_clip(os.path.basename(e['wav']), e['dur'], os.path.join(work_dir, 'clips'), voice_dir) for e in events]
-    E = duration(video)
-    audio, rep = master_audio(events, clips, E, P, os.path.join(work_dir, 'yt'), music)
-    mux(video, audio, P, out_file)
-    rep.update({'end_s': round(E, 3), 'video': video})
-    json.dump(rep, open(os.path.join(work_dir, 'yt', 'master.json'), 'w'), ensure_ascii=False, indent=1)
-    return rep
-
-
-if __name__ == '__main__':
-    import argparse
-    names = {t['id']: t['file'] for t in json.load(open(os.path.join(HERE, 'tours.json')))}
-    ap = argparse.ArgumentParser(description='Re-master the sound of a recorded tour video')
-    ap.add_argument('tour')
-    ap.add_argument('--profile', default='yt-v2-1440p60')
-    ap.add_argument('--music', default=None, help="a music file, or 'none' (default: tools/video/youtube.json)")
-    ap.add_argument('--out', default=os.path.join(ROOT, 'out', 'videos-new'))
-    ap.add_argument('--work', default=os.path.join(ROOT, 'out', 'video-work'))
-    ap.add_argument('--voice', default=os.path.join(ROOT, 'public', 'voice'))
-    a = ap.parse_args()
-    if a.tour not in names:
-        raise SystemExit(f'unknown tour {a.tour!r}')
-    out = os.path.join(os.path.abspath(a.out), names[a.tour] + '.mp4')
-    rep = finish(a.tour, os.path.join(os.path.abspath(a.work), a.tour), out, PROFILES[a.profile], os.path.abspath(a.voice),
-                 music_for(a.tour, a.music))
-    print(f"{a.tour}: {out}  {rep['end_s'] / 60:.1f} min  loudnorm {rep['type']}"
-          + (f"  music {rep['music']} ({rep['music_gain_db']:+.1f} dB)" if 'music' in rep else '  no music'))

@@ -2,5 +2,9 @@
  "csf:1": "Боковой желудочек — передний рог",
  "csf:2": "Боковой желудочек — центральная часть",
  "coronary:4": "Передняя межжелудочковая ветвь",
- "coronary:5": "Передняя межжелудочковая ветвь — у верхушки"
+ "coronary:5": "Передняя межжелудочковая ветвь — у верхушки",
+ "en/csf:1": "Lateral ventricle: anterior horn",
+ "en/csf:2": "Lateral ventricle: central part",
+ "en/coronary:4": "Anterior interventricular branch",
+ "en/coronary:5": "Anterior interventricular branch at the apex"
 }

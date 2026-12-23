@@ -1,0 +1,93 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 11,
+  "title": "Nasal vestibule",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 29,
+  "title": "Inferior nasal concha",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 54,
+  "title": "Nasopharynx",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 84,
+  "title": "Oropharynx",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 114,
+  "title": "Epiglottis",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 136,
+  "title": "Vocal folds",
+  "stops": [
+   6
+  ]
+ },
+ {
+  "start": 168,
+  "title": "Trachea",
+  "stops": [
+   7
+  ]
+ },
+ {
+  "start": 199,
+  "title": "Tracheal bifurcation",
+  "stops": [
+   8
+  ]
+ },
+ {
+  "start": 229,
+  "title": "Lobar bronchus",
+  "stops": [
+   9
+  ]
+ },
+ {
+  "start": 257,
+  "title": "Bronchioles",
+  "stops": [
+   10
+  ]
+ },
+ {
+  "start": 291,
+  "title": "Alveoli (acinus)",
+  "stops": [
+   11
+  ]
+ },
+ {
+  "start": 317,
+  "title": "Summary",
+  "stops": [
+   12
+  ]
+ }
+]

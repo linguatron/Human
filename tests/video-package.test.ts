@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TOURS } from '../src/data/tours';
 import {
-  LEAVE_AFTER_S, SUB, afterTitle, chapters, chaptersText, checkChapters, checkCues, checkDescription, checkTitle, cues,
+  EN, LEAVE_AFTER_S, SUB, afterTitle, chapters, chaptersText, checkChapters, checkCues, checkDescription, checkTitle, cues,
   description, formatTime, splitSentences, srt, stopTitle, tags, videoTitle, vtt, wrap, type Clip, type Pauses, type Series,
 } from '../tools/video/package-lib';
 
@@ -17,6 +17,7 @@ const ROOT = join(import.meta.dirname, '..');
 const read = <T>(...p: string[]) => JSON.parse(readFileSync(join(ROOT, ...p), 'utf8')) as T;
 const FIX = read<{ meta: { title: string }; events: Clip[]; pauses: Record<number, Pauses> }>('tests', 'fixtures', 'video', 'coronary.json');
 const SERIES = read<Series>('tools', 'video', 'youtube.json');
+const SERIES_EN = read<Series>('tools', 'video', 'youtube.en.json');
 const OVR = read<Record<string, string>>('tools', 'video', 'chapters.overrides.json');
 const PROFILES = read<Record<string, Record<string, unknown>>>('tools', 'video', 'profile.json');
 const LIST = read<{ id: string; file: string }[]>('tools', 'video', 'tours.json');
@@ -149,7 +150,7 @@ describe('title, description and tags', () => {
 describe('package configuration', () => {
   it('chapter overrides point at existing stops of existing tours', () => {
     for (const key of Object.keys(OVR)) {
-      const [id, k] = key.split(':');
+      const [id, k] = key.replace(/^[a-z]{2}\//, '').split(':'); // «en/csf:1»: the English package
       const tour = TOURS.find((t) => t.id === id);
       expect(tour, key).toBeDefined();
       const stops = tour!.segments.reduce((n, s) => n + (s.kind === 'path' ? s.stops.length : s.stop ? 1 : 0), 0);
@@ -157,12 +158,21 @@ describe('package configuration', () => {
       expect(Number(k), key).toBeLessThanOrEqual(stops);
     }
   });
-  it('youtube.json names every tour of the video list', () => {
+  it('youtube.json (and its other languages) names every tour of the video list', () => {
     expect(Object.keys(SERIES.tours).sort()).toEqual(LIST.map((t) => t.id).sort());
+    expect(Object.keys(SERIES_EN.tours).sort()).toEqual(LIST.map((t) => t.id).sort());
+  });
+  it('the English titles and first lines follow the rules', () => {
+    LIST.forEach((t, i) => {
+      const T = SERIES_EN.tours[t.id];
+      expect(checkTitle(T.title!, EN), t.id).toEqual([]);
+      expect(T.title, t.id).toMatch(new RegExp(` ${i + 1}$`));
+      expect(T.lead!.length, t.id).toBeLessThanOrEqual(150);
+    });
   });
   it('every profile has a size and frame rate; YouTube profiles have the mastering targets', () => {
     for (const [name, p] of Object.entries(PROFILES)) {
-      for (const k of ['width', 'height', 'fps', 'lufsRange', 'tp']) expect(p[k], `${name}.${k}`).toBeDefined();
+      for (const k of ['width', 'height', 'fps', ...(name.startsWith('plate-') ? ['crf', 'jpegQuality', 'lodHeight'] : ['lufsRange', 'tp'])]) expect(p[k], `${name}.${k}`).toBeDefined();
       if (p.youtube) for (const k of ['keyint', 'crf', 'preset', 'lufs', 'lra', 'limiter', 'audioBitrate', 'tailS', 'endDim', 'fadeOutS']) expect(p[k], `${name}.${k}`).toBeDefined();
       if (p.keyint) expect(p.keyint, `${name}: GOP of 0.5 s`).toBe((p.fps as number) / 2);
     }

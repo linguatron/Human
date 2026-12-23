@@ -1,7 +1,7 @@
-// Overlay layout of the tour videos (rec.js draws it; tests/video-layout.test.ts checks it): every size is a share
+// Overlay layout of the tour videos (overlays.swift draws it; tests/video-layout.test.ts checks it): every size is a share
 // of the frame height H, every text box stays inside the graphics-safe area (EBU R95: 5 % of W and H) and out of
-// the bottom 15 % of the frame (YouTube's progress bar, controls and captions). recserver.py inlines this file into
-// rec.js, so it must stay a plain module: one exported function, no imports.
+// the bottom 15 % of the frame (YouTube's progress bar, controls and captions). compose.py reads it
+// through node: a plain module, one exported function, no imports.
 export function layout(W, H) {
   const safe = { x0: 0.05 * W, y0: 0.05 * H, x1: 0.95 * W, y1: 0.85 * H };
   return {

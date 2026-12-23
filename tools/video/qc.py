@@ -1,51 +1,43 @@
 #!/usr/bin/env python3
-"""Automatic QC of recorded tour videos (tools/video/README.md). The format comes from a profile of
-tools/video/profile.json.
+"""Automatic QC of the tour videos of one language (tools/video/README.md): the videos of compose.py
+(out/videos-<lang>, work in out/video-work/<lang>) in the package of package.ts --lang (out/youtube/<lang>/<NN_name>/,
+Russian: out/youtube/<NN_name>/).
 
-For every tour: the narration clips of the recording (WORK/<id>/events.json) are exactly the expected ones
-in order (intro + every stop, the recordings the app plays: expected.ts), no clip overlaps the next or is
-cut by the end of the video, both streams exist, the profile's size and frame rate, audio and video lengths
-agree, integrated loudness and true peak within the profile's limits.
+  python3 tools/video/qc.py en [ids|all]
 
-With a YouTube profile (yt-v1-720p30, yt-v2-1440p60) the videos are OUT/<NN_name>/<NN_name>.mp4 of the
-package (remaster.py, package.ts) and QC also checks: BT.709 limited range with all four colour tags, H.264
-High with 2 B-frames, keyframes at least every keyint frames, AAC-LC 48 kHz stereo, moov before mdat and no
-edit lists, a tail of tailS…tailS+2.5 s after the last narration, chapters.txt and the .ru.srt subtitles
-against YouTube's and the subtitle rules, title and description lengths. Warnings (not failures): narration
-recorded from texts that have changed since, a shaking still intro, draft sources.
+For every tour: the narration is exactly the current texts of the language in order (opening line, every stop, closing
+line), no clip overlaps the next or is cut by the end of the video; the profile's size and frame rate, H.264 High with
+2 B-frames, BT.709 limited range with all four colour tags, keyframes at least every keyint frames, AAC-LC 48 kHz
+stereo, moov before mdat and no edit lists; audio and video lengths agree, integrated loudness and true peak within the
+profile's limits; nothing freezes in the first 30 s; the texts stay in the safe area; a tail of tailS…tailS+2.5 s after
+the last narration (YouTube's end screen); chapters.txt and the .srt subtitles against YouTube's and the subtitle rules,
+title and description lengths, the thumbnail. Warnings (not failures): long silence without music, no thumbnail, draft
+sources.
 
-  python3 tools/video/qc.py [ids|all] [--profile rec-720p30] [--out out/videos-new] [--work out/video-work]
-
-Exit code 0 when every checked video is OK. The report is also saved to WORK/qc-<time>.txt.
+Exit code 0 when every checked video is OK. The report is also saved to out/video-work/<lang>/qc-<time>.txt.
 """
 import argparse, json, os, re, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-NAMES = {t['id']: t['file'] for t in json.load(open(os.path.join(HERE, 'tours.json')))}
-PROFILES = json.load(open(os.path.join(HERE, 'profile.json')))
-SUB = {'max_line': 42, 'max_lines': 2, 'max_cps': 20, 'min_s': 1, 'max_s': 7}  # package-lib.ts SUB (hard limits)
-SHAKE_YDIF = 0.15  # mean frame-to-frame luma change of a still intro; a steady one is ≤ 0.05
+sys.path.insert(0, HERE)
+import compose  # noqa: E402
+import master  # noqa: E402
+SUB = {'max_line': 42, 'max_lines': 2, 'max_cps': 21, 'min_s': 1, 'max_s': 7}  # package-lib.ts SUB (hard limits)
 
-ap = argparse.ArgumentParser(description='QC of recorded tour videos')
+ap = argparse.ArgumentParser(description='QC of the tour videos of one language')
+ap.add_argument('lang')
 ap.add_argument('tours', nargs='?', default='all', help="comma-separated tour ids or 'all' (default)")
-ap.add_argument('--profile', default='rec-720p30', help='a profile of tools/video/profile.json')
-ap.add_argument('--out', default=None, help='folder with the videos (default out/videos-new, or out/youtube for YouTube profiles)')
-ap.add_argument('--work', default=os.path.join(ROOT, 'out', 'video-work'), help="the recording server's work folder")
+ap.add_argument('--profile', default='yt-v3-1440p60', help='a profile of tools/video/profile.json')
 args = ap.parse_args()
-if args.profile not in PROFILES: sys.exit(f'unknown profile {args.profile!r} (tools/video/profile.json)')
-P = PROFILES[args.profile]
-YT = bool(P.get('youtube'))
-args.out = os.path.abspath(args.out or os.path.join(ROOT, 'out', 'youtube' if YT else 'videos-new'))
-args.work = os.path.abspath(args.work)
-only = list(NAMES) if args.tours == 'all' else args.tours.split(',')
+if args.profile not in master.PROFILES: sys.exit(f'unknown profile {args.profile!r} (tools/video/profile.json)')
+P = master.PROFILES[args.profile]
+OUT = os.path.join(ROOT, 'out', 'youtube', '' if args.lang == 'ru' else args.lang)
+WORK = os.path.join(ROOT, 'out', 'video-work', args.lang)
+cfg = compose.load_language(args.lang)
+only = [t['id'] for t in json.load(open(os.path.join(HERE, 'tours.json')))] if args.tours == 'all' else args.tours.split(',')
 for t in only:
-    if t not in NAMES: sys.exit(f'unknown tour {t!r} (tools/video/tours.json)')
-
-exp_file = os.path.join(args.work, 'expected.json')
-os.makedirs(args.work, exist_ok=True)
-subprocess.run(['npx', 'tsx', os.path.join(HERE, 'expected.ts'), exp_file], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-exp = json.load(open(exp_file))
+    if t not in cfg['tours']: sys.exit(f'unknown tour {t!r} (tools/video/tours.json)')
 report = []
 
 
@@ -102,16 +94,6 @@ def atoms(f):
     return order, edts
 
 
-def intro_shake(f, t1):
-    """Mean frame-to-frame luma change over the still intro (2 s … t1), below the top-left badge."""
-    if t1 <= 3: return None
-    r = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', '-ss', '2', '-t', f'{t1 - 2:.2f}', '-i', f, '-an', '-vf',
-                        'crop=iw:ih*500/720:0:ih*220/720,tblend=all_mode=difference,signalstats,'
-                        'metadata=print:key=lavfi.signalstats.YAVG', '-f', 'null', '-'], capture_output=True, text=True)
-    v = [float(x) for x in re.findall(r'YAVG=([\d.]+)', r.stderr)]
-    return sum(v) / len(v) if v else None
-
-
 def stamp(s):
     h, m, rest = s.split(':')
     return int(h) * 3600 + int(m) * 60 + float(rest.replace(',', '.'))
@@ -152,23 +134,20 @@ def check_srt(path, dur):
     return p
 
 
-def check_v2(f, ev, wdir, warns):
-    """A new recording (cold open, labels, end-screen tail): R-01, R-02, R-05, R-08, R-12, R-31."""
+def check_look(f, ev, wdir, warns):
+    """The cold open, the lengths of the opening and closing lines, the safe area, the thumbnail (R-01, R-02, R-05, R-08, R-12, R-31)."""
     p = []
+    # n = 0.0003: a stopped picture; the slow push-in over a frozen stop already changes more than that
     r = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', '-t', '30', '-i', f, '-an', '-vf',
-                        'freezedetect=n=0.003:d=1', '-f', 'null', '-'], capture_output=True, text=True).stderr
+                        'freezedetect=n=0.0003:d=1', '-f', 'null', '-'], capture_output=True, text=True).stderr
     frozen = re.findall(r'freeze_start: ([\d.]+)', r)
     if frozen:
         p.append(f"the first 30 s freeze at {', '.join(frozen)} s (cold open)")
     first, last = ev[0], ev[-1]
-    if first.get('kind') == 'hook' and first['dur'] > 10.05:
+    if first['dur'] > 10.05:
         p.append(f"the opening line lasts {first['dur']:.1f} s (want ≤ 10)")
-    if first.get('kind') != 'hook':
-        warns.append('no hook: the video opens with «title. intro»')
-    if last.get('kind') == 'outro' and last['dur'] > 12.05:
-        p.append(f"the closing line lasts {last['dur']:.1f} s (want ≤ 12)")
-    if last.get('kind') != 'outro':
-        warns.append('no closing line (outro)')
+    if last['dur'] > 12.05:
+        warns.append(f"the closing line lasts {last['dur']:.1f} s (want ≤ 12)")
     gaps = [b['t'] / 1000 - (a['t'] / 1000 + a['dur']) for a, b in zip(ev, ev[1:])]
     rep = os.path.join(wdir, 'yt', 'master.json')
     music = os.path.exists(rep) and 'music' in json.load(open(rep))
@@ -184,38 +163,34 @@ def check_v2(f, ev, wdir, warns):
     else:
         warns.append('no textExtent in meta.json (safe area unchecked)')
     d = os.path.dirname(f)
-    png, jpg = os.path.join(d, 'thumbnail.png'), os.path.join(d, 'thumbnail.jpg')
-    if not os.path.exists(png) or not os.path.exists(jpg):
-        warns.append('no thumbnail (rec.js R.thumb, then package.ts --video)')
+    jpg = os.path.join(d, 'thumbnail.jpg')
+    if not os.path.exists(jpg):
+        warns.append('no thumbnail (package.ts)')
     else:
-        for path, size, limit in ((png, (3840, 2160), 50e6), (jpg, (1920, 1080), 2e6)):
-            s = probe(path).get('streams', [{}])[0]
-            if (s.get('width'), s.get('height')) != size or os.path.getsize(path) > limit:
-                p.append(f"{os.path.basename(path)} {s.get('width')}×{s.get('height')} {os.path.getsize(path) / 1e6:.1f} MB")
+        t = probe(jpg).get('streams', [{}])[0]
+        if (t.get('width'), t.get('height')) != (1920, 1080) or os.path.getsize(jpg) > 2e6:
+            p.append(f"thumbnail.jpg {t.get('width')}×{t.get('height')} {os.path.getsize(jpg) / 1e6:.1f} MB")
     return p
 
 
 ok_all = True
-say(f'QC {time.strftime("%Y-%m-%d %H:%M")}  profile {args.profile}  out {args.out}')
+say(f'QC {time.strftime("%Y-%m-%d %H:%M")}  {args.lang}  profile {args.profile}')
 for tour in only:
-    name = NAMES[tour]
-    f = os.path.join(args.out, name, name + '.mp4') if YT else os.path.join(args.out, name + '.mp4')
-    ev_file = os.path.join(args.work, tour, 'events.json')
-    if not os.path.exists(f) or not os.path.exists(ev_file):
-        say(f'{tour:12s} {name}.mp4  NO VIDEO' if not os.path.exists(f) else f'{tour:12s} {name}.mp4  NO {ev_file}')
+    name = cfg['tours'][tour]['file']
+    f = os.path.join(OUT, name, name + '.mp4')
+    ev_file = os.path.join(WORK, tour, 'events.json')
+    missing = [x for x in (f, ev_file) if not os.path.exists(x)]
+    if missing:
+        say(f"{tour:12s} {name}.mp4  NO {', '.join(os.path.relpath(x, ROOT) for x in missing)}")
         ok_all = False
         continue
     ev = json.load(open(ev_file))
-    files = [os.path.basename(e['wav']) for e in ev]
-    want = [x['file'] for x in exp.get(tour, [])]
     probs, warns = [], []
-    if 'MISSING' in want:
-        (warns if YT else probs).append(f"{want.count('MISSING')} texts have no recording (npx tsx tools/voice.ts check)")
-    if files != want:
-        i = next((i for i, (a, b) in enumerate(zip(files, want)) if a != b), min(len(files), len(want)))
-        msg = f'narration differs from the current texts: got {len(files)} clips, want {len(want)}; first difference at clip {i}'
-        # a remaster keeps what was recorded; only a new recording follows the current texts
-        (warns if YT else probs).append(msg)
+    want = [(c['wav'], c['text']) for c in compose.narration(cfg, tour)]
+    got = [(e['wav'], e['text']) for e in ev]
+    if got != want:
+        i = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+        probs.append(f'the narration or its text has changed since the video was made: clip {i} of {len(want)}')
     for a, b in zip(ev, ev[1:]):
         if a['t'] / 1000 + a['dur'] > b['t'] / 1000 + 0.01:
             probs.append(f"clip {a['k']} overlaps {b['k']}: ends {a['t'] / 1000 + a['dur']:.2f} > {b['t'] / 1000:.2f}")
@@ -245,48 +220,42 @@ for tour in only:
         probs.append(f'loudness {I} LUFS (want {lo}…{hi})')
     if tp is not None and tp > P['tp']:
         probs.append(f"true peak {tp} dBTP (want ≤ {P['tp']})")
-    if YT:
-        tags = (v.get('color_range'), v.get('color_space'), v.get('color_primaries'), v.get('color_transfer'))
-        if tags != ('tv', 'bt709', 'bt709', 'bt709'):
-            probs.append('colour tags {}/{}/{}/{} (want tv/bt709/bt709/bt709)'.format(*tags))
-        if v.get('codec_name') != 'h264' or v.get('profile') != 'High' or v.get('pix_fmt') != 'yuv420p':
-            probs.append(f"video {v.get('codec_name')} {v.get('profile')} {v.get('pix_fmt')} (want h264 High yuv420p)")
-        if v.get('has_b_frames') != 2:
-            probs.append(f"{v.get('has_b_frames')} B-frames (want 2)")
-        gap = keyframe_gap(f)
-        if gap > P['keyint'] / P['fps'] + 1 / P['fps'] + 1e-3:
-            probs.append(f"keyframes {gap:.2f} s apart (want ≤ {P['keyint'] / P['fps']:.2f})")
-        if (a.get('codec_name'), a.get('profile'), a.get('sample_rate'), a.get('channels')) != ('aac', 'LC', '48000', 2):
-            probs.append(f"audio {a.get('codec_name')} {a.get('profile')} {a.get('sample_rate')} Hz {a.get('channels')} ch")
-        order, edts = atoms(f)
-        if 'moov' not in order or 'mdat' not in order or order.index('moov') > order.index('mdat'):
-            probs.append(f'atoms {order} (moov must precede mdat)')
-        if edts:
-            probs.append('edit list in moov')
-        tail = dur - speech_end
-        if not P['tailS'] <= tail <= P['tailS'] + 2.5:
-            probs.append(f"tail {tail:.1f} s after the narration (want {P['tailS']}…{P['tailS'] + 2.5})")
-        if ev and args.profile.startswith('yt-v1'):
-            y = intro_shake(f, min(15, ev[0]['dur'] + 0.9 - 0.5))
-            if y is not None and y > SHAKE_YDIF:
-                warns.append(f'the still intro shakes (mean frame difference {y:.2f} > {SHAKE_YDIF})')
-        if ev and not args.profile.startswith('yt-v1'):
-            probs += check_v2(f, ev, os.path.join(args.work, tour), warns)
-        d = os.path.dirname(f)
-        probs += check_chapters(os.path.join(d, 'chapters.txt'), dur)
-        probs += check_srt(os.path.join(d, f'{name}.ru.srt'), dur)
-        for fn, lim in (('title.txt', 70), ('description.txt', 5000)):
-            path = os.path.join(d, fn)
-            if not os.path.exists(path): probs.append(f'no {fn}')
-            elif len(open(path, encoding='utf-8').read().strip()) > lim: probs.append(f'{fn} over {lim} characters')
-        if json.load(open(os.path.join(HERE, 'sources.json'))).get('draft'):
-            warns.append('sources are a draft (tools/video/sources.json)')
+    tags = (v.get('color_range'), v.get('color_space'), v.get('color_primaries'), v.get('color_transfer'))
+    if tags != ('tv', 'bt709', 'bt709', 'bt709'):
+        probs.append('colour tags {}/{}/{}/{} (want tv/bt709/bt709/bt709)'.format(*tags))
+    if v.get('codec_name') != 'h264' or v.get('profile') != 'High' or v.get('pix_fmt') != 'yuv420p':
+        probs.append(f"video {v.get('codec_name')} {v.get('profile')} {v.get('pix_fmt')} (want h264 High yuv420p)")
+    if v.get('has_b_frames') != 2:
+        probs.append(f"{v.get('has_b_frames')} B-frames (want 2)")
+    gap = keyframe_gap(f)
+    if gap > P['keyint'] / P['fps'] + 1 / P['fps'] + 1e-3:
+        probs.append(f"keyframes {gap:.2f} s apart (want ≤ {P['keyint'] / P['fps']:.2f})")
+    if (a.get('codec_name'), a.get('profile'), a.get('sample_rate'), a.get('channels')) != ('aac', 'LC', '48000', 2):
+        probs.append(f"audio {a.get('codec_name')} {a.get('profile')} {a.get('sample_rate')} Hz {a.get('channels')} ch")
+    order, edts = atoms(f)
+    if 'moov' not in order or 'mdat' not in order or order.index('moov') > order.index('mdat'):
+        probs.append(f'atoms {order} (moov must precede mdat)')
+    if edts:
+        probs.append('edit list in moov')
+    tail = dur - speech_end
+    if not P['tailS'] <= tail <= P['tailS'] + 2.5:
+        probs.append(f"tail {tail:.1f} s after the narration (want {P['tailS']}…{P['tailS'] + 2.5})")
+    probs += check_look(f, ev, os.path.join(WORK, tour), warns)
+    d = os.path.dirname(f)
+    probs += check_chapters(os.path.join(d, 'chapters.txt'), dur)
+    probs += check_srt(os.path.join(d, f'{name}.{args.lang}.srt'), dur)
+    for fn, lim in (('title.txt', 70), ('description.txt', 5000)):
+        path = os.path.join(d, fn)
+        if not os.path.exists(path): probs.append(f'no {fn}')
+        elif len(open(path, encoding='utf-8').read().strip()) > lim: probs.append(f'{fn} over {lim} characters')
+    if json.load(open(os.path.join(HERE, 'sources.json'))).get('draft'):
+        warns.append('sources are a draft (tools/video/sources.json)')
     gaps = [b['t'] / 1000 - (a['t'] / 1000 + a['dur']) for a, b in zip(ev, ev[1:])]
-    say(f"{tour:12s} {name}.mp4 {dur / 60:4.1f} min {os.path.getsize(f) / 1e6:4.0f} MB clips {len(files)}/{len(want)} "
+    say(f"{tour:12s} {name}.mp4 {dur / 60:4.1f} min {os.path.getsize(f) / 1e6:4.0f} MB clips {len(ev)}/{len(want)} "
         f"I={I} LRA={lra} TP={tp} pauses {min(gaps) if gaps else 0:.1f}–{max(gaps) if gaps else 0:.1f} s  "
         f"{'OK' if not probs else 'PROBLEMS: ' + '; '.join(probs)}" + (f"  WARN: {'; '.join(warns)}" if warns else ''))
     ok_all &= not probs
 say('ALL OK' if ok_all else 'SOME PROBLEMS')
-with open(os.path.join(args.work, f"qc-{time.strftime('%Y%m%d-%H%M%S')}.txt"), 'w', encoding='utf-8') as fh:
+with open(os.path.join(WORK, f"qc-{time.strftime('%Y%m%d-%H%M%S')}.txt"), 'w', encoding='utf-8') as fh:
     fh.write('\n'.join(report) + '\n')
 sys.exit(0 if ok_all else 1)

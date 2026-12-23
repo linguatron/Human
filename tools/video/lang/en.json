@@ -1,0 +1,198 @@
+{
+ "about": "English texts of the tour videos (tools/video/compose.py, voice_vox.py, package.ts --lang en). Per tour: title (on screen), hook, outro, stops in the order of src/data/tours.ts — [title, narration]; the narrator reads «title. narration». \"say\" rewrites units, numbers and hard words for the voice only (subtitles keep the text as written).",
+ "lang": "en",
+ "name": "English",
+ "kicker": "JOURNEY THROUGH THE HUMAN BODY · TOUR {n}",
+ "thumbKicker": "TOUR {n}",
+ "voice": {
+  "engine": "voxcpm2",
+  "ref": "tools/video/voice/en_ref.flac",
+  "refText": "Where does the air go when you breathe in? Let's fly with it along about fifty centimeters of airways, from the nostril to the alveoli, where oxygen passes into the blood."
+ },
+ "say": [
+  ["B12", "B twelve"],
+  ["10 to 12 cm", "ten to twelve centimeters"],
+  ["1 to 2 cm", "one to two centimeters"],
+  ["1 to 2 mm", "one to two millimeters"],
+  ["2 to 8 mm", "two to eight millimeters"],
+  ["2.5 cm", "two and a half centimeters"],
+  ["3.5 cm", "three and a half centimeters"],
+  ["50 cm", "fifty centimeters"],
+  ["3 mm", "three millimeters"],
+  ["2 to 4 kHz", "two to four kilohertz"],
+  ["2 to 4 hours", "two to four hours"],
+  ["25 mmHg", "twenty-five millimeters of mercury"],
+  ["7,000 liters", "seven thousand liters"],
+  ["120 million", "one hundred and twenty million"],
+  ["30 square meters", "thirty square meters"],
+  ["23 generations", "twenty-three generations"],
+  ["20 times", "twenty times"],
+  ["(acinus)", ""],
+  ["(sinuses of Valsalva)", ""],
+  ["(blind spot)", ""],
+  ["(main stem)", ""],
+  ["(Eustachian)", "or Eustachian"]
+ ],
+ "tours": {
+  "breath": {
+   "file": "01_breathing",
+   "title": "Breathing: from the Nostril to the Alveoli",
+   "thumb": "The Path\nof Air",
+   "hook": "Where does the air go when you breathe in? Let's fly with it along about 50 cm of airways, from the nostril to the alveoli, where oxygen passes into the blood.",
+   "outro": "That's the whole journey: the nose cleans and warms the air, the larynx guards the entrance, the bronchi spread it through the lungs, and in the alveoli oxygen enters the blood. Next tour: the path of food.",
+   "stops": [
+    ["Nasal vestibule", "We're inside the left nostril. It is lined with skin, and in a living nose it grows stiff hairs, the vibrissae: the first filter against coarse dust. Ahead is the nasal valve, the narrowest part of the nasal passages."],
+    ["Inferior nasal concha", "This is the largest of the three conchae, bony shelves covered with mucous membrane. They swirl the airflow, while the rich network of blood vessels in the lining warms and humidifies the air before it reaches the lungs."],
+    ["Nasopharynx", "Here the air turns downward. The auditory tubes, which link the throat to the middle ear, open on the side walls. That's why a cold so often makes your ears feel blocked."],
+    ["Oropharynx", "This is where the airway and the food passage cross: the mouth opens in front of us. Lower down, the routes part. Air goes forward, into the larynx, and food goes back, into the esophagus."],
+    ["Epiglottis", "In front of us is the entrance to the larynx, with the epiglottis above it. When you swallow, the larynx rises and the epiglottis covers the entrance, keeping food out of the airways."],
+    ["Vocal folds", "They lie below us, and the gap between them is the narrowest part of the larynx. When you breathe, the folds stay apart. When you speak, they close and vibrate in the outgoing air, producing your voice."],
+    ["Trachea", "This is a straight tube, 10 to 12 cm long. The ridges in its wall are C-shaped rings of cartilage that hold it open however you move your neck. At the back, where there is no cartilage, the esophagus lies against it."],
+    ["Tracheal bifurcation", "The trachea forks at the level of the fourth and fifth thoracic vertebrae. The sharp ridge ahead is the carina, with the openings of the main bronchi on either side. We'll turn right: the right bronchus is shorter, wider and steeper, so inhaled objects are more likely to end up there."],
+    ["Lobar bronchus", "The bronchial tree keeps branching: the main bronchus, then the lobar bronchi, one for each lobe of the lung, then the segmental ones, and ever smaller. From the trachea to the alveoli, there are about 23 generations of branches."],
+    ["Bronchioles", "There is no cartilage in their walls any more. A ring of smooth muscle controls their width, and its spasm causes an asthma attack. Here the air almost stands still, and from this point on oxygen travels mostly by diffusion."],
+    ["Alveoli (acinus)", "The end of the road is the acinus, a cluster of alveoli. Through a wall less than a micrometer thick, oxygen passes into the blood of the capillaries, and carbon dioxide passes back."]
+   ]
+  },
+  "food": {
+   "file": "02_path_of_food",
+   "title": "The Path of Food: from the Mouth to the Intestine",
+   "thumb": "The Path\nof Food",
+   "hook": "Where does food go after you swallow? Let's fly with it through nearly a meter of the digestive tract, from the mouth through the stomach to the small intestine.",
+   "outro": "That's the whole journey: the mouth chews the food, the esophagus carries it down, the stomach grinds it into chyme, and the small intestine digests and absorbs it. Next tour: how we hear.",
+   "stops": [
+    ["Oral fissure", "This is the entrance to the digestive tract. The lips grasp and hold food, and the circular muscle of the mouth keeps them closed while we chew."],
+    ["Tongue", "We're inside the mouth. Below is the upper surface of the tongue with its thousands of papillae. The teeth are at the sides, and the palate is above. Here food is chewed and moistened with saliva, whose enzyme amylase already starts breaking down starch."],
+    ["Fauces", "This is the gateway to the throat: the soft palate with the uvula above, the palatine arches with the tonsils at the sides. When food touches the root of the tongue, it triggers the swallowing reflex, and from then on swallowing is involuntary."],
+    ["Oropharynx", "Here the paths of food and air cross. As you swallow, the soft palate seals off the nasopharynx, the larynx rises, and the epiglottis, at the root of the tongue just below us, covers its entrance. Breathing stops for a moment."],
+    ["Laryngopharynx", "It lies behind the larynx. Right in front of us is the entrance to the larynx, and food goes past it: through the piriform recesses on either side, and behind the larynx, over the plate of the cricoid cartilage. Small fish bones sometimes get stuck in these recesses."],
+    ["Esophagus", "It begins behind the cricoid cartilage, at the level of the sixth cervical vertebra. The upper esophageal sphincter is closed at rest and opens only when you swallow. Here it is shown open. From this point, waves of contraction, called peristalsis, push the food down."],
+    ["Left atrium", "The esophagus runs behind the heart. Straight ahead, beyond its wall, is the atrium, with the pulmonary veins flowing into it. Because they lie so close, doctors can examine the heart with an ultrasound probe placed in the esophagus."],
+    ["Cardia of the stomach", "The esophagus has passed through an opening in the diaphragm, and we enter the stomach through the cardia. The lower esophageal sphincter lets food go only one way: down. When it weakens, acid flows back up, and that causes heartburn."],
+    ["Body of the stomach", "This is the roomiest part of the stomach. Glands in its wall release hydrochloric acid and pepsin, which begins to digest proteins, while a layer of mucus protects the wall itself."],
+    ["Pyloric part of the stomach", "Waves of contraction, about three a minute, grind the food with gastric juice into a thin paste called chyme, and push it toward the exit."],
+    ["Pylorus", "This is a ring of smooth muscle at the exit of the stomach. It lets chyme into the intestine in small portions. A mixed meal stays in the stomach for 2 to 4 hours on average."],
+    ["Duodenum", "It curves like a horseshoe around the head of the pancreas. The major papilla opens on its wall, delivering bile and pancreatic juice. They neutralize the acid and break down proteins, fats and carbohydrates."],
+    ["Jejunum", "Most nutrients are absorbed here. Nearly three more meters of small intestine lie ahead. You can fly through them in our tour of the intestine."]
+   ]
+  },
+  "hearing": {
+   "file": "03_hearing",
+   "title": "Hearing: from the Auricle to the Cochlea",
+   "thumb": "The Path\nof Sound",
+   "hook": "How do vibrations in the air become what we hear? Let's follow them from the outer ear, through the eardrum, to the cochlea.",
+   "outro": "That's the whole journey: the auricle gathers sound, the eardrum and the little bones amplify the vibrations, and the cochlea turns them into nerve impulses. Next tour: the pulmonary circulation.",
+   "stops": [
+    ["Auricle", "This is a cartilage funnel that collects sound. Its folds reflect sounds from above and from below differently, and the brain uses these differences to work out where a sound came from."],
+    ["External ear canal", "This is a curved passage about 2.5 cm long. It doesn't just carry sound, it also resonates, boosting frequencies of 2 to 4 kHz, to which our hearing is especially sensitive."],
+    ["Eardrum", "This membrane is about a tenth of a millimeter thick. Sound makes it vibrate, and it passes the vibrations on to the handle of the malleus. For us it is no barrier: let's fly straight through."],
+    ["Tympanic cavity", "This is the tiny, air-filled chamber of the middle ear. A chain of little bones, the malleus, the incus and the stapes, carries vibrations from the eardrum to the oval window of the cochlea, raising their pressure about 20 times."],
+    ["Round window", "It is closed by the secondary tympanic membrane. When the stapes pushes into the oval window, this membrane bulges outward, giving the incompressible fluid of the cochlea room to move."],
+    ["Cochlea", "We're inside a spiral canal of two and three-quarter turns. Along it runs the organ of Corti, where hair cells turn the vibrations of the fluid into nerve impulses."],
+    ["Vestibulocochlear nerve", "The base of the cochlea responds to high sounds, and its tip to low ones: this is how the cochlea sorts sound by frequency. Signals from the hair cells travel to the brain along the vestibulocochlear nerve."],
+    ["Auditory (Eustachian) tube", "From the middle ear, this tube runs forward and down for about 3.5 cm. It equalizes the pressure on both sides of the eardrum, which is why swallowing or yawning helps on a plane."],
+    ["Opening of the auditory tube", "The tube opens into the nasopharynx. Infection can take the same route up into the middle ear, especially in children, whose tubes are shorter and more horizontal."]
+   ]
+  },
+  "heart_small": {
+   "file": "04_pulmonary_circulation",
+   "title": "The Heart and the Pulmonary Circulation",
+   "thumb": "Pulmonary\nCirculation",
+   "hook": "How does blood pick up oxygen? Let's fly with it around the pulmonary circuit: through the right side of the heart to the lungs, and back to the left atrium.",
+   "outro": "That's the whole pulmonary circuit: the right side of the heart drives blood to the lungs, where it gives up carbon dioxide and takes in oxygen, and the pulmonary veins bring it back to the heart.",
+   "stops": [
+    ["Inferior vena cava", "We're in a large vein next to the liver. The blood here is dark and low in oxygen: it has come from the legs and the abdominal organs. Ahead are an opening in the central tendon of the diaphragm, and the heart."],
+    ["Right atrium", "It collects venous blood from the whole body: the superior vena cava enters from above, the inferior vena cava from below, and the coronary sinus opens nearby. Ahead is the tricuspid valve."],
+    ["Tricuspid valve", "When the ventricle contracts, the leaflets close, and the tendinous cords, like the lines of a parachute, keep them from turning inside out into the atrium. We fly straight through the valve."],
+    ["Right ventricle", "Its wall is two to three times thinner than that of the left ventricle: a pressure of about 25 mmHg is enough to push blood through the lungs. The inner surface is covered with muscular ridges called trabeculae."],
+    ["Pulmonary valve", "The way out of the ventricle is a smooth-walled funnel, the conus arteriosus, and then the pulmonary valve with its three semilunar cusps. Between beats, they keep blood from flowing back into the ventricle."],
+    ["Pulmonary trunk", "This artery carries venous blood: the word “artery” means “away from the heart”, not “rich in oxygen”. Under the arch of the aorta, the trunk divides into the right and left pulmonary arteries."],
+    ["Right pulmonary artery", "It runs to the root of the right lung and branches alongside the bronchi, down to the capillaries that surround the alveoli. There the blood gives up carbon dioxide and takes in oxygen."],
+    ["Right superior pulmonary vein", "The blood here is already rich in oxygen. Four pulmonary veins carry it to the left atrium, and that completes the pulmonary circuit."],
+    ["Left atrium", "This is the end of the pulmonary circuit. From here, blood will pass through the mitral valve into the left ventricle and the systemic circulation. That's our next tour."]
+   ]
+  },
+  "systemic": {
+   "file": "05_systemic_circulation",
+   "title": "Systemic Circulation: from the Heart to the Knee",
+   "thumb": "Systemic\nCirculation",
+   "hook": "How does blood get from the heart to the legs? Let's fly with it for more than a meter, through the left ventricle and the aorta to the back of the knee.",
+   "outro": "That's the whole journey: the left ventricle pushes blood into the aorta, its branches supply the organs, and the iliac and femoral arteries lead to the leg. Next tour: the ventricles of the brain.",
+   "stops": [
+    ["Left atrium", "It receives oxygen-rich blood from the four pulmonary veins. Straight ahead is the open mitral valve with its two leaflets. When they close during a heartbeat, they withstand the greatest pressure difference of all the heart valves."],
+    ["Left ventricle", "This is the main pump of the systemic circulation. Blood makes almost a U-turn in it: it comes in through the mitral valve and leaves upward, toward the aortic valve."],
+    ["Aortic valve", "It has three semilunar cusps. Just above it, in the sinuses of the aorta, the coronary arteries begin. They are the first branches of the aorta, and they feed the heart itself."],
+    ["Arch of the aorta", "The arch passes over the left main bronchus. From its upper side rise the brachiocephalic trunk, the left common carotid artery and the left subclavian artery, heading for the head and the arms."],
+    ["Thoracic aorta", "It descends along the spine, giving off the intercostal arteries. Ahead is the aortic opening of the diaphragm, at the level of the twelfth thoracic vertebra."],
+    ["Abdominal aorta", "From its front wall, the celiac trunk and the mesenteric arteries branch off to the digestive organs, and from its sides, the renal arteries. The kidneys receive about a fifth of all the blood pumped by the heart."],
+    ["Left common iliac artery", "At the level of the fourth lumbar vertebra, the aorta divides into the two common iliac arteries. We turn into the left one, toward the left leg."],
+    ["Femoral artery", "Below the inguinal ligament, the iliac artery becomes the femoral artery. It lies close to the surface here, so its pulse is easy to feel, and doctors use it to pass catheters to the heart. Ahead is the opening of its largest branch, the deep femoral artery."],
+    ["Popliteal artery", "This is the end of our route. Below the knee, the artery divides into the anterior and posterior tibial arteries. In one day, the heart pumps about 7,000 liters of blood around the systemic circuit."]
+   ]
+  },
+  "csf": {
+   "file": "06_cerebrospinal_fluid",
+   "title": "Cerebrospinal Fluid: the Ventricles of the Brain",
+   "thumb": "Ventricles\nof the Brain",
+   "hook": "What bathes the brain from the inside? Let's follow the cerebrospinal fluid from a lateral ventricle, through a narrow aqueduct, to the fourth ventricle.",
+   "outro": "That's the whole journey: the fluid is made in the choroid plexuses, flows down through the narrow aqueduct, bathes the brain, and drains into the veins. Next tour: how the eye works.",
+   "stops": [
+    ["Lateral ventricle", "This is the anterior horn of the left lateral ventricle. Its roof is formed by the corpus callosum, and its medial wall by the septum pellucidum, which separates it from the right one."],
+    ["Lateral ventricle", "The central part of the ventricle curves back and down. This arc repeats the way the hemisphere grows in the embryo: as it expands, it carries the ventricle along with it, leaving it C-shaped."],
+    ["Hippocampus", "The inferior, or temporal, horn reaches deep into the temporal lobe. Its floor and medial wall are formed by the hippocampus, a structure essential for forming memories."],
+    ["Interventricular foramen", "Also called the foramen of Monro, this is a narrow passage from the lateral ventricle to the third. Through it, the fluid made in the lateral ventricles flows down."],
+    ["Third ventricle", "This is a narrow vertical slit just a few millimeters wide. Its side walls are the thalami, and below lies the hypothalamus, which controls body temperature, hunger and thirst."],
+    ["Cerebral aqueduct", "This is the narrowest point on the route of the fluid, only 1 to 2 mm across. If it is blocked, fluid builds up above it, and hydrocephalus develops."],
+    ["Fourth ventricle", "It lies between the pons, the medulla oblongata and the cerebellum. Through its openings, the fluid enters the subarachnoid space, bathes the brain and the spinal cord, and is absorbed into the venous sinuses."]
+   ]
+  },
+  "eye": {
+   "file": "07_eye",
+   "title": "The Eye: the Path of a Light Ray",
+   "thumb": "The Path\nof Light",
+   "hook": "What happens to light when it enters the eye? Let's follow a ray through the cornea, the pupil and the lens to the retina.",
+   "outro": "That's the whole journey: the cornea and the lens focus the light, the pupil controls how much gets in, and the retina turns it into a nerve signal. Next tour: inside the intestine.",
+   "stops": [
+    ["Iris", "This is the left eye. The colored ring is the iris, the black circle at its center is the pupil, and over them, like a watch glass, curves the transparent cornea."],
+    ["Cornea", "This is the main lens of the eye, providing about two thirds of its focusing power. It has no blood vessels, and that is why it is transparent."],
+    ["Anterior chamber of the eye", "It is about 3 mm deep and filled with a clear fluid, the aqueous humor. This fluid nourishes the cornea and the lens, which have no blood vessels."],
+    ["Pupil", "We're flying through the pupil. The muscles of the iris change its diameter from 2 to 8 mm, like the aperture of a camera. This is how the eye controls the amount of light."],
+    ["Lens", "The lens is elastic. When the ciliary muscle contracts, the tension on its suspensory fibers eases, and the lens becomes rounder. This is how the eye focuses on nearby objects."],
+    ["Vitreous body", "This clear gel fills most of the eyeball. It helps the eye keep its shape and holds the retina against the wall."],
+    ["Optic disc (blind spot)", "Here, about a million fibers from the retina leave the eye for the brain. There are no photoreceptors in the disc, so this is our blind spot."],
+    ["Retina", "This is the retina up close. The image on it is upside down and reduced, and its neurons process the signal before it reaches the brain. Signals from about 120 million photoreceptors converge on a million fibers of the optic nerve."]
+   ]
+  },
+  "intestine": {
+   "file": "08_intestine",
+   "title": "The Intestine: Three Meters of Loops",
+   "thumb": "Inside the\nIntestine",
+   "hook": "Why is the intestine so long? Let's fly through about three meters of the small intestine, and then the whole large intestine, from the cecum to the anus.",
+   "outro": "That's the whole journey: the long, folded small intestine digests food and absorbs nutrients, and the large intestine takes up water. Next tour: the arteries that feed the heart itself.",
+   "stops": [
+    ["Duodenum", "Bile and pancreatic juice arrive here. Together, they break down proteins, fats and carbohydrates into molecules small enough for the intestinal wall to absorb."],
+    ["Jejunum", "Circular folds, villi and microvilli increase the absorbing surface to about 30 square meters. Every fold is densely covered with villi about a millimeter high."],
+    ["Ileum", "The border with the jejunum is not sharp: the folds gradually become lower and sparser. Vitamin B12 and bile acids are absorbed here, and the wall holds many patches of lymphoid tissue."],
+    ["Cecum", "This is the beginning of the large intestine. The small intestine opens into it through the ileocecal valve, and a narrow tube branches off its wall: the appendix."],
+    ["Transverse colon", "The wall is gathered into pouches called haustra. The large intestine absorbs water and salts, and its contents gradually thicken."],
+    ["Sigmoid colon", "It bends like the letter S in the left iliac fossa and, together with the rectum, serves as a reservoir."],
+    ["Rectum", "It follows the curve of the sacrum. When its widest part, the ampulla, is stretched, it triggers the urge to empty the bowel."],
+    ["Anal canal", "This is the end of the road. The canal is surrounded by two sphincters: an involuntary inner one and a voluntary outer one. The whole journey of food from the mouth to here takes one to three days on average."]
+   ]
+  },
+  "coronary": {
+   "file": "09_coronary_arteries",
+   "title": "The Coronary Arteries of the Heart",
+   "thumb": "Arteries\nof the Heart",
+   "hook": "The heart pumps blood for the whole body, but what feeds the heart itself? Let's fly from the aorta into the coronary artery that supplies its muscle.",
+   "outro": "That's the whole journey: the coronary arteries leave the aorta just above its valve and feed the heart muscle, which is why a blockage is so dangerous. This is the last tour of the series.",
+   "stops": [
+    ["Anterior interventricular groove", "Coronary arteries and veins run in grooves on the surface of the heart. This groove marks the border between the right and left ventricles. In its fatty tissue, the anterior interventricular branch descends toward the apex, and the great cardiac vein rises to meet it."],
+    ["Aortic bulb (sinuses of Valsalva)", "This is the widening of the aorta just above its valve. The coronary arteries are its first branches. Unlike other organs, the left ventricle receives its blood mostly while it relaxes: as the muscle contracts, it squeezes its own vessels."],
+    ["Left coronary artery (main stem)", "Its main stem is 1 to 2 cm long. It passes between the pulmonary trunk and the left auricle, and divides into the anterior interventricular and circumflex branches."],
+    ["Anterior interventricular branch", "It descends to the apex of the heart in the groove of the same name. It supplies the front wall of the left ventricle and most of the septum between the ventricles."],
+    ["Anterior interventricular branch", "Toward the apex, the branch narrows. If an atherosclerotic plaque and a blood clot block it, part of the heart muscle is left without oxygen and starts to die. This is a heart attack."]
+   ]
+  }
+ }
+}

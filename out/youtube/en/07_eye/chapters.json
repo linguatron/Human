@@ -1,0 +1,72 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 10,
+  "title": "Iris",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 20,
+  "title": "Cornea",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 30,
+  "title": "Anterior chamber of the eye",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 49,
+  "title": "Pupil",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 63,
+  "title": "Lens",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 80,
+  "title": "Vitreous body",
+  "stops": [
+   6
+  ]
+ },
+ {
+  "start": 94,
+  "title": "Optic disc (blind spot)",
+  "stops": [
+   7
+  ]
+ },
+ {
+  "start": 108,
+  "title": "Retina",
+  "stops": [
+   8
+  ]
+ },
+ {
+  "start": 125,
+  "title": "Summary",
+  "stops": [
+   9
+  ]
+ }
+]

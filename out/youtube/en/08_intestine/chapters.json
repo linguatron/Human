@@ -1,0 +1,72 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 10,
+  "title": "Duodenum",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 23,
+  "title": "Jejunum",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 47,
+  "title": "Ileum",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 146,
+  "title": "Cecum",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 277,
+  "title": "Transverse colon",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 293,
+  "title": "Sigmoid colon",
+  "stops": [
+   6
+  ]
+ },
+ {
+  "start": 310,
+  "title": "Rectum",
+  "stops": [
+   7
+  ]
+ },
+ {
+  "start": 323,
+  "title": "Anal canal",
+  "stops": [
+   8
+  ]
+ },
+ {
+  "start": 340,
+  "title": "Summary",
+  "stops": [
+   9
+  ]
+ }
+]

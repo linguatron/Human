@@ -1,0 +1,79 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 10,
+  "title": "Inferior vena cava",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 26,
+  "title": "Right atrium",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 52,
+  "title": "Tricuspid valve",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 67,
+  "title": "Right ventricle",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 100,
+  "title": "Pulmonary valve",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 121,
+  "title": "Pulmonary trunk",
+  "stops": [
+   6
+  ]
+ },
+ {
+  "start": 140,
+  "title": "Right pulmonary artery",
+  "stops": [
+   7
+  ]
+ },
+ {
+  "start": 164,
+  "title": "Right superior pulmonary vein",
+  "stops": [
+   8
+  ]
+ },
+ {
+  "start": 182,
+  "title": "Left atrium",
+  "stops": [
+   9
+  ]
+ },
+ {
+  "start": 203,
+  "title": "Summary",
+  "stops": [
+   10
+  ]
+ }
+]

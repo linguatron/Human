@@ -11,13 +11,47 @@
  * title; older ones are intro + stops in order.
  */
 export interface Clip { k: number; t: number; dur: number; text: string; wav?: string; kind?: string; stop?: number; title?: string }
-export const OUTRO_CHAPTER = 'Итог';
+/** The words of one language in the texts of the package. */
+export interface Words {
+  intro: string;
+  outro: string;
+  /** Words that should not end a subtitle line. */
+  sticky: Set<string>;
+  quotes: [string, string];
+  /** « | 3D-экскурсия №7»: the end of the video title, and the rule it is checked with. */
+  number: (n: number) => string;
+  numberRule: RegExp;
+  series: (n: number, total: number, series: string) => string;
+  whole: string;
+  next: (n: number, title: string) => string;
+  app: string;
+  chapters: string;
+  sources: string;
+}
+export const RU: Words = {
+  intro: 'Вступление', outro: 'Итог', quotes: ['«', '»'],
+  sticky: new Set('в во на с со к ко о об обо у и а но да не ни по из от до за под над при для без через между что как или же ли бы то'.split(' ')),
+  number: (n) => ` | 3D-экскурсия №${n}`, numberRule: /№\d+$/,
+  series: (n, total, series) => `3D-экскурсия №${n} из ${total} серии «${series}»: полёт камеры по анатомической 3D-модели тела с остановками у структур.`,
+  whole: 'Вся серия', next: (n, title) => `Следующая экскурсия: №${n} «${title}»`, app: 'Пройдите маршрут сами в интерактивном атласе',
+  chapters: 'Главы', sources: 'Источники',
+};
+export const EN: Words = {
+  intro: 'Introduction', outro: 'Summary', quotes: ['“', '”'],
+  sticky: new Set('a an the of in on at to and or but by for from with into onto over under through between as is are its it this that we our your their so if when where which who than not no'.split(' ')),
+  number: (n) => ` | 3D Anatomy Tour ${n}`, numberRule: / 3D Anatomy Tour \d+$/,
+  series: (n, total, series) => `Tour ${n} of ${total} in the series “${series}”: a camera flight through an anatomical 3D model of the body, with stops at its structures.`,
+  whole: 'Full series', next: (n, title) => `Next tour: ${n}. ${title}`, app: 'Fly the route yourself in the interactive atlas',
+  chapters: 'Chapters', sources: 'References',
+};
+export const WORDS: Record<string, Words> = { ru: RU, en: EN };
+export const OUTRO_CHAPTER = RU.outro;
 export interface Chapter { start: number; title: string; stops: number[] }
 export interface Cue { start: number; end: number; text: string }
 /** Pauses inside a clip [from, to], s from the clip start (silencedetect), including leading/trailing silence. */
 export type Pauses = [number, number][];
 
-/** The tour leaves a stop 0.3 s after its clip (rec.js endAt) plus the 1.5 s dwell (player.ts leaveStop). */
+/** The tour leaves a stop 0.3 s after its clip plus the 1.5 s dwell of the app (player.ts leaveStop); compose.py AFTER_CLIP. */
 export const LEAVE_AFTER_S = 1.8;
 export const CHAPTER_MIN_S = 10;
 export const CHAPTER_MIN_FRAC = 0.02;
@@ -29,13 +63,17 @@ export const CHAPTER_LATE_S = 4;
 /**
  * Subtitle rules (Netflix Russian timed text guide): ≤ 42 characters a line, ≤ 2 lines, 1–7 s, a 2-frame gap.
  * Reading speed: cues aim at 17 characters/s, but the captions are verbatim and the synthesised voice reads
- * some sentences at 18–20, so only more than 20 (maxCpsHard) is a problem: a slower cue would lag the voice.
+ * some sentences at 18–21, so only more than 21 (maxCpsHard) is a problem: a slower cue would lag the voice.
  */
-export const SUB = { maxLine: 42, maxLines: 2, maxCps: 17, maxCpsHard: 20, minS: 1, maxS: 7, gapS: 2 / 30 };
+export const SUB = { maxLine: 42, maxLines: 2, maxCps: 17, maxCpsHard: 21, minS: 1, maxS: 7, gapS: 2 / 30 };
 /** How long a short cue may delay the next one, s. */
 export const BORROW_S = 0.5;
 /** How much earlier than its speech a fast cue may appear (into the preceding pause), s. */
 export const LEAD_S = 0.4;
+/** Pieces of a split sentence are kept longer than this when possible: a shorter one flashes by. */
+export const SHORT_CHARS = 24;
+/** How far the boundary between two cues may leave the speech to even out their reading speeds, s. */
+export const SHIFT_S = 0.6;
 /** How far a sentence boundary may be from its character-share estimate to snap to a detected pause, s. */
 export const SNAP_S = 0.6;
 /** silencedetect settings that find the pauses between synthesised sentences (and some at commas). */
@@ -57,20 +95,20 @@ export function afterTitle(text: string): string {
   return i > 0 ? text.slice(i + 2).trim() : text;
 }
 
-/** Screen typography: «ёлочки», em dash, ellipsis, no double spaces. */
-export function typo(s: string): string {
+/** Screen typography: «ёлочки» (or the quotes of the language), em dash, ellipsis, no double spaces. */
+export function typo(s: string, w: Words = RU): string {
   return s
     .replace(/\.\.\./g, '…')
     .replace(/ - /g, ' — ')
-    .replace(/"([^"]*)"/g, '«$1»')
+    .replace(/"([^"]*)"/g, `${w.quotes[0]}$1${w.quotes[1]}`)
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /** Sentences of a narration text (a capital, digit, quote or bracket starts a new one). */
-export function splitSentences(text: string): string[] {
-  return typo(text)
-    .split(/(?<=[.!?…])\s+(?=[«"(]?[А-ЯЁA-Z0-9IVX])/u)
+export function splitSentences(text: string, w: Words = RU): string[] {
+  return typo(text, w)
+    .split(/(?<=[.!?…])\s+(?=[«“"(]?[А-ЯЁA-Z0-9IVX])/u)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -88,13 +126,13 @@ export function formatTime(s: number): string {
  * shorter than 10 s or 2 % of the video join the previous one; titles come from `overrides` (stop number →
  * title) or the clip.
  */
-export function chapters(clips: Clip[], duration: number, overrides: Record<number, string> = {}): Chapter[] {
-  const list: Chapter[] = [{ start: 0, title: 'Вступление', stops: [0] }];
+export function chapters(clips: Clip[], duration: number, overrides: Record<number, string> = {}, w: Words = RU): Chapter[] {
+  const list: Chapter[] = [{ start: 0, title: w.intro, stops: [0] }];
   for (let i = 1; i < clips.length; i++) {
     const prev = clips[i - 1], c = clips[i];
     const start = Math.floor(Math.min(c.t / 1000, prev.t / 1000 + prev.dur + LEAVE_AFTER_S));
     const n = c.stop ?? i;
-    const title = c.kind === 'outro' ? OUTRO_CHAPTER : overrides[n] ?? c.title ?? stopTitle(c.text);
+    const title = c.kind === 'outro' ? w.outro : overrides[n] ?? c.title ?? stopTitle(c.text);
     list.push({ start, title, stops: [n] });
   }
   const min = Math.max(CHAPTER_MIN_S, CHAPTER_MIN_FRAC * duration);
@@ -151,11 +189,8 @@ export function checkChapters(ch: Chapter[], duration: number): string[] {
   return p;
 }
 
-// words that should not end a subtitle line (prepositions, conjunctions, particles)
-const STICKY = new Set('в во на с со к ко о об обо у и а но да не ни по из от до за под над при для без через между что как или же ли бы то'.split(' '));
-
 /** Wrap a cue into lines of ≤ maxLine characters, at most maxLines, balanced (bottom line not shorter). */
-export function wrap(text: string, maxLine = SUB.maxLine, maxLines = SUB.maxLines): string[] | null {
+export function wrap(text: string, maxLine = SUB.maxLine, maxLines = SUB.maxLines, w: Words = RU): string[] | null {
   if (text.length <= maxLine) return [text];
   if (maxLines < 2) return null;
   const words = text.split(' ');
@@ -167,14 +202,14 @@ export function wrap(text: string, maxLine = SUB.maxLine, maxLines = SUB.maxLine
     if (b.length < a.length) score += 4; // pyramid: the bottom line is the longer one
     if (/[.!?…]$/.test(a)) score -= 40; // a stop title on its own line
     else if (/[,;:—–]$/.test(a) || /^[—–]/.test(b)) score -= 12; // break after punctuation
-    if (STICKY.has(words[i - 1].toLowerCase())) score += 30; // no «в / сердце»
+    if (w.sticky.has(words[i - 1].toLowerCase())) score += 30; // no «в / сердце»
     if (!best || score < best.score) best = { lines: [a, b], score };
   }
   return best ? best.lines : null;
 }
 
 /** Split a too-long piece of text in two near its middle, at punctuation when possible. */
-function halve(text: string): [string, string] {
+function halve(text: string, w: Words): [string, string] {
   const words = text.split(' ');
   let best = -1, bestScore = Infinity;
   const total = text.length;
@@ -183,7 +218,8 @@ function halve(text: string): [string, string] {
     pos += words[i].length + 1;
     let score = Math.abs(pos - total / 2);
     if (/[,;:]$/.test(words[i]) || /^[—–]/.test(words[i + 1])) score -= total / 6;
-    if (STICKY.has(words[i].toLowerCase())) score += total;
+    if (w.sticky.has(words[i].toLowerCase())) score += total;
+    if (Math.min(pos - 1, total - pos) < SHORT_CHARS) score += total / 4; // no «In its fatty tissue,» for 0.9 s
     if (score < bestScore) { bestScore = score; best = i; }
   }
   return [words.slice(0, best + 1).join(' '), words.slice(best + 1).join(' ')];
@@ -229,10 +265,10 @@ export function sentenceSpans(sentences: string[], dur: number, pauses: Pauses =
  * ≤ 2 lines of ≤ 42 characters and lasts ≤ 7 s; longer ones split at punctuation. Times follow the speech;
  * a cue may run on into the following silence to stay readable (≤ 17 characters per second, ≥ 1 s).
  */
-export function cues(clips: Clip[], pauses: Record<number, Pauses> = {}): Cue[] {
+export function cues(clips: Clip[], pauses: Record<number, Pauses> = {}, w: Words = RU): Cue[] {
   const raw: Cue[] = [];
   for (const c of clips) {
-    const sents = splitSentences(c.text);
+    const sents = splitSentences(c.text, w);
     const spans = sentenceSpans(sents, c.dur, pauses[c.k] ?? []);
     const t0 = c.t / 1000;
     const abs = (pauses[c.k] ?? []).map(([x, y]) => [t0 + x, t0 + y] as [number, number]);
@@ -241,7 +277,7 @@ export function cues(clips: Clip[], pauses: Record<number, Pauses> = {}): Cue[] 
     const push = (text: string, a: number, b: number) => {
       const lines = wrap(text);
       if ((lines && b - a <= SUB.maxS) || text.split(' ').length < 2) { pieces.push({ start: a, end: b, text }); return; }
-      const [x, y] = halve(text);
+      const [x, y] = halve(text, w);
       const m = a + ((b - a) * (x.length + 1)) / (text.length + 1);
       const near = abs.filter(([p, q]) => p > a + 0.3 && q < b - 0.3 && Math.abs((p + q) / 2 - m) <= SNAP_S)
         .sort((u, v) => Math.abs((u[0] + u[1]) / 2 - m) - Math.abs((v[0] + v[1]) / 2 - m))[0];
@@ -255,7 +291,7 @@ export function cues(clips: Clip[], pauses: Record<number, Pauses> = {}): Cue[] 
       const joined = last ? `${last.text} ${p.text}` : '';
       const lastShort = last && (last.end - last.start < 1.6 || last.text.length < 24);
       if (last && last.end > t0 - 0.01 && lastShort && wrap(joined) && p.end - last.start <= SUB.maxS &&
-          joined.length / (p.end - last.start) <= SUB.maxCps) {
+          joined.length / (p.end - last.start) <= (last.end - last.start < SUB.minS ? SUB.maxCpsHard : SUB.maxCps)) {
         last.text = joined;
         last.end = p.end;
       } else raw.push({ ...p });
@@ -273,6 +309,20 @@ export function cues(clips: Clip[], pauses: Record<number, Pauses> = {}): Cue[] 
       if (ns > nx.start && nx.end - ns >= SUB.minS && nx.text.length / (nx.end - ns) <= SUB.maxCpsHard) nx.start = ns;
     }
     c.end = Math.min(Math.max(c.end, want), (nx ? nx.start : Infinity) - SUB.gapS);
+  }
+  // a cue that is still too short or too fast shares the time of a neighbour that follows without a pause
+  const bad = (c: Cue) => c.end - c.start < SUB.minS || c.text.length / (c.end - c.start) > SUB.maxCpsHard;
+  const speech = raw.map((c) => c.end);
+  for (let n = 0; n < 4 * raw.length; n++) {
+    const k = n % (2 * raw.length), i = k < raw.length ? k : 2 * raw.length - 1 - k; // there and back, twice
+    if (!i) continue;
+    const a = raw[i - 1], b = raw[i];
+    if (!(bad(a) || bad(b)) || b.start - a.end > SUB.gapS + 0.01) continue;
+    const all = b.end - a.start - SUB.gapS;
+    const even = (all * a.text.length) / (a.text.length + b.text.length);
+    const want = a.start + Math.min(Math.max(even, SUB.minS), all - SUB.minS);
+    a.end = Math.min(Math.max(want, speech[i - 1] - SHIFT_S), speech[i - 1] + SHIFT_S);
+    b.start = a.end + SUB.gapS;
   }
   return raw;
 }
@@ -298,25 +348,25 @@ const stamp = (s: number, sep: string) => {
   return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)}${sep}${p(ms % 1000, 3)}`;
 };
 
-export function srt(cs: Cue[]): string {
-  return cs.map((c, i) => `${i + 1}\n${stamp(c.start, ',')} --> ${stamp(c.end, ',')}\n${(wrap(c.text) ?? [c.text]).join('\n')}\n`).join('\n');
+export function srt(cs: Cue[], w: Words = RU): string {
+  return cs.map((c, i) => `${i + 1}\n${stamp(c.start, ',')} --> ${stamp(c.end, ',')}\n${(wrap(c.text, SUB.maxLine, SUB.maxLines, w) ?? [c.text]).join('\n')}\n`).join('\n');
 }
 
-export function vtt(cs: Cue[]): string {
-  return 'WEBVTT\n\n' + cs.map((c) => `${stamp(c.start, '.')} --> ${stamp(c.end, '.')}\n${(wrap(c.text) ?? [c.text]).join('\n')}\n`).join('\n');
+export function vtt(cs: Cue[], w: Words = RU): string {
+  return 'WEBVTT\n\n' + cs.map((c) => `${stamp(c.start, '.')} --> ${stamp(c.end, '.')}\n${(wrap(c.text, SUB.maxLine, SUB.maxLines, w) ?? [c.text]).join('\n')}\n`).join('\n');
 }
 
 /** «Название экскурсии | 3D-экскурсия №N» (R-29). */
-export function videoTitle(tourTitle: string, n: number, override?: string): string {
-  return override ?? `${tourTitle} | 3D-экскурсия №${n}`;
+export function videoTitle(tourTitle: string, n: number, override?: string, w: Words = RU): string {
+  return override ?? tourTitle + w.number(n);
 }
 
-export function checkTitle(t: string): string[] {
+export function checkTitle(t: string, w: Words = RU): string[] {
   const p: string[] = [];
   if (t.length > TITLE_MAX) p.push(`title is ${t.length} characters (> ${TITLE_MAX})`);
   const caps = t.match(/(?<!\p{L})\p{Lu}{4,}(?!\p{L})/gu)?.filter((w) => !/^[IVXLC]+$/.test(w));
   if (caps?.length) p.push(`title has all-caps words: ${caps.join(', ')}`);
-  if (!/№\d+$/.test(t)) p.push('title does not end with the episode number');
+  if (!w.numberRule.test(t)) p.push('title does not end with the episode number');
   return p;
 }
 
@@ -353,9 +403,9 @@ export interface DescriptionInput {
 const cut = (s: string, max: number) => (s.length <= max ? s : s.slice(0, s.lastIndexOf(' ', max - 1)).replace(/[,;:—–\s]+$/, '') + '…');
 
 /** The video description (R-30): the point first, links, chapters, structures, sources, credits and disclaimer. */
-export function description(d: DescriptionInput): string {
+export function description(d: DescriptionInput, w: Words = RU): string {
   const S = d.series, T = S.tours[d.id] ?? {};
-  const intro = splitSentences(T.about ?? d.intro);
+  const intro = splitSentences(T.about ?? d.intro, w);
   // a written lead keeps the whole intro below it; without one the intro's first sentence leads
   const first = T.lead ? T.lead : cut(intro[0] ?? d.tourTitle, FIRST_LINE_MAX);
   const rest = (T.lead ? intro : intro.slice(1)).join(' ');
@@ -364,14 +414,14 @@ export function description(d: DescriptionInput): string {
     first,
     ...(rest ? ['', rest] : []),
     '',
-    `3D-экскурсия №${d.n} из ${d.total} серии «${S.series}»: полёт камеры по анатомической 3D-модели тела с остановками у структур.`,
-    ...(S.playlistUrl ? [`▶ Вся серия: ${S.playlistUrl}`] : []),
-    `▶ Следующая экскурсия: №${d.next.n} «${d.next.title}»${nextUrl ? ` — ${nextUrl}` : ''}`,
-    ...(S.appUrl ? [`▶ Пройдите маршрут сами в интерактивном атласе: ${S.appUrl}`] : []),
+    w.series(d.n, d.total, S.series),
+    ...(S.playlistUrl ? [`▶ ${w.whole}: ${S.playlistUrl}`] : []),
+    `▶ ${w.next(d.next.n, d.next.title)}${nextUrl ? ` — ${nextUrl}` : ''}`,
+    ...(S.appUrl ? [`▶ ${w.app}: ${S.appUrl}`] : []),
     '',
-    'Главы',
+    w.chapters,
     chaptersText(d.chapters),
-    ...(d.sources.length ? ['', 'Источники', ...d.sources.map((s) => `— ${s}`)] : []),
+    ...(d.sources.length ? ['', w.sources, ...d.sources.map((s) => `— ${s}`)] : []),
     '',
     S.credits,
     S.disclaimer,
@@ -387,7 +437,7 @@ export function hashtags(id: string, S: Series): string[] {
 }
 
 /** Mentions of how the narration was made: not allowed in a description (owner, 2026-12-16). */
-export const VOICE_NOTE = /SpeechKit|синтез\S*\s+(реч|голос)|(голос|реч)\S*\s+синтез|озвучк/i;
+export const VOICE_NOTE = /SpeechKit|синтез\S*\s+(реч|голос)|(голос|реч)\S*\s+синтез|озвучк|text[- ]to[- ]speech|\bTTS\b|synthe\S*\s+(speech|voice)|(AI|generated|cloned)\s+(voice|narrat)|VoxCPM/i;
 
 export function checkDescription(text: string): string[] {
   const p: string[] = [];

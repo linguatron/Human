@@ -34,8 +34,8 @@ tools/
   validate.ts     валидатор: пути, точки телепорта, коридоры, контакты просветов
   voice.ts        записанная озвучка (Яндекс SpeechKit): проверка, примеры, сборка public/voice + src/data/voice.json
   voice/          словарь ударений stress.json, омографы по фразам homographs.json, чтения чисел и кодов readings.json
-  video/          запись видео экскурсий: rec.js в странице + recserver.py (ffmpeg), проверки qc.py и review_prep.py,
-                  публикация publish.py; инструкция tools/video/README.md
+  video/          видео экскурсий на нескольких языках: чистый видеоряд (plate.js в странице + plateserver.py), тексты и
+                  озвучка языка (lang/, voice/, voice_vox.py), сборка compose.py; инструкция tools/video/README.md
   views/          рендер ракурсов: снимки поз камеры и остановок экскурсий из живого WebGL-приложения
                   (viewsrv.py + views.js в странице через ?devtool=, клиент shoot.ts, кандидаты экскурсий tourfix.py);
                   инструкция tools/views/README.md
@@ -687,7 +687,7 @@ MessageChannel и вызывать `app['frame'](performance.now())` из JS; т
 - После правки текстов: `npx tsx tools/voice.ts check` (что не озвучено, что не переписано словами), при
   необходимости дополнить словарь/чтения и `YC_API_KEY=… npx tsx tools/voice.ts build --prune` — синтезируются
   только новые и изменённые тексты (сменился текст для синтеза или голос); ключ API в репозиторий не кладётся.
-- Видео экскурсий записывает `tools/video` (инструкция там же в README.md): `rec.js` подменяет в странице цикл
+- Видео экскурсий делает `tools/video` (инструкция там же в README.md). Видеоряд снимает `plate.js`: он подменяет в странице цикл
   кадров, планировщик телепорта, Narrator и `App.resize` и опирается на `player.view()`, `narrator`, `app.frame`,
   `app.timer`, `teleporter.sched`, `lod.stats()`, `camera.userData.viewportHeight` (полный список — в README) — при
   их изменении проверьте запись на короткой экскурсии (`coronary`).

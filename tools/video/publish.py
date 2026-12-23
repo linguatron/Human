@@ -4,16 +4,16 @@
 Publish only after qc.py and the visual review, and only when the owner has agreed: people watch the videos on
 Yandex Disk. Every published version has its own folder there, Video/v1, Video/v2, …; older versions stay.
 
-  python3 tools/video/publish.py publish <ids|all> --to vN   for each tour: out/videos-new/<file>.mp4 →
+  python3 tools/video/publish.py publish <ids|all> --to vN   for each tour: out/videos-ru/<file>.mp4 (--from) →
                                                      out/videos/<file>.mp4 (the replaced one → out/videos-prev/),
                                                      then a copy into the Yandex Disk folder Video/vN, compared
                                                      byte by byte
   python3 tools/video/publish.py check [ids|all]     upload state of the published videos (the Yandex Disk
                                                      client's sync log, only entries after the publish)
 
-Nothing is moved unless every requested video exists and the Yandex Disk folder is writable (--local skips the
+The Russian videos only: the names are those of tools/video/tours.json. Nothing is moved unless every requested video exists and the Yandex Disk folder is writable (--local skips the
 copy). A different video of the same name already in Video/vN is not overwritten without --replace. Other
-videos in out/videos-new are listed and left alone. A backup in out/videos-prev is never overwritten: an older
+videos of the source folder are listed and left alone. A backup in out/videos-prev is never overwritten: an older
 one is renamed <file>.<its time>.mp4.
 Environment: YADISK_VIDEO_DIR — the local Yandex Disk folder holding the version folders (default
 ~/Yandex.Disk.localized/projects/Human/Video); YADISK_REMOTE — the same folder as the sync log names it (default
@@ -24,7 +24,7 @@ import argparse, datetime, filecmp, glob, json, os, re, shutil, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 NAMES = {t['id']: t['file'] for t in json.load(open(os.path.join(HERE, 'tours.json')))}
-NEW, CUR, PREV = (os.path.join(ROOT, 'out', d) for d in ('videos-new', 'videos', 'videos-prev'))
+NEW, CUR, PREV = (os.path.join(ROOT, 'out', d) for d in ('videos-ru', 'videos', 'videos-prev'))
 YD = os.environ.get('YADISK_VIDEO_DIR') or os.path.expanduser('~/Yandex.Disk.localized/projects/Human/Video')
 REMOTE = os.environ.get('YADISK_REMOTE') or 'projects/Human/Video'
 STAMP = os.path.join(CUR, '.published.json')  # file → {time (ISO), remote path}, for `check`
@@ -33,9 +33,11 @@ ap = argparse.ArgumentParser(description='Publish tour videos / check their uplo
 ap.add_argument('action', choices=['publish', 'check'])
 ap.add_argument('tours', nargs='?', help="comma-separated tour ids or 'all' (required for publish)")
 ap.add_argument('--to', metavar='vN', help='the Yandex Disk version folder to publish into (required for publish)')
+ap.add_argument('--from', dest='src', default=NEW, help='the folder with the new videos (default out/videos-ru)')
 ap.add_argument('--replace', action='store_true', help='overwrite a different video of the same name in that folder')
 ap.add_argument('--local', action='store_true', help='publish into out/videos only, no Yandex Disk copy')
 args = ap.parse_args()
+NEW = os.path.abspath(args.src)
 
 
 def files_of(spec):
@@ -66,7 +68,7 @@ if args.action == 'publish':
     files = files_of(args.tours)
     missing = [f for f in files if not os.path.isfile(os.path.join(NEW, f))]
     if missing:
-        sys.exit(f"not in out/videos-new: {', '.join(missing)} — nothing moved")
+        sys.exit(f"not in {os.path.relpath(NEW, ROOT)}: {', '.join(missing)} — nothing moved")
     dest = None
     if not args.local:
         if not (os.path.isdir(YD) and os.access(YD, os.W_OK)):
@@ -107,7 +109,7 @@ if args.action == 'publish':
     json.dump(st, open(STAMP, 'w'), indent=1)
     rest = sorted(os.path.basename(p) for p in glob.glob(os.path.join(NEW, '*.mp4')))
     if rest:
-        print(f"left in out/videos-new (not published): {', '.join(rest)}")
+        print(f"left in {os.path.relpath(NEW, ROOT)} (not published): {', '.join(rest)}")
     if dest:
         print('the Yandex Disk client uploads them now: python3 tools/video/publish.py check')
     sys.exit(0)

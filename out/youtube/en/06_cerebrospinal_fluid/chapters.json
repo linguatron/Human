@@ -1,0 +1,65 @@
+[
+ {
+  "start": 0,
+  "title": "Introduction",
+  "stops": [
+   0
+  ]
+ },
+ {
+  "start": 10,
+  "title": "Lateral ventricle: anterior horn",
+  "stops": [
+   1
+  ]
+ },
+ {
+  "start": 23,
+  "title": "Lateral ventricle: central part",
+  "stops": [
+   2
+  ]
+ },
+ {
+  "start": 47,
+  "title": "Hippocampus",
+  "stops": [
+   3
+  ]
+ },
+ {
+  "start": 76,
+  "title": "Interventricular foramen",
+  "stops": [
+   4
+  ]
+ },
+ {
+  "start": 98,
+  "title": "Third ventricle",
+  "stops": [
+   5
+  ]
+ },
+ {
+  "start": 122,
+  "title": "Cerebral aqueduct",
+  "stops": [
+   6
+  ]
+ },
+ {
+  "start": 142,
+  "title": "Fourth ventricle",
+  "stops": [
+   7
+  ]
+ },
+ {
+  "start": 171,
+  "title": "Summary",
+  "stops": [
+   8
+  ]
+ }
+]

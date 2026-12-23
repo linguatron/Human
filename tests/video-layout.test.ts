@@ -1,12 +1,12 @@
 /**
- * Overlay layout of the tour videos (tools/video/layout.js, drawn by rec.js): text sizes as shares of the frame
+ * Overlay layout of the tour videos (tools/video/layout.js, drawn by overlays.swift): text sizes as shares of the frame
  * height (R-11: label ≥ 5.5 % H, secondary lines ≥ 3.5 % H, title 7–8 % H) and every box inside the graphics-safe
  * area (EBU R95, 5 %) and above the bottom 15 % (R-12) at 720, 1080 and 1440 lines.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-// @ts-expect-error plain JS module shared with the browser recorder
+// @ts-expect-error plain JS module
 import { layout } from '../tools/video/layout.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -33,7 +33,7 @@ describe.each([[1280, 720], [1920, 1080], [2560, 1440]])('layout at %i×%i', (W,
     expect(L.safe).toEqual({ x0: 0.05 * W, y0: 0.05 * H, x1: 0.95 * W, y1: 0.85 * H });
   });
 
-  it('puts the largest boxes rec.js can draw inside the safe area', () => {
+  it('puts the largest boxes that can be drawn inside the safe area', () => {
     const T = L.title, lb = L.label, pr = L.progress;
     // the title: kicker + two lines at the widest
     inside({ x: (W - T.maxW) / 2, y: T.top, w: T.maxW, h: 2 * T.pad + T.kicker + T.gap + 2 * T.size * 1.15 });
@@ -49,15 +49,14 @@ describe.each([[1280, 720], [1920, 1080], [2560, 1440]])('layout at %i×%i', (W,
   });
 });
 
-describe('recorder', () => {
-  const rec = readFileSync(join(ROOT, 'tools', 'video', 'rec.js'), 'utf8');
-  it('takes the layout inlined by the recording server and draws no fixed pixel font sizes', () => {
-    expect(rec).toContain('/*LAYOUT*/');
-    expect(rec).not.toMatch(/\d+px \$\{/);
-    expect(readFileSync(join(ROOT, 'tools', 'video', 'recserver.py'), 'utf8')).toContain("replace(b'/*LAYOUT*/', layout)");
+describe('the texts over the picture', () => {
+  const read = (f: string) => readFileSync(join(ROOT, 'tools', 'video', f), 'utf8');
+  it('overlays.swift draws them with the sizes of layout.js, not with sizes of its own', () => {
+    const swift = read('overlays.swift');
+    for (const k of ['title', 'label', 'progress']) expect(swift, k).toContain(`"${k}"`);
+    expect(swift).toContain('PTSans-Bold');
   });
-  it('has no «Конец экскурсии» card and no full-frame title card', () => {
-    expect(rec).not.toContain('Конец экскурсии');
-    expect(rec).not.toMatch(/fillRect\(0, 0, W, H\);\s*g\.textAlign = 'center'/);
+  it('the clean picture has no texts: plate.js draws none', () => {
+    expect(read('plate.js')).not.toMatch(/fillText|strokeText/);
   });
 });
