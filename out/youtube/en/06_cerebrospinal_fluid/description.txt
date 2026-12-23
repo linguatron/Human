@@ -5,6 +5,7 @@ The brain is surrounded by cerebrospinal fluid. It is made in the choroid plexus
 Tour 6 of 9 in the series “Journey Through the Human Body”: a camera flight through an anatomical 3D model of the body, with stops at its structures.
 ▶ Full series: https://www.youtube.com/playlist?list=PLZPtMR-nVCvg
 ▶ Next tour: 7. How the Eye Works: the Path of a Light Ray — https://youtu.be/3Uhjb4GL0E0
+▶ Fly the route yourself in the interactive atlas: https://linguatron.github.io/Human/
 
 Chapters
 00:00 Introduction

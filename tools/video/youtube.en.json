@@ -4,27 +4,27 @@
  "hashtags": ["#HumanBody", "#anatomy"],
  "tags": ["human anatomy", "3D anatomy", "inside the human body"],
  "playlistUrl": "https://www.youtube.com/playlist?list=PLZPtMR-nVCvg",
- "appUrl": "",
+ "appUrl": "https://linguatron.github.io/Human/",
  "credits": "Script and 3D model: original work.",
  "disclaimer": "For education only, not medical advice.",
  "corrections": "Spotted an inaccuracy? Tell us in the comments: we will check it and correct it in the next version.",
  "tours": {
   "breath": {
-   "hashtag": "#breathing", "url": "",
+   "hashtag": "#breathing", "url": "https://youtu.be/AWgyzE3l5SY",
    "title": "The Path of Air: from the Nose to the Alveoli | 3D Anatomy Tour 1",
    "lead": "Where does the air go when you breathe in? Fly through the airways: nose, throat, larynx, trachea and bronchi, down to the alveoli.",
    "about": "We follow the path that 10,000 to 12,000 liters of air take every day: through the left nostril into the nasal cavity, the throat and the larynx, down the trachea and the right bronchus to the alveoli, where oxygen passes into the blood. The route is about 50 cm long.",
    "tags": ["respiratory system", "how breathing works", "airways", "lungs", "alveoli", "trachea and bronchi"]
   },
   "food": {
-   "hashtag": "#digestion", "url": "",
+   "hashtag": "#digestion", "url": "https://youtu.be/vYNpHjI1z6s",
    "title": "The Path of Food: Mouth, Stomach and Intestine | 3D Anatomy Tour 2",
    "lead": "Where does food go after you swallow? Fly through the digestive tract: mouth, throat, esophagus and stomach, to the small intestine.",
    "about": "We follow a bite of food: through the mouth and the throat, behind the larynx, down the esophagus and through the diaphragm into the stomach, then through the pylorus into the duodenum, where bile and pancreatic juice continue digestion.",
    "tags": ["digestive system", "how digestion works", "esophagus", "stomach", "inside the stomach", "small intestine"]
   },
   "hearing": {
-   "hashtag": "#hearing", "url": "",
+   "hashtag": "#hearing", "url": "https://youtu.be/S92oFJwEFL8",
    "title": "How We Hear: from the Outer Ear to the Cochlea | 3D Anatomy Tour 3",
    "lead": "How does sound become a nerve signal? Fly through the ear: the ear canal, the eardrum and the ossicles, to the cochlea.",
    "about": "Sound is a vibration of the air. We follow it from the auricle along the ear canal to the eardrum, through the middle ear and into the cochlea, where vibrations become nerve impulses. At the end, we look into the auditory tube.",
@@ -59,7 +59,7 @@
    "tags": ["eye anatomy", "how the eye works", "how we see", "vision", "retina", "lens of the eye", "cornea"]
   },
   "intestine": {
-   "hashtag": "#intestine", "url": "",
+   "hashtag": "#intestine", "url": "https://youtu.be/GYXQXGQzLUU",
    "title": "Inside the Intestine: Small and Large Bowel | 3D Anatomy Tour 8",
    "lead": "What does the intestine look like inside? Fly through three meters of the small intestine and the whole large intestine.",
    "about": "This is the longest part of the digestive tract. We fly through about three meters of the small intestine, from the duodenum through the loops of the jejunum and the ileum, and then along the large intestine from the cecum to the anus.",

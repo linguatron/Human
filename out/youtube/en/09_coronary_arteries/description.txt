@@ -4,7 +4,8 @@ The heart supplies the whole body with blood, and needs more of it than many oth
 
 Tour 9 of 9 in the series “Journey Through the Human Body”: a camera flight through an anatomical 3D model of the body, with stops at its structures.
 ▶ Full series: https://www.youtube.com/playlist?list=PLZPtMR-nVCvg
-▶ Next tour: 1. The Path of Air: from the Nose to the Alveoli
+▶ Next tour: 1. The Path of Air: from the Nose to the Alveoli — https://youtu.be/AWgyzE3l5SY
+▶ Fly the route yourself in the interactive atlas: https://linguatron.github.io/Human/
 
 Chapters
 00:00 Introduction

@@ -4,7 +4,8 @@ We follow the path that 10,000 to 12,000 liters of air take every day: through t
 
 Tour 1 of 9 in the series “Journey Through the Human Body”: a camera flight through an anatomical 3D model of the body, with stops at its structures.
 ▶ Full series: https://www.youtube.com/playlist?list=PLZPtMR-nVCvg
-▶ Next tour: 2. The Path of Food: Mouth, Stomach and Intestine
+▶ Next tour: 2. The Path of Food: Mouth, Stomach and Intestine — https://youtu.be/vYNpHjI1z6s
+▶ Fly the route yourself in the interactive atlas: https://linguatron.github.io/Human/
 
 Chapters
 00:00 Introduction

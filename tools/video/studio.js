@@ -136,6 +136,12 @@
     },
     async clean() { const dir = await navigator.storage.getDirectory(), out = []; for await (const [n] of dir.entries()) if (/^0\d_.*\.mp4$/.test(n)) { await dir.removeEntry(n); out.push(n); } return out; },
 
+    // another video's edit page without a reload, so that this helper stays in the page
+    async go(id) {
+      const a = document.createElement('a'); a.href = `/video/${id}/edit`; document.body.appendChild(a); a.click(); a.remove();
+      await W(() => document.querySelector('ytcp-video-metadata-editor')?.video?.videoId === id); await S(1500);
+      return location.pathname;
+    },
     // edit page (/video/<id>/edit). The template copies the layout, the playlist and the 12 s of the last saved video,
     // so the first video of a series is set by hand; `next` is the id of the next tour's video, `title` a part of its title
     async endscreen(next, title) {
