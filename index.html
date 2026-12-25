@@ -2,14 +2,35 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0c10" />
     <title>Путешествие по телу человека</title>
     <meta name="description" content="Образовательный 3D-атлас: полёт снаружи и внутри тела человека" />
     <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/ui/front.css" />
+    <noscript><style>#boot { display: none; } .hv-noscript { padding: 24px; font-size: 17px; line-height: 1.5; }</style></noscript>
   </head>
   <body>
     <div id="app"></div>
-    <noscript>Для работы атласа нужен JavaScript и браузер с поддержкой WebGL2.</noscript>
-    <script type="module" src="/src/main.ts"></script>
+    <!-- the loading screen: on screen before any script runs (src/ui/loading.ts drives it) -->
+    <div id="boot" class="hv-loading" aria-busy="true">
+      <canvas class="hv-load-canvas" aria-hidden="true"></canvas>
+      <div class="hv-front">
+        <h1 class="hv-lockup" aria-label="Путешествие по телу человека">
+          <svg viewBox="0 0 560 104" aria-hidden="true" focusable="false">
+            <text class="hv-lockup-a" x="0" y="47" textLength="560">ПУТЕШЕСТВИЕ</text>
+            <text class="hv-lockup-b" x="1" y="98" textLength="558">ПО ТЕЛУ ЧЕЛОВЕКА</text>
+          </svg>
+        </h1>
+        <div class="hv-load-line" role="progressbar" aria-label="Загрузка" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+        <div class="hv-load-status">
+          <p class="hv-load-num" aria-hidden="true"><span>0</span><small>%</small></p>
+          <p class="hv-load-text">Подготовка…</p>
+        </div>
+        <div class="hv-load-fact"></div>
+      </div>
+    </div>
+    <noscript><p class="hv-noscript">Для работы атласа нужен JavaScript и браузер с поддержкой WebGL2.</p></noscript>
+    <script type="module" src="/src/boot.ts"></script>
   </body>
 </html>

@@ -79,6 +79,11 @@ export interface CinemaParams {
    */
   arriveLevel: boolean;
   /**
+   * The levelling fades out over the last `levelEnd` s before a stop (at most half the move): the picture has
+   * stopped turning when the camera arrives. What it leaves is part of the extra roll (arriveLevel).
+   */
+  levelEnd: number;
+  /**
    * Round the sharp corners of the joined track (roundCorners). Off in the atlas: its tracks have no such
    * corners and stay exactly as they were; the scan mode turns it on (setCinemaRoundCorners: its legs are
    * mapped to S, where two legs can meet with a jog).
@@ -118,6 +123,7 @@ export const DEFAULT_CINEMA: Readonly<CinemaParams> = Object.freeze({
   levelRate: 0.45,
   levelRamp: 0.5,
   arriveLevel: true,
+  levelEnd: 3,
   roundCorners: false,
   smoothSizes: 0,
 });
@@ -532,7 +538,16 @@ interface Move {
   direct: boolean;
   /** Extra roll (rad) reached at the end of the move, eased in along it (arriveLevel). */
   roll: number;
+  /**
+   * The stop's view looks back, almost against the direction of flight (the caecum: in through the ileocaecal
+   * valve, then back at it): the pan is steered from frame to frame (steerPan). A blend of the two directions
+   * passes near the point where they are opposite, and there it swung round 75° in 0.4 s.
+   */
+  back: boolean;
 }
+
+/** Directions further apart than this (rad) on the way into a stop: Move.back. */
+const BACK_ANGLE = 2.4;
 
 /**
  * Flies a CinemaTrack: holds at the start until go(), then move → stop event → hold (push-in) → go() → … →
@@ -556,6 +571,8 @@ export class CinemaPilot {
   private dir: V3 | null = null;
   /** The view held when the move began: kept while leaving, then turned to the track. */
   private departDir: V3 | null = null;
+  /** State of a steered pan (Move.back): the view, the track's direction and the blend of the last frame. */
+  private pan: { v: V3; ahead: V3; w: number } | null = null;
   private up: V3 | null = null;
   private rollVel = 0;
   private yaw = 0;
@@ -621,8 +638,10 @@ export class CinemaPilot {
     // slow the whole move down (time stretched, distance kept) for a pan that needs longer
     const slow = Math.min(2.5, Math.max(1, need / T));
     if (slow > 1) { c /= slow; ta *= slow; tc *= slow; td *= slow; T *= slow; }
-    this.move = { from: this.at, to: next, ua: a.u, D, c, ta, tc, td, T, Ta: Math.min(Ta, T), Tb: Math.min(Tb, T), direct, roll: 0 };
+    this.move = { from: this.at, to: next, ua: a.u, D, c, ta, tc, td, T, Ta: Math.min(Ta, T), Tb: Math.min(Tb, T), direct, roll: 0, back: false };
     this.tau = 0;
+    this.pan = null;
+    if (b.look && !direct) this.move.back = this.looksBack(b.look);
     if (P.arriveLevel) this.move.roll = this.arrivalRoll();
   }
 
@@ -650,7 +669,8 @@ export class CinemaPilot {
       off = [this.carry[0] * f, this.carry[1] * f, this.carry[2] * f];
       if (this.tau >= mv.T) {
         // the extra roll is all in: it becomes the state's (the hold has nothing left to level)
-        if (mv.roll !== 0 && this.up && this.dir) { this.up = rotAbout(this.up, this.dir, mv.roll); this.rollVel = 0; }
+        if (mv.roll !== 0 && this.up && this.dir) this.up = rotAbout(this.up, this.dir, mv.roll);
+        if (P.arriveLevel) this.rollVel = 0;
         this.move = null;
         this.carry = [0, 0, 0];
         u = this.track.marks[mv.to].u;
@@ -691,6 +711,35 @@ export class CinemaPilot {
     // signed angle up → lv about d
     const cx = up[1] * lv[2] - up[2] * lv[1], cy = up[2] * lv[0] - up[0] * lv[2], cz = up[0] * lv[1] - up[1] * lv[0];
     return Math.atan2(cx * d[0] + cy * d[1] + cz * d[2], up[0] * lv[0] + up[1] * lv[1] + up[2] * lv[2]);
+  }
+
+  /** Whether the current move's track turns away from the target `look` by more than BACK_ANGLE during the final pan. */
+  private looksBack(look: V3): boolean {
+    const mv = this.move;
+    if (!mv) return false;
+    for (let k = 0; k <= 40; k++) {
+      const u = mv.ua + this.dist(mv, mv.T - mv.Tb * (1 - k / 40)), p = this.pointAt(u, [0, 0, 0]);
+      const a = this.aheadDir(u, p), b = norm3(sub(look, p));
+      if (Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) > BACK_ANGLE) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The final pan of a move that looks back (Move.back), blend w of 1: the view of the last frame, carried along
+   * with the track's own turn (less and less), then turned on toward the target by this frame's share of what is
+   * left. Arrives exactly like the plain blend, always by the short way from where the camera looks now.
+   */
+  private steerPan(ahead: V3, toB: V3, w: number): V3 {
+    const last = this.pan;
+    if (!last) { this.pan = { v: ahead, ahead, w: 0 }; return this.steerPan(ahead, toB, w); }
+    let v = last.v;
+    const a = last.ahead, x: V3 = [a[1] * ahead[2] - a[2] * ahead[1], a[2] * ahead[0] - a[0] * ahead[2], a[0] * ahead[1] - a[1] * ahead[0]];
+    const s = Math.hypot(x[0], x[1], x[2]);
+    if (s > 1e-9) v = rotate(v, [x[0] / s, x[1] / s, x[2] / s], Math.atan2(s, a[0] * ahead[0] + a[1] * ahead[1] + a[2] * ahead[2]) * (1 - w));
+    v = norm3(slerp(v, toB, last.w >= 1 ? 1 : Math.min(1, Math.max(0, (w - last.w) / (1 - last.w)))));
+    this.pan = { v, ahead, w };
+    return v;
   }
 
   /** The pose at the start (for the opening teleport). */
@@ -850,7 +899,7 @@ export class CinemaPilot {
         }
         if (toB) {
           const w = smoother((this.tau - (mv.T - mv.Tb)) / Math.max(1e-6, mv.Tb));
-          if (w > 0) want = slerp(want, toB, w);
+          if (w > 0) want = mv.back ? this.steerPan(want, toB, w) : slerp(want, toB, w);
         }
       }
     }
@@ -878,7 +927,10 @@ export class CinemaPilot {
       }
       const target = Math.max(-P.levelRate, Math.min(P.levelRate, ang / P.levelTau)) * (lv && steep < 0.8 ? 1 - steep / 0.8 : 0);
       this.rollVel += (target - this.rollVel) * (1 - Math.exp(-dt / P.levelRamp));
-      let step = this.rollVel * dt;
+      // fading out before a stop (levelEnd): no turn is left to cut off there
+      const le = mv && P.arriveLevel ? Math.min(P.levelEnd, mv.T / 2) : 0;
+      const fade = le > 0 && mv ? 1 - smoother((this.tau - (mv.T - le)) / le) : 1;
+      let step = this.rollVel * fade * dt;
       if (ang !== 0 && Math.sign(step) === Math.sign(ang) && Math.abs(step) > Math.abs(ang)) step = ang;
       if (step !== 0) {
         const c = Math.cos(step), s = Math.sin(step);
@@ -905,7 +957,16 @@ export class CinemaPilot {
   }
 }
 
-/** World up minus its component along d (null where d is vertical). */
+/** v rotated by angle a about the unit axis k (any v: Rodrigues). */
+function rotate(v: V3, k: V3, a: number): V3 {
+  const c = Math.cos(a), s = Math.sin(a), kv = (k[0] * v[0] + k[1] * v[1] + k[2] * v[2]) * (1 - c);
+  return [
+    v[0] * c + (k[1] * v[2] - k[2] * v[1]) * s + k[0] * kv,
+    v[1] * c + (k[2] * v[0] - k[0] * v[2]) * s + k[1] * kv,
+    v[2] * c + (k[0] * v[1] - k[1] * v[0]) * s + k[2] * kv,
+  ];
+}
+
 /** v rotated by angle a about the unit axis k (v ⟂ k: the up about the view). */
 function rotAbout(v: V3, k: V3, a: number): V3 {
   const c = Math.cos(a), s = Math.sin(a);
@@ -913,6 +974,7 @@ function rotAbout(v: V3, k: V3, a: number): V3 {
   return [v[0] * c + fx * s, v[1] * c + fy * s, v[2] * c + fz * s];
 }
 
+/** World up minus its component along d (null where d is vertical). */
 function levelUp(d: V3): V3 | null {
   const lx = -d[1] * d[0], ly = 1 - d[1] * d[1], lz = -d[1] * d[2];
   const l = Math.hypot(lx, ly, lz);

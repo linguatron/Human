@@ -22,12 +22,19 @@ uniform vec3 uTop;
 uniform vec3 uHorizon;
 uniform vec3 uBottom;
 uniform float uVignette;
+uniform vec4 uGlow;   // direction to the middle of the body, strength
+uniform vec2 uGlowK;  // width of the glow
 varying vec3 vDir;
 varying vec2 vNdc;
 void main() {
   vec3 d = normalize( vDir );
+  // (no edge at the horizon: the floor of post.ts fades into a seamless backdrop)
   float h = clamp( d.y, - 1.0, 1.0 );
-  vec3 col = h > 0.0 ? mix( uHorizon, uTop, pow( h, 0.65 ) ) : mix( uHorizon, uBottom, pow( - h, 0.45 ) );
+  float t = h / sqrt( h * h + 0.12 );
+  vec3 col = h > 0.0 ? mix( uHorizon, uTop, t ) : mix( uHorizon, uBottom, - t );
+  // the lit backdrop behind the body: its outline stands out from any side
+  float c = max( 1.0 - dot( d, uGlow.xyz ), 0.0 );
+  col += vec3( 0.026, 0.034, 0.048 ) * uGlow.w * ( exp( - c * uGlowK.x ) + 0.45 * exp( - c * uGlowK.y ) );
   float r = length( vNdc * vec2( 0.85, 1.0 ) );
   col *= 1.0 - uVignette * smoothstep( 0.45, 1.45, r );
   gl_FragColor = linearToOutputTexel( vec4( max( col, vec3( 0.0 ) ), 1.0 ) );
@@ -46,6 +53,8 @@ export class StudioBackground {
     uHorizon: { value: new THREE.Color() },
     uBottom: { value: new THREE.Color() },
     uVignette: { value: 0.35 },
+    uGlow: { value: new THREE.Vector4(0, 0, -1, 0) },
+    uGlowK: { value: new THREE.Vector2(8, 2) },
   };
 
   constructor() {
@@ -71,7 +80,7 @@ export class StudioBackground {
   }
 
   /** Update view-dependent uniforms and colours (linear). */
-  update(camera: THREE.PerspectiveCamera, top: THREE.Color, horizon: THREE.Color, bottom: THREE.Color, vignette: number): void {
+  update(camera: THREE.PerspectiveCamera, top: THREE.Color, horizon: THREE.Color, bottom: THREE.Color, vignette: number, glow = 0): void {
     const t = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5) / Math.max(camera.zoom, 1e-6);
     this.uniforms.uTan.value.set(t * camera.aspect, t);
     camera.updateMatrixWorld();
@@ -80,6 +89,11 @@ export class StudioBackground {
     this.uniforms.uHorizon.value.copy(horizon);
     this.uniforms.uBottom.value.copy(bottom);
     this.uniforms.uVignette.value = vignette;
+    // the glow is as wide as the body looks from here
+    const e = camera.matrixWorld.elements, x = -e[12], y = 1.05 - e[13], z = -e[14], d = Math.hypot(x, y, z) || 1;
+    const half = Math.atan2(1.15, d), k = 1 / Math.max(1 - Math.cos(half), 0.05);
+    this.uniforms.uGlow.value.set(x / d, y / d, z / d, glow);
+    this.uniforms.uGlowK.value.set(k * 1.1, k * 0.28);
   }
 
   dispose(): void {

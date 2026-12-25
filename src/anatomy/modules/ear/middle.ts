@@ -15,6 +15,8 @@ import { labyrinth, facialCanal, ovalWindowChannel, roundWindowChannel, HOOK } f
 import { dishSide, drumCylinder } from './outer';
 
 const MUC = 'middle_ear_mucosa';
+/** Tissue of the ossicles: bone as smooth as it is under its thin mucosa, too slight for the osteons of large bones. */
+export const OSSICLE = 'ossicle';
 
 function frameZ(z: V3, yHint: V3 = [0, 1, 0]) {
   const ez = norm(z);
@@ -24,7 +26,7 @@ function frameZ(z: V3, yHint: V3 = [0, 1, 0]) {
 
 // ─────────────────────────── ossicles ───────────────────────────
 export function malleus(): SdfNode {
-  const o = OSS, l = 'ear_malleus', t = 'bone';
+  const o = OSS, l = 'ear_malleus', t = OSSICLE;
   return S.smooth(mm(0.35),
     ellip(o.head, [mm(1.15), mm(1.4), mm(1.1)], { t, l, m: frameZ(sub(o.head, o.neck), [0, 0, 1]) }),
     S.cone(o.head, o.neck, mm(0.8), mm(0.55), { t, l }),
@@ -40,7 +42,7 @@ export function malleus(): SdfNode {
 }
 
 export function incus(): SdfNode {
-  const o = OSS, l = 'ear_incus', t = 'bone';
+  const o = OSS, l = 'ear_incus', t = OSSICLE;
   return S.smooth(mm(0.35),
     ellip(o.incBody, [mm(1.15), mm(1.5), mm(1.25)], { t, l, m: frameZ(sub(o.incBody, o.incLongTip), [0, 0, 1]) }),
     S.cone(o.incBody, o.incShort, mm(0.85), mm(0.35), { t, l }),
@@ -51,7 +53,7 @@ export function incus(): SdfNode {
 }
 
 export function stapes(): SdfNode {
-  const o = OSS, l = 'ear_stapes', t = 'bone';
+  const o = OSS, l = 'ear_stapes', t = OSSICLE;
   const fp = o.footplate;
   const neck = rel(o.stHead, -0.55, 0, 0);
   const lateralFace = rel(fp, 0.22, 0, 0);
@@ -72,7 +74,7 @@ export function stapes(): SdfNode {
 
 /** Stapes footplate: oval plate in the oval window, leaving a narrow annular gap. */
 export function footplate(): SdfNode {
-  return ellip(OSS.footplate, [mm(0.3), mm(0.6), mm(1.33)], { t: 'bone', l: 'ear_stapes' });
+  return ellip(OSS.footplate, [mm(0.3), mm(0.6), mm(1.33)], { t: OSSICLE, l: 'ear_stapes' });
 }
 
 export function ossicles(): SdfNode {

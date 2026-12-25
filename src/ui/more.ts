@@ -25,6 +25,8 @@ export interface MoreOptions {
   overview(): void;
   link(): void;
   help(): void;
+  /** «Главное меню» (the title screen). */
+  menu(): void;
   bookmarks(): void;
   toggle(id: MoreToggle): void;
   /** Current state of a toggle. */
@@ -97,6 +99,7 @@ export class MorePanel {
           toggle('minimap', 'map', 'Мини-карта'),
           action('link', 'Ссылка', 'на этот вид', () => this.o.link()),
           action('help', 'Справка', 'жесты и кнопки', () => this.o.help()),
+          action('menu', 'Меню', 'главный экран', () => this.o.menu()),
           narrow(action('bookmark', 'Закладки', 'сохранить вид', () => this.o.bookmarks())),
         ),
         h('section', { class: 'hv-sec hv-more-sec' },

@@ -85,6 +85,8 @@ interface ToothSpec {
   w: number; t: number; h: number; root: number;
   /** labial inclination of the crown axis (tan of the angle) */
   tilt: number;
+  /** labial (buccal) face in front of the arch line (m): one even curve along the arch, no steps from tooth to tooth */
+  lab: number;
   /** y of the incisal edge / cusp tips */
   tip: number;
   cusps?: number;
@@ -92,26 +94,26 @@ interface ToothSpec {
 
 /** Upper teeth (I1 → M3); incisal edges / cusp tips from layout.ts UPPER_TIPS. */
 const UPPER_TEETH: ToothSpec[] = [
-  { kind: 'incisor', w: 0.0075, t: 0.0062, h: 0.0092, root: 0.0110, tilt: 0.22, tip: UPPER_TIPS[0] },
-  { kind: 'incisor', w: 0.0058, t: 0.0054, h: 0.0080, root: 0.0100, tilt: 0.18, tip: UPPER_TIPS[1] },
-  { kind: 'canine', w: 0.0067, t: 0.0070, h: 0.0090, root: 0.0110, tilt: 0.10, tip: UPPER_TIPS[2] },
-  { kind: 'premolar', w: 0.0062, t: 0.0078, h: 0.0072, root: 0.0086, tilt: 0.05, tip: UPPER_TIPS[3] },
-  { kind: 'premolar', w: 0.0058, t: 0.0078, h: 0.0068, root: 0.0084, tilt: 0.04, tip: UPPER_TIPS[4] },
-  { kind: 'molar', w: 0.0090, t: 0.0096, h: 0.0062, root: 0.0078, tilt: 0.0, tip: UPPER_TIPS[5], cusps: 4 },
-  { kind: 'molar', w: 0.0080, t: 0.0092, h: 0.0060, root: 0.0072, tilt: -0.02, tip: UPPER_TIPS[6], cusps: 4 },
-  { kind: 'molar', w: 0.0072, t: 0.0088, h: 0.0056, root: 0.0064, tilt: -0.04, tip: UPPER_TIPS[7], cusps: 4 },
+  { kind: 'incisor', w: 0.0075, t: 0.0062, h: 0.0092, root: 0.0110, tilt: 0.22, lab: 0.00310, tip: UPPER_TIPS[0] },
+  { kind: 'incisor', w: 0.0058, t: 0.0054, h: 0.0080, root: 0.0100, tilt: 0.18, lab: 0.00305, tip: UPPER_TIPS[1] },
+  { kind: 'canine', w: 0.0067, t: 0.0070, h: 0.0090, root: 0.0110, tilt: 0.10, lab: 0.00335, tip: UPPER_TIPS[2] },
+  { kind: 'premolar', w: 0.0062, t: 0.0078, h: 0.0072, root: 0.0086, tilt: 0.05, lab: 0.00375, tip: UPPER_TIPS[3] },
+  { kind: 'premolar', w: 0.0058, t: 0.0078, h: 0.0068, root: 0.0084, tilt: 0.04, lab: 0.00395, tip: UPPER_TIPS[4] },
+  { kind: 'molar', w: 0.0090, t: 0.0096, h: 0.0062, root: 0.0078, tilt: 0.0, lab: 0.00460, tip: UPPER_TIPS[5], cusps: 4 },
+  { kind: 'molar', w: 0.0080, t: 0.0092, h: 0.0060, root: 0.0072, tilt: -0.02, lab: 0.00450, tip: UPPER_TIPS[6], cusps: 4 },
+  { kind: 'molar', w: 0.0072, t: 0.0088, h: 0.0056, root: 0.0064, tilt: -0.04, lab: 0.00430, tip: UPPER_TIPS[7], cusps: 4 },
 ];
 
 /** Lower teeth (I1 → M3) in occlusion; tips from layout.ts LOWER_TIPS_OCC (turned to rest later). */
 const LOWER_TEETH: ToothSpec[] = [
-  { kind: 'incisor', w: 0.0046, t: 0.0052, h: 0.0085, root: 0.0100, tilt: 0.25, tip: LOWER_TIPS_OCC[0] },
-  { kind: 'incisor', w: 0.0050, t: 0.0055, h: 0.0087, root: 0.0105, tilt: 0.22, tip: LOWER_TIPS_OCC[1] },
-  { kind: 'canine', w: 0.0060, t: 0.0068, h: 0.0095, root: 0.0110, tilt: 0.10, tip: LOWER_TIPS_OCC[2] },
-  { kind: 'premolar', w: 0.0061, t: 0.0068, h: 0.0074, root: 0.0090, tilt: 0.03, tip: LOWER_TIPS_OCC[3] },
-  { kind: 'premolar', w: 0.0062, t: 0.0071, h: 0.0072, root: 0.0090, tilt: 0.0, tip: LOWER_TIPS_OCC[4] },
-  { kind: 'molar', w: 0.0097, t: 0.0092, h: 0.0066, root: 0.0082, tilt: -0.06, tip: LOWER_TIPS_OCC[5], cusps: 5 },
-  { kind: 'molar', w: 0.0090, t: 0.0088, h: 0.0064, root: 0.0078, tilt: -0.08, tip: LOWER_TIPS_OCC[6], cusps: 4 },
-  { kind: 'molar', w: 0.0086, t: 0.0085, h: 0.0060, root: 0.0068, tilt: -0.10, tip: LOWER_TIPS_OCC[7], cusps: 4 },
+  { kind: 'incisor', w: 0.0046, t: 0.0052, h: 0.0085, root: 0.0100, tilt: 0.25, lab: 0.00260, tip: LOWER_TIPS_OCC[0] },
+  { kind: 'incisor', w: 0.0050, t: 0.0055, h: 0.0087, root: 0.0105, tilt: 0.22, lab: 0.00270, tip: LOWER_TIPS_OCC[1] },
+  { kind: 'canine', w: 0.0060, t: 0.0068, h: 0.0095, root: 0.0110, tilt: 0.10, lab: 0.00320, tip: LOWER_TIPS_OCC[2] },
+  { kind: 'premolar', w: 0.0061, t: 0.0068, h: 0.0074, root: 0.0090, tilt: 0.03, lab: 0.00350, tip: LOWER_TIPS_OCC[3] },
+  { kind: 'premolar', w: 0.0062, t: 0.0071, h: 0.0072, root: 0.0090, tilt: 0.0, lab: 0.00370, tip: LOWER_TIPS_OCC[4] },
+  { kind: 'molar', w: 0.0097, t: 0.0092, h: 0.0066, root: 0.0082, tilt: -0.06, lab: 0.00450, tip: LOWER_TIPS_OCC[5], cusps: 5 },
+  { kind: 'molar', w: 0.0090, t: 0.0088, h: 0.0064, root: 0.0078, tilt: -0.08, lab: 0.00440, tip: LOWER_TIPS_OCC[6], cusps: 4 },
+  { kind: 'molar', w: 0.0086, t: 0.0085, h: 0.0060, root: 0.0068, tilt: -0.10, lab: 0.00430, tip: LOWER_TIPS_OCC[7], cusps: 4 },
 ];
 
 const LABEL: Record<Kind, string> = {
@@ -140,23 +142,55 @@ function archCurve(ctrl: V3[]) {
 }
 type Arch = ReturnType<typeof archCurve>;
 
-interface PlacedTooth { spec: ToothSpec; C: V3; m: M3; axis: V3; labial: V3; s: number }
+interface PlacedTooth {
+  spec: ToothSpec; C: V3; m: M3; axis: V3; labial: V3; s: number;
+  /** contact faces with the neighbours (mesial, distal), tooth-local: outward normal and a point */
+  sides: { n: V3; p: V3 }[];
+}
 
-/** Place teeth of one quadrant (left side) along an arch. */
+/**
+ * How far a crown reaches into its neighbour's half of the contact (m): the crowns overlap there, so between them runs
+ * a groove, not a slit (faces nearly touching left a wedge thinner than a mesh cell: jagged crumbs along the joint).
+ */
+const CONTACT = 0.0005;
+/** Rounding (m) of the edges along the contact faces: with CONTACT and CREASE a soft groove 0.5–0.7 mm deep. */
+const JOINT = 0.0014;
+/** Blend (m) of neighbouring crowns at the bottom of that groove. */
+const CREASE = 0.0004;
+/**
+ * The same three between the front teeth (up to the canine): a deeper and sharper groove. Lit and seen straight from
+ * the front, a shallow one vanishes, and the two central incisors read as one wide tooth.
+ */
+const FRONT = { contact: 0.00025, joint: 0.0014, crease: 0.0002 };
+/** Joints of a quadrant between front teeth: the midline, I1–I2, I2–canine. */
+const FRONT_JOINTS = 3;
+/**
+ * Place teeth of one quadrant (left side) along an arch. Neighbours share the vertical plane across the arch at
+ * their border as contact face (the crowns are wedges, wider in front, as the arch turns), so they stand side by
+ * side without gaps or steps; towards the neck the faces lean back a little under the gum papilla.
+ */
 function placeTeeth(arch: Arch, specs: ToothSpec[], upper: boolean): PlacedTooth[] {
   const out: PlacedTooth[] = [];
-  let s = 0.0002;
-  for (const sp of specs) {
-    const step = sp.w * 0.97;
-    const sc = s + step / 2;
-    s += step;
+  let s = 0;
+  for (const [k, sp] of specs.entries()) {
+    const s0 = s, s1 = s + sp.w * 0.97, sc = (s0 + s1) / 2;
+    s = s1;
     const P = arch.at(sc);
     const nrm = arch.normal(sc);
     const axis = norm(add([0, upper ? -1 : 1, 0], mul(nrm, sp.tilt)));
     const C: V3 = [P[0], sp.tip - axis[1] * sp.h, P[2]];
     const ez = norm(sub(nrm, mul(axis, dot(nrm, axis))));
     const ex = cross(axis, ez);
-    out.push({ spec: sp, C, m: frame(ex, axis, ez), axis, labial: ez, s: sc });
+    const local = (v: V3): V3 => [dot(v, ex), dot(v, axis), dot(v, ez)];
+    const sides = [s0, s1].map((sb, i) => {
+      const t: V3 = sb === 0 ? [1, 0, 0] : arch.tangent(sb), out = mul(t, i ? 1 : -1), B = arch.at(sb);
+      const n = local(out), p = local(sub([B[0], C[1], B[2]], C));
+      // (the face leans to the neck about the contact at 0.62 h)
+      const lean = norm([n[0], n[1] - 0.03, n[2]]);
+      const yc = 0.62 * sp.h;
+      return { n: lean, p: add([p[0] - (n[1] * (yc - p[1])) / n[0], yc, p[2]], mul(n, k + i < FRONT_JOINTS ? FRONT.contact : CONTACT)) };
+    });
+    out.push({ spec: sp, C, m: frame(ex, axis, ez), axis, labial: ez, s: sc, sides });
   }
   return out;
 }
@@ -167,79 +201,96 @@ function localPlane(T: PlacedTooth, n: V3, p: V3): SdfNode {
   return halfSpace(nw, toWorld(T.C, T.m, p));
 }
 
+/**
+ * A tooth: the crown is cut out of a gently curved labial (buccal) face, a lingual one, the two contact faces and
+ * the incisal edge or the cusps; every edge is rounded.
+ */
 function toothNode(T: PlacedTooth, upper: boolean): SdfNode {
-  const { w, t, h, root, kind } = T.spec;
+  const { w, t, h, root, lab, kind } = T.spec;
   const W = (l: V3) => toWorld(T.C, T.m, l);
-  const m = T.m;
   const rootR = 0.34 * Math.min(w, t);
   const rootCone = (dx: number, dz: number, r0: number, spread: number) =>
-    S.cone(W([dx, 0.12 * h, dz]), W([dx * (1 + spread), -root, dz * (1 + spread)]), r0, 0.0006);
+    S.cone(W([dx, -0.0006 - 0.6 * r0, dz]), W([dx * (1 + spread), -root, dz * (1 + spread)]), r0, 0.0006);
+  /** Curved face through z = `z` (sg: +1 labial, −1 lingual), radii of curvature cx across and cy along the crown. */
+  const face = (z: number, sg: number, cx: number, cy: number, y = 0.42 * h) => {
+    const Rz = 0.75 * t;
+    return S.ellipsoid(W([0, y, z - sg * Rz]), [Math.sqrt(cx * Rz), Math.sqrt(cy * Rz), Rz], { m: T.m });
+  };
+  const neck = localPlane(T, [0, -1, 0], [0, -0.0007, 0]);
+  const sides = T.sides.map((q) => localPlane(T, q.n, q.p));
+  /** Cusp: a blunt cone, the slopes 32° to the occlusal plane. */
+  const cusp = (x: number, y: number, z: number, r = 0.0009) => {
+    const d = 0.0038;
+    return S.cone(W([x, y - r, z]), W([x, y - r - d, z]), r, r + d * 0.85);
+  };
+  // towards the midline
+  const mes = Math.sign(T.sides[0].n[0]);
   let crown: SdfNode;
   let roots: SdfNode[];
   switch (kind) {
     case 'incisor': {
-      const body = S.ellipsoid(W([0, 0.62 * h, 0]), [0.54 * w, 0.95 * h, 0.62 * t], { m });
-      const lab = localPlane(T, norm([0, 0.38 * t, 0.75 * h]), [0, 0.25 * h, 0.5 * t]);
-      const lin = localPlane(T, norm([0, 0.40 * t, -0.75 * h]), [0, 0.25 * h, -0.5 * t]);
-      const edge = localPlane(T, [0, 1, 0], [0, h, 0]);
-      crown = S.smoothInter(0.0005, body, lab, lin, edge);
-      roots = [rootCone(0, 0, rootR, 0)];
+      const zl = lab - 0.5 * t;
+      crown = S.smoothInter(FRONT.joint, S.smoothInter(0.0010, face(lab, 1, 2.2 * w, 1.6 * h),
+        // the lingual face slants from the cingulum to an edge ≈ 1.6 mm thick
+        localPlane(T, norm([0, 0.5 * t - 0.0016, -0.80 * h]), [0, h, lab - 0.0026]),
+        face(lab - 0.92 * t, -1, 1.6 * w, 2 * h, 0.2 * h),
+        neck, localPlane(T, norm([-mes * 0.06, 1, 0]), [0, h, 0])), ...sides);
+      roots = [rootCone(0, zl, rootR, 0)];
       break;
     }
     case 'canine': {
-      const body = S.ellipsoid(W([0, 0.42 * h, 0]), [0.50 * w, 0.62 * h, 0.52 * t], { m });
-      const cusp = S.cone(W([0, 0.50 * h, 0.02 * t]), W([0, h - 0.0008, 0.06 * t]), 0.40 * w, 0.0008);
-      crown = S.smooth(0.0012, body, cusp);
-      roots = [rootCone(0, 0, rootR, 0)];
+      const zl = lab - 0.5 * t;
+      crown = S.smoothInter(JOINT, S.smoothInter(0.0011, face(lab, 1, 1.15 * w, 1.5 * h),
+        localPlane(T, norm([0, 0.5 * t - 0.0016, -0.80 * h]), [0, h, lab - 0.0032]),
+        face(lab - 0.95 * t, -1, 0.9 * w, 2 * h, 0.2 * h), neck,
+        localPlane(T, norm([mes * 0.34, 1, 0]), [mes * 0.0003, h + 0.0004, 0]),
+        localPlane(T, norm([-mes * 0.42, 1, 0]), [mes * 0.0003, h + 0.0004, 0])), ...sides);
+      roots = [rootCone(0, zl, rootR, 0)];
       break;
     }
     case 'premolar': {
-      const body = S.smoothInter(0.0006,
-        S.ellipsoid(W([0, 0.45 * h, 0]), [0.52 * w, 0.62 * h, 0.52 * t], { m }),
-        localPlane(T, [0, 1, 0], [0, 0.80 * h, 0]));
-      const rc = 0.20 * t;
-      crown = S.smooth(0.0010, body,
-        S.sphere(W([0, h - rc, 0.20 * t]), rc),
-        S.sphere(W([0, h - rc - 0.0004, -0.20 * t]), 0.92 * rc));
-      roots = [rootCone(0, 0, rootR, 0)];
+      const zc = lab - 0.5 * t;
+      crown = S.smoothInter(JOINT, S.smoothInter(0.0012, face(lab, 1, 1.1 * w, 1.3 * h), face(lab - t, -1, 1.0 * w, 1.3 * h), neck,
+        S.smooth(0.0006, cusp(0, h, zc + 0.23 * t), cusp(0, h - 0.0007, zc - 0.24 * t))), ...sides);
+      roots = [rootCone(0, zc, rootR, 0)];
       break;
     }
     case 'molar': {
-      const body = S.box(W([0, 0.40 * h, 0]), [0.47 * w, 0.40 * h, 0.45 * t], { m, round: 0.0016 });
-      const rc = 0.21 * Math.min(w, t);
+      const zc = lab - 0.5 * t;
       const cusps: SdfNode[] = [];
       if ((T.spec.cusps ?? 4) === 5) {
-        for (const fx of [-0.30, 0, 0.30]) cusps.push(S.sphere(W([fx * w, h - rc * 0.9, 0.21 * t]), rc * 0.9));
-        for (const fx of [-0.22, 0.22]) cusps.push(S.sphere(W([fx * w, h - rc - 0.0003, -0.21 * t]), rc));
+        for (const fx of [-0.32, 0, 0.32]) cusps.push(cusp(fx * w, h - (fx === 0 ? 0 : 0.0002), zc + 0.25 * t));
+        for (const fx of [-0.23, 0.23]) cusps.push(cusp(fx * w, h - 0.0003, zc - 0.25 * t));
       } else {
-        for (const fx of [-0.23, 0.23]) for (const fz of [-0.21, 0.21])
-          cusps.push(S.sphere(W([fx * w, h - rc - (fz < 0 ? 0.0003 : 0), fz * t]), rc));
+        for (const fx of [-0.24, 0.24]) for (const fz of [-0.24, 0.24]) cusps.push(cusp(fx * w, h - (fz < 0 ? 0.0003 : 0), zc + fz * t));
       }
-      crown = S.smooth(0.0012, body, ...cusps);
+      crown = S.smoothInter(JOINT, S.smoothInter(0.0014, face(lab, 1, 1.8 * w, 1.4 * h), face(lab - t, -1, 1.6 * w, 1.4 * h), neck,
+        S.smooth(0.0005, ...cusps)), ...sides);
       const rr = 0.20 * Math.min(w, t);
       roots = upper
-        ? [rootCone(0.25 * w, 0.24 * t, rr, 0.25), rootCone(-0.25 * w, 0.24 * t, rr, 0.25), rootCone(0, -0.28 * t, rr * 1.1, 0.25)]
-        : [rootCone(0.28 * w, 0, rr * 1.1, 0.15), rootCone(-0.28 * w, 0, rr * 1.1, 0.15)];
+        ? [rootCone(0.25 * w, zc + 0.24 * t, rr, 0.25), rootCone(-0.25 * w, zc + 0.24 * t, rr, 0.25), rootCone(0, zc - 0.28 * t, rr * 1.1, 0.25)]
+        : [rootCone(0.28 * w, zc, rr * 1.1, 0.15), rootCone(-0.28 * w, zc, rr * 1.1, 0.15)];
       break;
     }
   }
   return S.tag(S.union(crown, ...roots), 'tooth', LABEL[kind]);
 }
 
-/** Gingival collar around a tooth neck. */
+/** Gingival margin around a tooth neck: a low, even roll. */
 function collar(T: PlacedTooth): SdfNode {
-  const { w, t } = T.spec;
-  return S.ellipsoid(toWorld(T.C, T.m, [0, -0.0008, 0]), [0.5 * w + 0.0004, 0.0028, 0.5 * t + 0.0011], { m: T.m });
+  const { w, t, lab } = T.spec;
+  return S.ellipsoid(toWorld(T.C, T.m, [0, -0.0016, lab - 0.5 * t]), [0.5 * w + 0.0010, 0.0034, 0.5 * t + 0.0006], { m: T.m });
 }
 
-/** Interdental papilla between two neighbouring teeth. */
+/** Interdental papilla: fills the embrasure between two neighbouring teeth up to their contact. */
 function papilla(a: PlacedTooth, b: PlacedTooth): SdfNode {
   const axis = norm(add(a.axis, b.axis));
   const lab = norm(add(a.labial, b.labial));
-  const c = add(lerp(a.C, b.C, 0.5), mul(axis, 0.0014));
   const ez = norm(sub(lab, mul(axis, dot(lab, axis))));
   const m = frame(cross(axis, ez), axis, ez);
-  return S.ellipsoid(c, [0.0017, 0.0030, 0.5 * Math.min(a.spec.t, b.spec.t) + 0.0006], { m });
+  const mid = (q: PlacedTooth) => add(q.C, mul(q.labial, q.spec.lab - 0.5 * q.spec.t));
+  const t = Math.min(a.spec.t, b.spec.t), c = add(lerp(mid(a), mid(b), 0.5), add(mul(axis, 0.0006), mul(ez, 0.06 * t)));
+  return S.ellipsoid(c, [0.0016, 0.0040, 0.42 * t], { m });
 }
 
 /** Full horseshoe tube along an arch (left half control points mirrored to the right). */
@@ -278,6 +329,37 @@ function archBand(
     out.push(S.ellipsoid(c, [q.along, (q.yTop - q.yBot) / 2, (q.rOut - q.rIn) / 2], { m: frame(tg, [0, 1, 0], nr), ...o }));
   }
   return out;
+}
+
+/** Where the bands of the vestibule end, along the arch (m). */
+const VEST_END = 0.058;
+/** Height midway between the upper and the lower teeth, u = 0 at the incisors … 1 at the last molar. */
+const occMid = (u: number) => mixN((MOUTH.upperIncisalY + MOUTH.lowerIncisalY) / 2, (MOUTH.upperMolarY + MOUTH.lowerMolarY) / 2, u);
+
+/** Upper vestibule (left half, layout frame): between the upper gum and the lip / cheek; the maxilla keeps behind it (skeleton/skull.ts). */
+export function upperVestibule(): SdfNode[] {
+  const ua = archCurve(UPPER_ARCH);
+  return archBand(ua, 0.0, VEST_END, BAND_STEP, (u, s) => ({
+    rIn: mixN(0.0021, 0.0040, u),
+    // the lip rests ≈ 1.8 mm in front of the incisors (the cheeks further out at the molars)
+    rOut: mixN(0.0056, 0.0094, Math.min(1, 1.6 * u)),
+    yBot: occMid(u) - 0.0015,
+    // labial / buccal fornix relative to the alveolar centre line
+    yTop: ua.yAt(s) + mixN(0.0040, -0.0012, u),
+    along: 0.0046,
+  }), { t: 'oral_mucosa', l: 'dig_vestibule' });
+}
+
+/** Lower vestibule (left half, layout frame): between the lower gum and the lip / cheek; the mandible keeps behind it (skeleton/skull.ts). */
+export function lowerVestibule(): SdfNode[] {
+  const la = archCurve(LOWER_ARCH);
+  return archBand(la, 0.0, VEST_END - 0.002, BAND_STEP, (u, s) => ({
+    rIn: mixN(0.0016, 0.0034, u),
+    rOut: mixN(0.0056, 0.0092, Math.min(1, 1.6 * u)),
+    yBot: la.yAt(s) + mixN(0.0038, -0.0021, u),
+    yTop: occMid(u) + 0.0015,
+    along: 0.0046,
+  }), { t: 'oral_mucosa', l: 'dig_vestibule' });
 }
 
 /** Height of the top surface of a compiled solid at (x, z) by bisection (for placing papillae). */
@@ -403,13 +485,17 @@ export interface MouthParts {
 
 export function buildMouth(): MouthParts {
   const ua = archCurve(UPPER_ARCH);
-  const la = archCurve(LOWER_ARCH);
   const upper = placeTeeth(ua, UPPER_TEETH, true);
   const lower = placeTeeth(archCurve(LOWER_ARCH_OCC), LOWER_TEETH, false).map(restTooth);
 
   // ── teeth (left quadrants authored, mirrored) ──
-  const teethL = S.union(...upper.map((t) => toothNode(t, true)), ...lower.map((t) => toothNode(t, false)));
-  const teeth = lifted(S.bilateral(teethL));
+  // (the crowns of a jaw blend at the contacts, across the midline too: a hard crease there was meshed as a ragged line)
+  const row = (q: PlacedTooth[], up: boolean) => {
+    const n = q.map((t) => toothNode(t, up));
+    const left = S.smooth(CREASE, S.smooth(FRONT.crease, ...n.slice(0, FRONT_JOINTS)), ...n.slice(FRONT_JOINTS));
+    return S.smooth(FRONT.crease, left, S.mirrorX(left));
+  };
+  const teeth = lifted(S.union(row(upper, true), row(lower, false)));
 
   // ── gingiva ──
   const G = { t: 'gum', l: 'dig_gum' };
@@ -420,39 +506,27 @@ export function buildMouth(): MouthParts {
       if (i + 1 < q.length) gumParts.push(papilla(t, q[i + 1]));
     });
   }
-  const midPapillae = S.tag(S.union(
-    papilla(upper[0], mirrorTooth(upper[0])),
-    papilla(lower[0], mirrorTooth(lower[0])),
-  ), G.t, G.l);
-  const gums = lifted(S.union(S.tag(S.bilateral(S.smooth(0.0008, ...gumParts)), G.t, G.l), midPapillae));
-  // alveolar ridges covered by mucosa (they enclose the skeleton's alveolar bone with ≥ 1 mm)
-  const ridges = lifted(S.union(
-    horseshoe(UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS.map((r) => r + 0.0010), G),
-    horseshoe(LOWER_CREST_LINE, LOWER_CREST_RS.map((r) => r + 0.0010), G),
-  ));
+  gumParts.push(papilla(upper[0], mirrorTooth(upper[0])), papilla(lower[0], mirrorTooth(lower[0])));
+  // alveolar ridges covered by mucosa (1 mm around the crest tube of the alveolar bone; the rest of the jaws stays
+  // ≥ 0.5 mm behind the surface: BONE_BEHIND_MUCOSA in skeleton/skull.ts): one smooth body with the margins and
+  // papillae, not a row of beads
+  const ridge = (line: V3[], rs: number[], n = line.length) => horseshoe(line.slice(0, n), rs.slice(0, n).map((r) => r + 0.0010), G);
+  const upperRidge = ridge(UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS), lowerRidge = ridge(LOWER_CREST_LINE, LOWER_CREST_RS);
+  // (behind the last molars the lines run on out of the mouth, up into the ramus and back into the pterygoid muscles:
+  // no gum there)
+  const gumRidges = [ridge(UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS, UPPER_ALVEOLAR_LINE.length - 2), ridge(LOWER_CREST_LINE, LOWER_CREST_RS, LOWER_CREST_LINE.length - 1)];
+  // in front the symphysis stands forward of the thin crest: the gum under the lower incisors covers it too
+  // (it thins out into the ridge under the premolars: a round end there left a 4 mm step in the gum's lower border)
+  const FY = [0.0010, 0.0010, 0.0006, 0, 0], FZ = [0.0014, 0.0012, 0.0002, 0, 0], FR = [0.0008, 0.0008, 0.0006, 0.0002, -0.0010];
+  const front = horseshoe(FY.map((dy, i) => [LOWER_CREST_LINE[i][0], LOWER_CREST_LINE[i][1] - dy, LOWER_CREST_LINE[i][2] + FZ[i]] as V3), FR.map((dr, i) => LOWER_CREST_RS[i] + dr), G);
+  const gums = lifted(S.tag(S.bilateral(S.smooth(0.0018, ...gumRidges, front, ...gumParts)), G.t, G.l));
+  const ridges = lifted(S.union(upperRidge, lowerRidge));
 
   const tg = tongue();
 
   // ── cavity volume (before removing the structures that face it) ──
   const OM = (l: string) => ({ t: 'oral_mucosa', l });
-  const occMid = (u: number) => mixN((MOUTH.upperIncisalY + MOUTH.lowerIncisalY) / 2, (MOUTH.upperMolarY + MOUTH.lowerMolarY) / 2, u);
-  const sEnd = 0.058;
-  const upperVest = archBand(ua, 0.0, sEnd, BAND_STEP, (u, s) => ({
-    rIn: mixN(0.0021, 0.0040, u),
-    // the lip rests ≈ 2.5 mm in front of the incisors (the cheeks further out at the molars)
-    rOut: mixN(0.0056, 0.0094, Math.min(1, 1.6 * u)),
-    yBot: occMid(u) - 0.0015,
-    // labial / buccal fornix relative to the alveolar centre line
-    yTop: ua.yAt(s) + mixN(0.0040, -0.0012, u),
-    along: 0.0046,
-  }), OM('dig_vestibule'));
-  const lowerVest = archBand(la, 0.0, sEnd - 0.002, BAND_STEP, (u, s) => ({
-    rIn: mixN(0.0016, 0.0034, u),
-    rOut: mixN(0.0056, 0.0092, Math.min(1, 1.6 * u)),
-    yBot: la.yAt(s) + mixN(0.0038, -0.0021, u),
-    yTop: occMid(u) + 0.0015,
-    along: 0.0046,
-  }), OM('dig_vestibule'));
+  const sEnd = VEST_END;
   const occlusal = archBand(ua, 0.0, sEnd, BAND_STEP, (u) => ({
     rIn: -0.0085, rOut: 0.0094,
     yBot: occMid(u) - 0.0030, yTop: occMid(u) + 0.0030,
@@ -468,8 +542,8 @@ export function buildMouth(): MouthParts {
     S.ellipsoid(MOUTH.vault.c, MOUTH.vault.r, OM('dig_oral_cavity')),
     S.ellipsoid(MOUTH.floor.c, MOUTH.floor.r, OM('dig_oral_cavity')),
     mirrorBand(occlusal),
-    mirrorBand(upperVest),
-    mirrorBand(lowerVest),
+    mirrorBand(upperVestibule()),
+    mirrorBand(lowerVestibule()),
   ));
   const cav = S.smooth(0.0025,
     proper,
@@ -489,7 +563,7 @@ export function buildMouth(): MouthParts {
   /** The cavity less the structures facing it; those another layer draws shrunk by `inset`. */
   const carveCavity = (inset: number) => {
     const own = (n: SdfNode) => (inset ? S.offset(n, -inset) : n);
-    return S.subtract(cav, S.union(own(teeth), own(gums), ridges, own(tg.body), softPalate, rugae), 0.0006);
+    return S.subtract(cav, S.union(own(teeth), own(gums), own(ridges), own(tg.body), softPalate, rugae), 0.0006);
   };
   const lumen0 = carveCavity(0);
 

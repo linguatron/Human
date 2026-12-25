@@ -31,7 +31,8 @@ import { hexToLinear } from '../anatomy/tissues';
 import type { AppState } from '../app/state';
 import { bakeNoiseSlice, NOISE_SIZE, splitCoord } from './precision';
 import { patchTissueShader } from './tissueShader';
-import { DEPTH_PULL_VESSELS, LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
+import { XRAY_SKIN } from './post';
+import { DEPTH_PULL_MUSCLES, DEPTH_PULL_VESSELS, LIGHT_SET, LIGHT_SETS, type LightSet, warnMissing } from './shaderUtil';
 import { CAVITY, updateCavity } from './cavity';
 import { getActiveRenderer } from './renderer';
 import { createFiberTable, syncFiberTable } from './fiberTable';
@@ -88,6 +89,9 @@ interface SharedUniforms {
   uTsDetail: U<number>;
   uTsBump: U<number>;
   uTsCoat: U<number>;
+  /** Light scattered under a wet surface (tissueShader.ts tsScatter), colour patches of living tissue. */
+  uTsScatter: U<number>;
+  uTsMottle: U<number>;
   uTsTime: U<number>;
   uTsScale: U<number>;
   /** Glass near fade, from x to y observer sizes (glassNearRange). */
@@ -221,6 +225,7 @@ export class TissueMaterials {
    */
   private readonly fiberTwins: THREE.MeshPhysicalMaterial[] = [];
   private prepassFrame = -1;
+  private readonly bodyPrepassFrame = new WeakMap<THREE.Material, number>();
   /** Glass chunks drawn by the last depth prepass (diagnostics). */
   prepassCount = 0;
   /** Include points that could not be patched (empty on a supported three.js version). */
@@ -257,6 +262,8 @@ export class TissueMaterials {
       uTsDetail: { value: 40 },
       uTsBump: { value: 0.55 },
       uTsCoat: { value: 0.9 },
+      uTsScatter: { value: 1 },
+      uTsMottle: { value: 1 },
       uTsTime: { value: 0 },
       uTsScale: { value: 0.25 },
       uTsGlassNear: { value: new THREE.Vector2(GLASS_NEAR.from, GLASS_NEAR.to) },
@@ -279,6 +286,7 @@ export class TissueMaterials {
     this.layers = layers;
     this.glassDepth = this.make('glass', true);
     layers.glass.onBeforeRender = (renderer, scene, camera) => this.glassPrepass(renderer, scene, camera);
+    layers.body.onBeforeRender = (renderer, scene, camera) => this.bodyPrepass(renderer, scene, camera, layers.body);
     this.applyLightSet(LIGHT_SET.value);
     LIGHT_SET.listeners.add(this.onLightSet);
   }
@@ -300,22 +308,53 @@ export class TissueMaterials {
     const frame = renderer.info.render.frame;
     if (frame === this.prepassFrame) return;
     this.prepassFrame = frame;
-    const glass = this.layers.glass;
+    this.prepassCount = this.drawDepth(renderer, scene, camera, this.layers.glass, this.glassDepth);
+  }
+
+  /**
+   * Depth prepass of the translucent body (or skin) while the X-ray fades in or out: only its nearest surface is
+   * blended, everywhere. Its chunks are drawn back to front by their centres, so a far wall can come after a near
+   * one; near the opaque end of the fade the far wall then stood on the near one as brown holes (the oesophagus
+   * after the left atrium, «Путь пищи»). At the full X-ray every wall
+   * shows (a few % opacity each). The skin of the scan has no walls inside the body: its prepass ends at XRAY_SKIN
+   * already, so that the finishing passes see the organs behind it (for the body layer that early end was a jump: seen
+   * from inside the stomach, the far walls came in at 45 % opacity).
+   */
+  private bodyPrepass(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, m: THREE.Material): void {
+    const u = this.xrayU.uTsXray.value, frame = renderer.info.render.frame;
+    if (!this.bodyTransparent || u <= 0 || u >= (m === this.skin ? XRAY_SKIN : 1) || this.bodyPrepassFrame.get(m) === frame) return;
+    this.bodyPrepassFrame.set(m, frame);
+    // the material itself, colour off, its sides one after the other as three.js draws a translucent two-sided
+    // material: the same programs, so the colour pass meets bit-identical depths
+    const side = m.side;
+    m.colorWrite = false;
+    m.depthWrite = true;
+    for (const sd of side === THREE.DoubleSide && !m.forceSinglePass ? [THREE.BackSide, THREE.FrontSide] : [side]) {
+      if (m.side !== sd) { m.side = sd; m.needsUpdate = true; }
+      this.drawDepth(renderer, scene, camera, m, m);
+    }
+    if (m.side !== side) { m.side = side; m.needsUpdate = true; }
+    m.colorWrite = true;
+    m.depthWrite = false;
+  }
+
+  /** Draw the chunks of material `of` in the frame's transparent list with `depth` (a prepass); their number. */
+  private drawDepth(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, of: THREE.Material, depth: THREE.Material): number {
     const list = renderer.renderLists?.get(scene, 0)?.transparent;
     let n = 0;
     if (list) {
       for (const item of list) {
-        if (item.material !== glass || !item.geometry) continue;
+        if (item.material !== of || !item.geometry) continue;
         const o = item.object;
         // (three.js sets these right before each draw; the prepass draws ahead of that)
         o.modelViewMatrix.multiplyMatrices(camera.matrixWorldInverse, o.matrixWorld);
         o.normalMatrix.getNormalMatrix(o.modelViewMatrix);
         // (item.group is null for our chunks: three's typings call it a GeometryGroup)
-        renderer.renderBufferDirect(camera, scene, item.geometry, this.glassDepth, o, item.group as unknown as THREE.GeometryGroup);
+        renderer.renderBufferDirect(camera, scene, item.geometry, depth, o, item.group as unknown as THREE.GeometryGroup);
         n++;
       }
     }
-    this.prepassCount = n;
+    return n;
   }
 
   private make(id: LayerId, depthOnly = false, fibers = false): THREE.MeshPhysicalMaterial {
@@ -356,6 +395,7 @@ export class TissueMaterials {
     if (xray) Object.assign(uniforms, this.xrayU);
     // per material (the program is shared): the vessels lie in front of the heart they share a surface with
     uniforms.uTsPull = { value: id === 'vessels' && this.root ? DEPTH_PULL_VESSELS : 0 };
+    uniforms.uTsPullAll = { value: id === 'muscles' ? DEPTH_PULL_MUSCLES : 0 };
     if (this.root) { uniforms.uTsRootC = { value: this.root.c }; uniforms.uTsRootN = { value: this.root.n }; }
     m.onBeforeCompile = (shader) => {
       const missing = patchTissueShader(shader, uniforms);
@@ -428,6 +468,7 @@ export class TissueMaterials {
     m.needsUpdate = true;
     // the light-set variants of the new program are pre-compiled with the others (prewarm)
     this.warmKey = '';
+    m.onBeforeRender = (renderer, scene, camera) => this.bodyPrepass(renderer, scene, camera, m);
     return m;
   }
 

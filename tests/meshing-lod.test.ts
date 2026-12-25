@@ -134,9 +134,10 @@ describe('LodManager: display balance and teleport arrivals', () => {
     }
     expect(arrived).toBe(true);
     expect(Math.max(...[...B.nodes.values()].map((n) => n.depth))).toBeGreaterThanOrEqual(4);
-    // the arrival split without balancing; the next update balances the tree
+    // the arrival split without balancing; the next updates balance the tree (one on a free computer, a few on a
+    // busy one: the work is limited to a few milliseconds per frame)
     expect(B.unbalanced || gaps(B) === 0).toBe(true);
-    lod.update(cam, state);
+    for (let i = 0; i === 0 || (B.unbalanced && i < 60); i++) lod.update(cam, state);
     expect(B.unbalanced).toBe(false);
     expect(gaps(B)).toBe(0);
     await settle(lod, cam, state);

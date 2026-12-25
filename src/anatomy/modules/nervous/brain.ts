@@ -3,7 +3,7 @@
  * the midline (septum, fornix, thalami, pineal), cerebellum with folia, brainstem, hypothalamus,
  * pituitary, olfactory bulbs and the optic pathway (optic nerves → chiasm → tracts).
  *
- * Cortex construction (left hemisphere; the right one is its mirror image):
+ * Cortex construction (left hemisphere; the right one mirrors the outlines, with sulci of its own course):
  *  - base: the cerebral part of brainEnvelope() shrunk by 1.5 mm and cut at x = GAP (longitudinal
  *    fissure) with a rounded superior margin, minus the clearances for the skull base (orbit roofs,
  *    cribriform plate, petrous ridges), the cerebellum (tentorium), the brainstem and the
@@ -16,13 +16,12 @@
  *    S.labelOnly: meshing and collisions skip them, only label queries evaluate them); the base and the
  *    lobe regions (lobes()) are the fallback labels. Outlines that the cone partition cannot separate
  *    (temporal pole under the orbital surface) are split further by half-spaces;
- *  - sulci: grooves (a rounded channel at the surface with a narrow slit hanging from its floor) along
- *    chains of the SAME outline edges, projected radially from the apex onto the surface — every named
- *    sulcus lies exactly on the boundary between the gyri it separates; the smooth subtraction
- *    (SULCUS_K) rounds the channel rims into the shoulders of the gyri; the groove walls carry the
- *    sulcus label, the slit walls the darker sulcal cortex. The stem of the lateral sulcus is a deep
- *    cleft between the orbital surface and the temporal pole (stemLine());
- *  - secondary/tertiary folding: subtle ridged displacement (amplitude 0.7 mm) on top.
+ *  - sulci: folds carved into the smooth base ('gyri' displacement, sdf/gyri.ts) from a baked map of their axes
+ *    (tools/brain/bakeGyri.ts), up to 5 mm deep, with crowns rounded like sausages. The named ones run along chains
+ *    of the SAME outline edges, projected radially from the apex onto the surface: every named sulcus lies exactly
+ *    on the boundary between the gyri it separates; the secondary ones are grown between them, every hemisphere
+ *    with its own pattern. Low on the banks the named sulci win the label (sulcusWalls()). Only the stem of the
+ *    lateral sulcus (stemLine()) and the callosal sulcus are clefts of their own (stemClefts(), groove()).
  *
  * The brain stays inside offset(brainEnvelope(), −1.5 mm) and ≥ 3 mm clear of the bone that the
  * skeleton module places inside the envelope (orbit roofs, cribriform plate, petrous ridges).
@@ -32,6 +31,7 @@ import type { Box, CNode, SdfNode, V3 } from '../../../sdf/types';
 import { compile } from '../../../sdf/compile';
 import { evalD, gradient } from '../../../sdf/evalScalar';
 import { add, cross, dot, frame, len, lerp, mul, norm, sub } from '../../../sdf/math';
+import { VERMIS } from '../../../sdf/gyri';
 import { FORAMEN_MAGNUM, FRONTAL_BASE } from '../../landmarks';
 import { halfBox, mxp } from '../skeleton/util';
 import { anteriorFossaKeepout, petrousKeepout, ORBIT_APEX_L, CHIASM, SELLA, CRIBRIFORM_Y } from '../skeleton/skull';
@@ -40,23 +40,29 @@ import { PATTERNS } from '../../tissues';
 
 const GRAY = 'brain_gray', WHITE = 'brain_white', NERVE = 'nerve';
 /** Cortex on the walls of the sulci (slits): darker than the free surface, so a sulcus reads as a groove. */
-const SULCUS_T = 'brain_sulcus';
+const SULCUS_T = 'brain_sulcus', FOLIA_T = 'cerebellum_sulcus';
 export const BRAIN_TISSUES: TissueDef[] = [
   // the walls of a sulcus face each other across ≈ 1 mm under the arachnoid and its vessels: they
   // look darker than the crowns of the gyri and do not glisten (a matte, dry surface: the long walls
   // of the stem of the lateral sulcus seen edge-on from below would otherwise flash white)
-  { key: SULCUS_T, name: 'Серое вещество (кора в глубине борозды)', color: '#a07470', rough: 0.9, wet: 0.05, bump: 0.3, pattern: PATTERNS.brain, micro: 'neurons' },
+  { key: SULCUS_T, name: 'Серое вещество (кора в глубине борозды)', color: '#8f5148', rough: 0.9, wet: 0.05, bump: 0.3, pattern: PATTERNS.brain, micro: 'neurons' },
+  // the grooves between the folia of the cerebellum
+  { key: FOLIA_T, name: 'Кора мозжечка (в глубине борозды)', color: '#7d4c44', rough: 0.7, wet: 0.15, bump: 0.3, pattern: PATTERNS.brain, micro: 'neurons' },
   // the hypothalamic wall of the third ventricle below the hypothalamic sulcus: paler than the
   // thalamus above it (brain_gray), so the two parts of the wall read apart
-  { key: 'brain_gray_pale', name: 'Серое вещество (гипоталамус)', color: '#ecd8c6', rough: 0.4, wet: 0.6, bump: 0.3, pattern: PATTERNS.brain, micro: 'neurons' },
+  { key: 'brain_gray_pale', name: 'Серое вещество (гипоталамус)', color: '#e6d2c0', rough: 0.4, wet: 0.6, bump: 0.3, pattern: PATTERNS.brain, micro: 'neurons' },
 ];
 
 /** Half width of the longitudinal fissure: the medial surfaces of the hemispheres lie at x = ±GAP. */
 export const GAP = 0.0016;
 /** Common apex of the gyral cones (left hemisphere). */
 const APEX: V3 = [0.024, 1.674, -0.010];
-/** Secondary folding (ridged displacement) amplitude and frequency. */
-const FOLD_AMP = 0.0007, FOLD_FREQ = 88;
+/**
+ * Secondary and tertiary sulci (sdf/gyri.ts 'gyri'): greatest depth, and the depth at which the cortex
+ * has taken the colour of the floor of a sulcus. FOLIA_*: the same for the leaves of the cerebellum.
+ */
+const FOLD_DEPTH = 0.0056, FOLD_SINK = 0.0040;
+const FOLIA_MAX = 0.0045, FOLIA_SINK = 0.0026;
 /**
  * Stem of the lateral sulcus (between the orbital surface and the temporal pole): the cleft runs from
  * the basal surface along STEM_DIR (up and back towards the limen insulae); STEM_FRONT is its plane,
@@ -67,12 +73,12 @@ const STEM_FRONT: { n: V3; p: V3 } = { n: norm([0, 0.78, 0.62]), p: [0.040, 1.64
 const STEM_DEPTH = 0.0105;
 /**
  * Sulcal grooves (see groove()), per unit groove radius `r`: radius of the channel at the surface
- * (CHANNEL·r ≈ 1.3–2 mm: 2.5–4 mm wide, as deep as its radius — resolved even by 1.3 mm cells) and
- * half width of the slit hanging from its floor (SLIT·r ≈ 0.5–0.8 mm). SULCUS_K rounds the channel
+ * (CHANNEL·r ≈ 0.9–1.5 mm) and half width of the slit hanging from its floor (SLIT·r ≈ 0.5–0.7 mm); of the folds
+ * the tests probe the same channel and slit. SULCUS_K rounds the channel
  * rims into the crowns of the gyri (smooth subtraction), LIP_K the slit lips into the channel floor
  * (smooth union); MOUTH: the slit's top edge lies MOUTH half widths above the channel floor.
  */
-const CHANNEL = 1.4, SLIT = 0.55, SULCUS_K = 0.0025, LIP_K = 0.0006, MOUTH = 1.2;
+const CHANNEL = 1.05, SLIT = 0.5, SULCUS_K = 0.0014, LIP_K = 0.0006, MOUTH = 1.2;
 
 /** Brainstem axis of the first layout (from the envelope's capsule): the clearance of the hemispheres around the midbrain. */
 const BS_TOP: V3 = [0, 1.656, -0.0165];
@@ -139,9 +145,22 @@ function stemCore(): SdfNode {
   );
 }
 
-/** Cerebellum envelope (shrunk). */
+/** Cerebellum envelope (shrunk): the room the hemispheres of the brain leave free. */
 export function cerebellumBase(): SdfNode {
   return S.offset(S.ellipsoid([0, 1.624, -0.058], [0.050, 0.025, 0.032]), -0.0015);
+}
+/**
+ * The cerebellum inside its envelope, without folia: two full, blunt hemispheres with the posterior notch and
+ * the vallecula between them, and in it the vermis, a band ≈ 13 mm wide between two grooves.
+ */
+function cerebellumBody(): SdfNode {
+  const hemi = (s: number): SdfNode => S.ellipsoid([s * 0.0222, 1.6232, -0.0565], [0.0262, 0.0216, 0.0285]);
+  return S.smoothInter(0.0050, S.smooth(0.0016,
+    S.union(hemi(1), hemi(-1)),
+    S.ellipsoid([0, 1.6262, -0.0548], [0.0078, 0.0206, 0.0268]),
+    // the solid core around the peduncles
+    S.ellipsoid([0, 1.6240, -0.0500], [0.0280, 0.0150, 0.0200]),
+  ), cerebellumBase());
 }
 
 // ───────────────────────────── hemisphere base ─────────────────────────────
@@ -160,6 +179,10 @@ function hemiBase(): SdfNode {
   return S.smoothInter(0.005, envelopeL(), S.plane([-1, 0, 0], -GAP));
 }
 
+/** Blend of the orbital roofs, the cribriform plate and the inner table of the frontal sinuses under the frontal lobes. */
+const FOSSA_K = 0.010;
+/** Basal (chiasmatic) cistern around the chiasm and the pituitary stalk. */
+const basalCistern = (): SdfNode => S.ellipsoid([0, 1.6290, 0.0190], [0.0125, 0.0105, 0.0125]);
 interface Carve { node: SdfNode; k: number; bb: Box }
 const DUMMY = { tissue: () => 0, label: () => 0 };
 let CARVES: Carve[] | null = null;
@@ -167,15 +190,17 @@ let CARVES: Carve[] | null = null;
 function carves(): Carve[] {
   if (CARVES) return CARVES;
   const list: [SdfNode, number][] = [
-    [S.offset(cerebellumBase(), 0.0022), 0.0008],
-    [S.union(S.capsule(BS_TOP, [0, 1.630, -0.026], 0.0115), S.offset(stemCore(), 0.0025)), 0.0008],
+    [S.offset(cerebellumBase(), 0.0022), 0.0050],
+    [S.union(S.capsule(BS_TOP, [0, 1.630, -0.026], 0.0115), S.offset(stemCore(), 0.0025)), 0.0030],
     // the infratentorial space beside the pons and the medulla (cerebellopontine angles: the lateral
     // apertures of the fourth ventricle and the flocculi lie there, under the tentorium)
-    [POST_FOSSA(), 0.0020],
-    [S.offset(petrousKeepout(), 0.003), 0.0010],
+    [POST_FOSSA(), 0.0040],
+    [S.offset(petrousKeepout(), 0.003), 0.0050],
     // orbital surface of the frontal lobe resting on the orbital roof and the cribriform plate (the
     // base envelope ends level with the frontal pole, so there is no "lip" in front of the orbit)
-    [S.offset(anteriorFossaKeepout(), 0.003), 0.0035],
+    [S.offset(anteriorFossaKeepout(FOSSA_K), 0.003), 0.0090],
+    // the basal cistern (brain()): cut out here too, with a wide rounding, so that no blades are left of the uncus
+    [S.offset(basalCistern(), 0.0002), 0.0060],
   ];
   CARVES = list.map(([node, k]) => ({ node, k, bb: compile(node, DUMMY).bb }));
   return CARVES;
@@ -355,7 +380,7 @@ function midline(): SdfNode {
 interface Half { n: V3; p: V3 }
 /** A gyrus outline; `half` keeps only the part inside all the given half-spaces. */
 interface CellDef { l: string; v: string[]; half?: Half[] }
-interface SulcusDef { l: string; v: string[]; r: number; depth: number; ends?: [boolean, boolean] }
+interface SulcusDef { l: string; v: string[]; r: number; depth: number; ends?: [boolean, boolean]; /** Share of the meander (1). */ calm?: number }
 
 /** Named outline vertices (surface points or directions from the apex). */
 function vertices(): Record<string, V3> {
@@ -478,15 +503,15 @@ const SULCI: SulcusDef[] = [
   { l: 'nerv_inferior_frontal_sulcus', v: ['PR4', 'IFa', 'IF1', 'IF2'], r: 0.0010, depth: 0.0035, ends: [false, true] },
   { l: 'nerv_intraparietal_sulcus', v: ['PO3', 'IP1', 'IP2', 'IP3'], r: 0.0011, depth: 0.0040, ends: [false, true] },
   { l: 'nerv_superior_temporal_sulcus', v: ['ST0', 'ST1', 'ST2', 'ST3', 'ST4', 'ST5', 'ST6'], r: 0.0011, depth: 0.0040 },
-  { l: 'nerv_inferior_temporal_sulcus', v: ['IT0', 'IT1', 'IT2', 'IT3', 'IT4'], r: 0.0010, depth: 0.0030 },
+  { l: 'nerv_inferior_temporal_sulcus', v: ['IT0', 'IT1', 'IT2', 'IT3', 'IT4'], r: 0.0010, depth: 0.0030, calm: 1.7 },
   { l: 'nerv_parieto_occipital_sulcus', v: ['m62', 'PS1', 'PS2', 'CA2'], r: 0.0012, depth: 0.0045, ends: [true, false] },
   { l: 'nerv_calcarine_sulcus', v: ['mOP', 'CA1', 'CA2', 'CA3'], r: 0.0012, depth: 0.0045 },
   { l: 'nerv_cingulate_sulcus', v: ['cg1', 'cg2', 'cg3', 'cg4', 'cg5', 'cg6', 'cg7', 'MRb', 'm30'], r: 0.0011, depth: 0.0040 },
   { l: 'nerv_cingulate_sulcus', v: ['cg6', 'm08'], r: 0.0009, depth: 0.0025, ends: [false, true] },
   { l: 'nerv_cingulate_sulcus', v: ['MRb', 'cg8', 'cg9'], r: 0.0009, depth: 0.0025, ends: [false, true] },
   { l: 'nerv_callosal_sulcus', v: ['ca1', 'ca2', 'ca3', 'ca4', 'ca5', 'ca6', 'ca7', 'ca8', 'ca9', 'ca10'], r: 0.0010, depth: 0.0020 },
-  { l: 'nerv_collateral_sulcus', v: ['CO0', 'CO1', 'CO2', 'CO3', 'CO4'], r: 0.0011, depth: 0.0040 },
-  { l: 'nerv_occipitotemporal_sulcus', v: ['OT0', 'OT1', 'OT2', 'OT3', 'OT4'], r: 0.0009, depth: 0.0025 },
+  { l: 'nerv_collateral_sulcus', v: ['CO0', 'CO1', 'CO2', 'CO3', 'CO4'], r: 0.0011, depth: 0.0040, calm: 0.2 },
+  { l: 'nerv_occipitotemporal_sulcus', v: ['OT0', 'OT1', 'OT2', 'OT3', 'OT4'], r: 0.0009, depth: 0.0025, calm: 1.6 },
   { l: 'nerv_olfactory_sulcus', v: ['OL0', 'OL1', 'OL2'], r: 0.0010, depth: 0.0035 },
 ];
 
@@ -636,6 +661,16 @@ function layout(): Layout {
   return LAYOUT;
 }
 
+/** The surfaces cut out of the hemisphere (tools/brain/bakeGyri.ts): how shallow the folds are there and how far around them it reaches. */
+export function brainCuts(): { node: CNode; shallow: number; reach: number }[] {
+  // cerebellum (tentorium), brainstem, cerebellopontine angle, petrous ridge, orbit roof
+  const S0 = [0.0010, 0.0012, 0.0012, 0.0010, 0.0009, 0.0013], R0 = [0.0045, 0.0040, 0.0040, 0.0045, 0.0040, 0.0060];
+  return carves().map((c, i) => ({ node: compile(c.node, DUMMY), shallow: S0[i], reach: R0[i] }));
+}
+
+/** The smooth left hemisphere (tools): its field, and whether a direction from the apex points at labelled cortex. */
+export const brainBase = (): CNode => hc();
+
 /** Outline vertices, cells (convex pieces: inward plane normals through the apex + bounds) and sulci of the left hemisphere. */
 export function brainLayout() {
   const L = layout();
@@ -665,7 +700,7 @@ function lobes(): SdfNode[] {
  * Left cortex: the lobes plus, per gyrus label, the base inflated by LABEL_EPS and clipped to the union
  * of its cones (convex pieces) within its bounds: inside its cones a gyrus wins the label, while
  * the geometry stays the base itself (no seams along the cone planes). One base copy per label keeps
- * evaluation cheap. Secondary folding on top.
+ * evaluation cheap.
  */
 const LABEL_EPS = 0.00005;
 const boxNode = (b: Box) => S.box([(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2], [(b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2]);
@@ -686,41 +721,71 @@ function cortexL(): SdfNode {
     }
     out.push(S.labelOnly(S.tag(S.inter(boxNode(bb), cones.length > 1 ? S.union(...cones) : cones[0], S.offset(carvedBase(bb), LABEL_EPS)), GRAY, label)));
   }
-  return S.disp(S.union(...out), 'ridged', -FOLD_AMP, FOLD_FREQ, { seed: 7 });
+  return S.union(...out);
 }
+/** A folded hemisphere: the smooth one (left, or its mirror image) with the secondary sulci of its side. */
+const folded = (cortex: SdfNode, side: 0 | 1): SdfNode => S.disp(cortex, 'gyri', FOLD_DEPTH, 1 / FOLD_SINK, { seed: side, sink: SULCUS_T });
+
 
 // ───────────────────────────── sulci ─────────────────────────────
 
 /**
- * Sulcus lines: a segment is split until it is ≤ SEG long and the surface sags ≤ SAG below its chord
- * (the channel follows the surface: no deeper middles and no dams at the joints), but not below
- * MIN_SEG (bumpy basal surface). Grooves taper over END towards their free ends.
+ * Sulcus lines: the outline edges projected radially from the apex, sampled every STEP, with the
+ * corners at the outline vertices rounded (ROUND passes of a [¼ ½ ¼] filter) and a natural meander
+ * (≤ ≈ 1 mm sideways) on top. A line stays exactly on its end points and on the vertices where another
+ * sulcus starts (junctions), and within ≈ 1.5 mm of the gyral boundary everywhere. The polyline is then
+ * thinned to TOL (it follows the surface: no deeper middles and no dams at the joints), with segments of
+ * at most SEG. Grooves taper over END towards their free ends.
  */
-const SEG = 0.022, SAG = 0.0003, MIN_SEG = 0.004, END = 0.008;
-/** Surface polyline of a sulcus: its outline edges projected radially from the apex (see SEG). */
-function sulcusLine(V: Record<string, V3>, keys: string[]): V3[] {
-  const out: V3[] = [project(V[keys[0]])];
+const STEP = 0.0015, ROUND = 14, SEG = 0.011, TOL = 0.00034, END = 0.008;
+/** Outline vertices at which some sulcus starts or ends. */
+let JUNCTIONS: Set<string> | null = null;
+/** Surface polyline of a sulcus (see STEP), in the left hemisphere; `phase` selects the meander. */
+function sulcusLine(V: Record<string, V3>, keys: string[], phase: number, calm = 1): V3[] {
+  JUNCTIONS ??= new Set(SULCI.flatMap((sd) => [sd.v[0], sd.v[sd.v.length - 1]]));
+  let P: V3[] = [project(V[keys[0]])];
+  const pin: boolean[] = [true];
   for (let i = 0; i + 1 < keys.length; i++) {
-    const a = V[keys[i]], b = V[keys[i + 1]];
-    const split = (t0: number, p0: V3, t1: number, p1: V3, lvl: number): void => {
-      const l = len(sub(p1, p0));
-      const tm = (t0 + t1) / 2, pm = project(lerp(a, b, tm));
-      if (lvl < 8 && (l > SEG || (l > 2 * MIN_SEG && len(sub(pm, mul(add(p0, p1), 0.5))) > SAG))) {
-        split(t0, p0, tm, pm, lvl + 1);
-        split(tm, pm, t1, p1, lvl + 1);
-      } else out.push(p1);
-    };
-    split(0, out[out.length - 1], 1, project(b), 0);
+    const a = V[keys[i]], b = V[keys[i + 1]], n = Math.max(2, Math.ceil(len(sub(project(b), P[P.length - 1])) / STEP));
+    for (let j = 1; j <= n; j++) { P.push(project(lerp(a, b, j / n))); pin.push(j === n && (i + 2 === keys.length || JUNCTIONS.has(keys[i + 1]))); }
   }
+  const n = P.length;
+  for (let it = 0; it < ROUND; it++) P = P.map((p, i) => (pin[i] ? p : add(mul(p, 0.5), mul(add(P[i - 1], P[i + 1]), 0.25))));
+  // arc length to the nearest pinned point: the meander starts from nothing there
+  const s: number[] = [0], near: number[] = pin.map((x) => (x ? 0 : Infinity));
+  for (let i = 1; i < n; i++) { const l = len(sub(P[i], P[i - 1])); s.push(s[i - 1] + l); near[i] = Math.min(near[i], near[i - 1] + l); }
+  for (let i = n - 2; i >= 0; i--) near[i] = Math.min(near[i], near[i + 1] + s[i + 1] - s[i]);
+  const f = hc();
+  P = P.map((p, i) => {
+    const t = norm(sub(P[Math.min(n - 1, i + 1)], P[Math.max(0, i - 1)])), w = Math.min(1, near[i] / 0.007);
+    const q = calm * (0.00075 * Math.sin(phase + s[i] / 0.0037) + 0.00045 * Math.sin(1.7 * phase + 1 + s[i] / 0.0021));
+    return pin[i] ? p : project(add(p, mul(norm(cross(norm(gradient(f, p[0], p[1], p[2])), t)), w * w * (3 - 2 * w) * q)));
+  });
+  // thin out (Douglas–Peucker)
+  const out: V3[] = [P[0]];
+  const thin = (i0: number, i1: number): void => {
+    const a = P[i0], ab = sub(P[i1], a), l2 = dot(ab, ab) || 1;
+    let far = 0, k = -1;
+    for (let i = i0 + 1; i < i1; i++) {
+      const q = sub(P[i], a), h = Math.max(0, Math.min(1, dot(q, ab) / l2)), d = len(sub(q, mul(ab, h)));
+      if (d > far) { far = d; k = i; }
+    }
+    if (k < 0 || (far <= TOL && Math.sqrt(l2) <= SEG)) { out.push(P[i1]); return; }
+    if (far <= TOL) k = (i0 + i1) >> 1;
+    thin(i0, k); thin(k, i1);
+  };
+  thin(0, n - 1);
   return out;
 }
+/** Meander phase of sulcus i in the left / right hemisphere (natural asymmetry). */
+const PHASE = (i: number, right: boolean): number => i * 1.7 + (right ? 2.1 : 0);
 
 /**
  * Groove along a surface line of the LEFT hemisphere (inwards along −∇ of the base, or along `dir`),
  * per segment of the line:
  *  - the channel: a capsule (round cone where the groove tapers) of radius CHANNEL·r centred on the
- *    surface — a rounded channel ≈ 2.5–4 mm wide and as deep that even 1.3 mm cells resolve, so from a
- *    distance a sulcus reads as a soft groove; neighbouring capsules share their end spheres, so the
+ *    surface — a rounded channel ≈ 2–3 mm wide; the folds ('gyri') carve wider and deeper around it, so
+ *    from a distance a sulcus reads as a soft groove; neighbouring capsules share their end spheres, so the
  *    channel is continuous along the bends;
  *  - the slit: a rounded slab (half width SLIT·r) hanging from its mouth line on the channel floor
  *    down to `depth`. The mouth points (surface point + MOUTH half widths above the floor along the
@@ -730,13 +795,13 @@ function sulcusLine(V: Record<string, V3>, keys: string[]): V3[] {
  *  - LIP_K rounds the slit lips into the channel floor (and blends their tissues: the floor darkens
  *    towards the slit even where coarse cells miss the slit itself).
  * Towards free ends the groove tapers (W: radius, slit width and depth). `mirror` builds the
- * right-hemisphere copy (same inward directions, mirrored) with its own wiggle phase.
+ * right-hemisphere copy (same inward directions, mirrored).
  *
  * (Iteration 3 built a lip tube plus a slit of 3–4 stacked tubes — 1.8× the brain's meshing cost of
  * iteration 1; iteration 4 one bare slab per ≤ 22 mm: the 1–1.5 mm slits were not resolved by coarse
  * cells and read as thin cuts or strips.)
  */
-function groove(line: V3[], r: number, depth: number, ends: [boolean, boolean], phase: number, mirror = false, dir?: V3): SdfNode {
+function groove(line: V3[], r: number, depth: number, ends: [boolean, boolean], phase: number | null, mirror = false, dir?: V3): SdfNode {
   const { P, IN, W } = grooveFrame(line, ends, phase, mirror, dir);
   const parts: SdfNode[] = [];
   for (let i = 0; i + 1 < P.length; i++) {
@@ -759,10 +824,10 @@ function groove(line: V3[], r: number, depth: number, ends: [boolean, boolean], 
 }
 
 /**
- * Points of a groove (surface line + a gentle sideways wiggle), inward directions and the taper
- * towards free ends (1 → 0.35 over END).
+ * Points of a groove (surface line + a gentle sideways wiggle of the given phase, if any), inward
+ * directions and the taper towards free ends (1 → 0.35 over END).
  */
-function grooveFrame(line: V3[], ends: [boolean, boolean], phase: number, mirror = false, dir?: V3): { P: V3[]; IN: V3[]; W: number[] } {
+function grooveFrame(line: V3[], ends: [boolean, boolean], phase: number | null, mirror = false, dir?: V3): { P: V3[]; IN: V3[]; W: number[] } {
   const f = hc();
   const n = line.length;
   // arc length for the end taper and the gentle wiggle
@@ -774,7 +839,7 @@ function grooveFrame(line: V3[], ends: [boolean, boolean], phase: number, mirror
     const g = norm(gradient(f, line[i][0], line[i][1], line[i][2]));
     const t = norm(sub(line[Math.min(n - 1, i + 1)], line[Math.max(0, i - 1)]));
     const side = norm(cross(g, t));
-    const wig = 0.0005 * Math.sin(phase + s[i] / 0.007) * Math.min(1, s[i] / 0.006, (L - s[i]) / 0.006);
+    const wig = phase === null ? 0 : 0.0005 * Math.sin(phase + s[i] / 0.007) * Math.min(1, s[i] / 0.006, (L - s[i]) / 0.006);
     const p = add(line[i], mul(side, wig)), d = dir ?? mul(g, -1);
     P.push(mirror ? mxp(p) : p);
     IN.push(mirror ? [-d[0], d[1], d[2]] : d);
@@ -801,52 +866,68 @@ function stemLine(): V3[] {
 }
 
 /**
- * Grooves of the named sulci of the LEFT hemisphere as built (tools / tests): label, groove radius r
+ * Grooves of the named sulci of the LEFT hemisphere (`right`: of the right one, mirrored to the left) as built (tools / tests): label, groove radius r
  * (channel radius CHANNEL·r·w, slit half width ≤ SLIT·r), depth, and per line point the position,
  * inward direction and taper w.
  */
-export function brainSulci(): { l: string; r: number; depth: number; P: V3[]; IN: V3[]; W: number[] }[] {
+export function brainSulci(right = false): { l: string; r: number; depth: number; P: V3[]; IN: V3[]; W: number[] }[] {
   const { V } = layout();
-  return SULCI.map((sd, i) => ({ l: sd.l, r: sd.r, depth: sd.depth, ...grooveFrame(sulcusLine(V, sd.v), sd.ends ?? [true, true], i * 1.7) }));
+  return SULCI.map((sd, i) => ({ l: sd.l, r: sd.r, depth: sd.depth, ...grooveFrame(sulcusLine(V, sd.v, PHASE(i, right), sd.calm), sd.ends ?? [true, true], null) }));
 }
+/** Line of the stem of the lateral sulcus on the surface, continued to the lateral sulcus (tools/brain/bakeGyri.ts). */
+export const brainStem = (): V3[] => { const { V } = layout(); return [project(V.LS1), project(V.LS0), ...stemLine()]; };
 /** Groove dimensions per unit r (tools / tests). */
 export const SULCUS_PROFILE = { channel: CHANNEL, slit: SLIT, mouth: MOUTH };
 
-let SULCI_NODE: SdfNode | null = null;
-/** All named sulci of both hemispheres (each groove labelled with its sulcus; walls: sulcal cortex). */
-function sulci(): SdfNode {
-  if (SULCI_NODE) return SULCI_NODE;
-  const { V } = layout();
-  const out: SdfNode[] = [];
-  SULCI.forEach((sd, i) => {
-    const line = sulcusLine(V, sd.v);
-    const ends = sd.ends ?? [true, true];
-    // right hemisphere: mirrored, with a different wiggle (natural asymmetry)
-    out.push(S.tag(S.union(groove(line, sd.r, sd.depth, ends, i * 1.7), groove(line, sd.r, sd.depth, ends, i * 1.7 + 2.1, true)), undefined, sd.l));
-  });
+/**
+ * The sulci built as clefts of their own, on both sides (the others are folds of the cortex, 'gyri'): the stem of
+ * the lateral sulcus and the callosal sulcus, which also has to part the cortex from the corpus callosum.
+ */
+function stemClefts(): SdfNode {
   const stem = stemLine().filter((_, i, all) => i % 3 === 0 || i === all.length - 1);
-  out.push(S.tag(S.union(groove(stem, 0.0013, STEM_DEPTH, [false, true], 0.4, false, STEM_DIR), groove(stem, 0.0013, STEM_DEPTH, [false, true], 2.5, true, STEM_DIR)), undefined, 'nerv_lateral_sulcus'));
-  SULCI_NODE = S.union(...out);
-  return SULCI_NODE;
+  const { V } = layout(), i = SULCI.findIndex((s) => s.l === 'nerv_callosal_sulcus'), cs = SULCI[i];
+  const callosal = [false, true].map((right) => groove(sulcusLine(V, cs.v, PHASE(i, right), cs.calm), cs.r, cs.depth, cs.ends ?? [true, true], null, right));
+  return S.union(
+    S.tag(S.union(groove(stem, 0.0013, STEM_DEPTH, [false, true], 0.4, false, STEM_DIR), groove(stem, 0.0013, STEM_DEPTH, [false, true], 2.5, true, STEM_DIR)), undefined, 'nerv_lateral_sulcus'),
+    S.tag(S.union(...callosal), undefined, cs.l),
+  );
+}
+
+/**
+ * Names of the sulci on the walls of the folds: below WALL_TOP the banks of a named groove answer with the
+ * sulcus, the crowns above with their gyri (label-only copies of the folded base along each line).
+ */
+const WALL_TOP = 0.0010, WALL_R = 0.0026;
+function sulcusWalls(): SdfNode[] {
+  return [false, true].flatMap((right) => brainSulci(right).map((s) => {
+    const pts = s.P.map((p, i) => add(p, mul(s.IN[i], WALL_TOP + WALL_R))), rs = s.W.map((w) => WALL_R * w);
+    const bb = [0, 1, 2].map((k) => Math.min(...pts.map((p) => p[k])) - 0.012).concat([0, 1, 2].map((k) => Math.max(...pts.map((p) => p[k])) + 0.012)) as Box;
+    const m = (n: SdfNode): SdfNode => (right ? S.mirrorX(n) : n);
+    return S.labelOnly(S.tag(S.inter(m(S.tube(pts, rs)), S.offset(folded(m(carvedBase(bb)), right ? 1 : 0), 2 * LABEL_EPS)), SULCUS_T, s.l));
+  }));
+}
+
+/** The folded surface of a hemisphere, in place (the courses of the pial vessels are laid on it). */
+export function foldedHemisphere(right: boolean): CNode {
+  return compile(right ? folded(S.mirrorX(carvedBase()), 1) : folded(carvedBase(), 0), DUMMY);
 }
 
 // ───────────────────────────── cerebellum, brainstem, base ─────────────────────────────
 
 /**
- * Cerebellum: the envelope with folia, clear of the brainstem (≥ 1.5 mm: cisterns) and of a capsule
+ * Cerebellum: two full hemispheres and the vermis between them (cerebellumBody()) with folia, clear of the brainstem (≥ 1.5 mm: cisterns) and of a capsule
  * along the floor of the fourth ventricle whose surface lies ≈ 9 mm behind the floor at the fastigium
  * (the apex of the ventricle's roof reaches ≈ 2 mm into the vermis; its thin vela lie in front of the
  * cerebellum) and ≈ 10 mm behind it at the obex (cisterna magna, into which the median aperture opens).
  * The middle cerebellar peduncles join it to the pons; the flocculi lie at the lateral apertures.
  */
 function cerebellum(): SdfNode {
-  const cb = S.disp(cerebellumBase(), 'waves', 0.00035, 1795, { axis: [0, 1, -0.38], seed: 1 });
+  const cb = S.disp(cerebellumBody(), 'folia', FOLIA_MAX, 1 / FOLIA_SINK, { sink: FOLIA_T });
   const carved = S.subtract(cb, S.union(
     S.offset(stemCore(), 0.0015),
     S.capsule(stemPoint(-0.004, 0.0060), stemPoint(0.050, 0.0005), 0.0125),
-    S.box([0, 1.624, -0.0905], [0.0012, 0.020, 0.006], { round: 0.0008 }), // posterior notch between hemispheres
   ), 0.0015);
-  const vermisBox = S.box([0, 1.624, -0.058], [0.0075, 0.03, 0.04]);
+  const vermisBox = S.box([0, 1.624, -0.058], [VERMIS, 0.03, 0.04]);
   // flocculus: a small lobule on the front of the cerebellum, over the lateral aperture of the fourth
   // ventricle at the cerebellopontine angle (on its stalk from the hemisphere above)
   const fl = stemPoint(0.0193, -0.0010, 0.0180);
@@ -855,8 +936,9 @@ function cerebellum(): SdfNode {
     S.capsule(fl, stemPoint(0.0170, -0.0055, 0.0175), 0.0014),
   ), 'waves', 0.0002, 1795, { axis: [0, 1, -0.38], seed: 3 });
   return S.union(
-    S.tag(S.inter(carved, vermisBox), 'cerebellum', 'nerv_vermis'),
-    S.tag(S.union(S.subtract(carved, vermisBox), flocculus, S.mirrorX(flocculus)), 'cerebellum', 'nerv_cerebellum'),
+    // (the vermis is a label on the same surface: cut out as a solid of its own it showed two seams)
+    S.labelOnly(S.tag(S.inter(vermisBox, S.offset(carved, LABEL_EPS)), 'cerebellum', 'nerv_vermis')),
+    S.tag(S.union(carved, flocculus, S.mirrorX(flocculus)), 'cerebellum', 'nerv_cerebellum'),
   );
 }
 
@@ -929,11 +1011,11 @@ export function brain(): SdfNode {
   const left = cortexL();
   // the sulci are an exact carving at every level of detail: the mesher's wall thickening tells a
   // groove buried in the cortex from a hollowing (meshing/thicken.ts classifySub) and leaves it exact
-  const cerebrum = S.subtract(S.union(left, S.mirrorX(left), midline()), sulci(), SULCUS_K);
+  const cerebrum = S.subtract(S.union(folded(left, 0), folded(S.mirrorX(left), 1), midline(), ...sulcusWalls()), stemClefts(), SULCUS_K);
   // basal (chiasmatic) cistern around the chiasm / pituitary stalk, open to the base of the brain:
   // exposes the optic pathway from below; its roof (tuber cinereum, lamina terminalis) stays ≥ 1.5 mm
   // thick under the recesses of the third ventricle
-  const cistern = S.ellipsoid([0, 1.6290, 0.0190], [0.0125, 0.0105, 0.0125]);
+  const cistern = basalCistern();
   const hind = S.subtract(S.union(cerebellum(), brainstem()), S.tag(S.offset(petrousKeepout(), 0.003), 'cerebellum', 'nerv_cerebellum'), 0.0010);
   const parts = S.subtract(S.union(cerebrum, hind), S.tag(cistern, GRAY, 'nerv_hypothalamus'), 0.0010);
   return S.union(parts, opticPathway(), baseStructures());

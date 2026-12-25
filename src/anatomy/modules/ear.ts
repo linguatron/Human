@@ -15,7 +15,7 @@ import type { SdfNode } from '../../sdf/types';
 import * as S from '../../sdf/build';
 import { buildAuricle } from './ear/auricle';
 import { canalLumen, eardrum } from './ear/outer';
-import { middleEarLumen, eustachianCartLumen, middleEarSolids, cavityInclusions, footplate } from './ear/middle';
+import { OSSICLE, middleEarLumen, eustachianCartLumen, middleEarSolids, cavityInclusions, footplate } from './ear/middle';
 import { labyrinth, nerves, roundWindowMembrane, cochlearMembranes, COCH_WALL, CORTI } from './ear/inner';
 import { EAR_LABELS } from './ear/labels';
 import { earNavigation } from './ear/nav';
@@ -55,6 +55,7 @@ export const earModule: AnatomyModule = {
       membranes: [both(eardrum()), both(roundWindowMembrane()), both(cochlearMembranes())],
       labels: EAR_LABELS,
       tissues: [
+        { key: OSSICLE, name: 'Кость', color: '#e6dabf', rough: 0.4, wet: 0.5, bump: 0.2, pattern: 0 },
         // walls of the cochlear scalae and the spiral lamina: like the labyrinth lining, without hair cells
         { key: COCH_WALL, name: 'Выстилка улиткового канала', color: '#efd6c6', rough: 0.3, wet: 0.7, bump: 0.3, pattern: 0 },
         { key: CORTI, name: 'Кортиев орган', color: '#eaa27c', rough: 0.35, wet: 0.6, bump: 0.25, pattern: 0, micro: 'hair_cells' },

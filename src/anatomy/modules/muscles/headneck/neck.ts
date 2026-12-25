@@ -14,8 +14,8 @@ import { strip, tube, half, MUSCLE } from './util';
 import { pruneTo } from './prune';
 
 /**
- * Platysma (left): a 1 mm sheet that follows the skin of the neck exactly — the band of the hull field between
- * 5.4 and 6.4 mm under the skin surface (≥ 1.4 mm under the 4 mm skin shell) — cut by its outline: from the
+ * Platysma (left): a 1.5 mm sheet that follows the skin of the neck exactly — the band of the hull field between
+ * 5.4 and 6.9 mm under the skin surface (≥ 1.4 mm under the 4 mm skin shell) — cut by its outline: from the
  * lower face over the base of the mandible down the front and side of the neck to just over the clavicle; the
  * medial borders converge under the chin. The field is the hard union of the head and the trunk (with the neck)
  * of the body hull, pruned to the sheet's box: it is never below the real hull's field (a smooth union), so the
@@ -25,7 +25,7 @@ function platysmaL(): SdfNode {
   const box = [0.0, 1.425, -0.025, 0.105, 1.565, 0.105];
   const hull = pruneTo(S.union(buildHead(), buildTrunk()), box, 0.002);
   if (!hull) throw new Error('headneck: no hull at the platysma');
-  const D0 = 0.0054, T = 0.0010;
+  const D0 = 0.0054, T = 0.0015;
   const band = S.shell(S.offset(hull, -(D0 + T / 2)), T / 2);
   const outline = S.inter(
     S.box([(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2], [(box[3] - box[0]) / 2, (box[4] - box[1]) / 2, (box[5] - box[2]) / 2]),

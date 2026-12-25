@@ -8,12 +8,12 @@ export function nervousPois(): Poi[] {
   return [
     {
       id: 'brain_outside', name: 'Головной мозг', group: 'nervous',
-      pos: [0.135, 1.745, 0.115], look: [0, 1.668, -0.012], scale: 0.02, layers: { body: false, skeleton: false },
+      pos: [0.102, 1.726, 0.084], look: [0, 1.668, -0.012], scale: 0.02, layers: { body: false, skeleton: false, organs: false, glass: false },
       desc: 'Два полушария с извилинами и бороздами, мозжечок и ствол мозга. Кожа и череп скрыты. Подлетите к извилине поближе — на панели появится её название.',
     },
     {
       id: 'nerv_motor_cortex', name: 'Двигательная и чувствительная кора', group: 'nervous',
-      pos: [0.150, 1.775, 0.020], look: [0.030, 1.712, -0.010], scale: 0.015, layers: { body: false, skeleton: false },
+      pos: [0.150, 1.775, 0.020], look: [0.030, 1.712, -0.010], scale: 0.015, layers: { body: false, skeleton: false, organs: false, glass: false },
       desc: 'Центральная борозда разделяет предцентральную извилину (двигательная кора) и постцентральную (чувствительная кора). Ниже, у латеральной борозды, лежат речевые центры Брока и Вернике.',
     },
     {
@@ -52,7 +52,7 @@ export function nervousPois(): Poi[] {
     },
     {
       id: 'nerv_cerebellum', name: 'Мозжечок', group: 'nervous',
-      pos: [0.095, 1.595, -0.175], look: [0, 1.622, -0.060], scale: 0.012, layers: { body: false, skeleton: false },
+      pos: [0.095, 1.595, -0.175], look: [0, 1.622, -0.060], scale: 0.012, layers: { body: false, skeleton: false, organs: false, glass: false },
       desc: 'Мозжечок с тонкими параллельными листками под затылочными долями полушарий.',
     },
     {

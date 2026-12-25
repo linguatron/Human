@@ -24,6 +24,20 @@ const RIBBONS: Record<string, number[][][]> = PLATES.RIBBONS;
 const TUBE_ROWS = PLATES.TUBES;
 
 /**
+ * The stations of a ribbon at least `t` thick: it grows inwards only, where it is not seen; its outer face stays (the
+ * axis D of ribbon.ts too). The straps of the face are 1 to 1.5 mm thin and came out of the mesh with ragged edges.
+ */
+export function thickenRows(rows: number[][], t: number): number[][] {
+  return rows.map((r) => {
+    const g = Math.max(0, t - r[7]) / 2;
+    return g ? [r[0] - r[3] * g, r[1] - r[4] * g, r[2] - r[5] * g, r[3], r[4], r[5], r[6], r[7] + 2 * g, r[8] - g] : r;
+  });
+}
+/** Straps of the face that lie over bone or fat, and their thickness in the model (m). */
+const THICKENED = new Set(['corrugator', 'procerus', 'nasalis', 'lev_labii', 'zyg_minor', 'risorius', 'dao', 'dli']);
+const STRAP = 0.0021;
+
+/**
  * Left-side belly of a strip: its baked ribbons (./ribbon.ts — smooth sweeps, one per run of stations), with the
  * fibres along the centre line piece by piece (the strip's own `fiber` direction when it has one); a skin band
  * (the orbicularis oculi) with circular fibres around the plane of its stations.
@@ -31,7 +45,7 @@ const TUBE_ROWS = PLATES.TUBES;
 export function stripL(id: string, t = MUSCLE): SdfNode | null {
   const st = STRIPS.find((s) => s.id === id);
   if (!st) throw new Error(`headneck: no strip '${id}'`);
-  const runs = RIBBONS[id]?.filter((r) => r.length >= 2);
+  const runs = RIBBONS[id]?.filter((r) => r.length >= 2).map((r) => (THICKENED.has(id) ? thickenRows(r, STRAP) : r));
   if (!runs?.length) return null;
   const parts = runs.map((r) => {
     if (st.band) return S.fiber(band(r, st.band, t, st.key), st.fiber ?? ringFibres(runs, [0, 0, 1]));

@@ -11,7 +11,7 @@ const L = (key: string, name: string, desc: string, facts: string[] = []): Label
 
 /** Tissues the muscles module adds ('muscle' and 'tendon' already exist in tissues.ts). */
 export const MUSCLE_TISSUES: TissueDef[] = [
-  { key: 'aponeurosis', name: 'Апоневроз', color: '#ebe5d8', rough: 0.28, wet: 0.45, bump: 0.25, pattern: PATTERNS.fibers },
+  { key: 'aponeurosis', name: 'Апоневроз', color: '#d3c9b6', rough: 0.28, wet: 0.45, bump: 0.25, pattern: PATTERNS.fibers },
 ];
 
 const SHOULDER: LabelDef[] = [

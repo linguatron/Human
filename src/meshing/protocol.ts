@@ -15,6 +15,8 @@ export interface InitMsg {
   tissueChannels: Float32Array;
   /** Per tissue procedural pattern id. */
   tissuePatterns: Uint8Array;
+  /** Per tissue colour variation (Anatomy.tissueVary). */
+  tissueVary?: Float32Array;
   /** Thinnest wall of the anatomy (m): coarser chunks thicken walls to 2 cells (0 = off). */
   minThickness?: number;
   /** Outer body surface: lumen openings through it stay open on thickened chunks. */

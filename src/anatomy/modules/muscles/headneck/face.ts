@@ -11,8 +11,12 @@ import * as S from '../../../../sdf/build';
 import { brainEnvelope } from '../../../landmarks';
 import { envSheet, half, strip, MUSCLE, APONEUROSIS } from './util';
 
-/** Envelope level-set band of the epicranial sheets (the vault surface is the 8.5 mm level). */
-const EPI0 = 0.00825, EPI1 = 0.00945;
+/**
+ * Envelope level-set band of the epicranial sheets (the vault surface is the 8.5 mm level). About 1 mm of it shows
+ * over the bone; the rest lies inside the vault, unseen: 1.2 mm in all fell into single cells of the mesh with both of
+ * its faces wherever it runs askew to the grid, and rows of pinholes showed the bone.
+ */
+export const EPI0 = 0.0045, EPI1 = 0.00945;
 
 /** Forehead region of the LEFT frontal belly. */
 function frontalRegion(): SdfNode {

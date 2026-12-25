@@ -208,10 +208,12 @@ const OUT_VIEW_LATCH = 30;
  */
 export const FACE_BOX: readonly number[] = [-0.095, 1.49, -0.03, 0.095, 1.73, 0.135];
 const FACE_ERR = 2;
+/** … and of these the nodes at the eyes with the skin off: the iris and the pupil came out as squares. */
+const EYE_ERR = 4;
 /**
  * …faded in with the node distance between FACE_NEAR and FACE_NEAR + FACE_FADE (m): close up (at the
  * nostrils, in the ear canal) every face node is near anyway. err ∝ factor(d) / d stays decreasing in d
- * (the fade slope (FACE_ERR − 1) / FACE_FADE is below factor / d), so approaching never coarsens.
+ * (the fade slope (FACE_ERR − 1) / FACE_FADE is at most factor / d, up to a factor of 4), so approaching never coarsens.
  */
 const FACE_NEAR = 0.05;
 const FACE_FADE = 0.15;
@@ -737,6 +739,17 @@ export class LodManager {
   skinWindows: Box[] | null = null;
   /** The face's box of finer detail (FACE_BOX; in S in scan mode: app/scanSpace.ts scanFaceBox). */
   faceBox: readonly number[] = FACE_BOX;
+  /** The body layer is hidden: the eyeballs stand free (EYE_ERR). */
+  private bare = false;
+  /** The node meets the window of an eye (skinWindows: the first two). */
+  private atEye(n: LodNode): boolean {
+    const m = n.min, s = n.size, W = this.skinWindows;
+    for (let k = 0; W && k < 2; k++) {
+      const b = W[k];
+      if (m[0] < b[3] && m[0] + s > b[0] && m[1] < b[4] && m[1] + s > b[1] && m[2] < b[5] && m[2] + s > b[2]) return true;
+    }
+    return false;
+  }
 
   /**
    * A chunk of layer L in node n is hidden by the scan skin (see skinWindows). The body layer too: in the
@@ -1100,6 +1113,7 @@ export class LodManager {
       layers: roots,
       tissueChannels: opts.anatomy.tissueChannels,
       tissuePatterns: opts.anatomy.tissuePatterns,
+      tissueVary: opts.anatomy.tissueVary,
       minThickness: Math.max(MIN_WALL_FLOOR, minThickness),
       hull: opts.anatomy.hull,
       inflateCells: INFLATE_CELLS,
@@ -1267,6 +1281,7 @@ export class LodManager {
     this.visible[i] = on;
     this.visibleIdx = LAYERS.map((_, k) => k).filter((k) => this.visible[k]);
     this.visKey = this.visibleIdx.join(',');
+    this.bare = !this.wanted[LAYERS.indexOf('body')];
     this.visVer++;
     this.skirtsDirty = true;
     // a hidden layer no longer occludes: everything it hid must be drawn at once
@@ -1863,7 +1878,7 @@ export class LodManager {
     const F = this.faceBox;
     if (!n.inView) err *= this.outView;
     else if (n.dist > FACE_NEAR && m[0] < F[3] && m[0] + s > F[0] && m[1] < F[4] && m[1] + s > F[1]
-      && m[2] < F[5] && m[2] + s > F[2]) err *= 1 + (FACE_ERR - 1) * Math.min(1, (n.dist - FACE_NEAR) / FACE_FADE);
+      && m[2] < F[5] && m[2] + s > F[2]) err *= 1 + ((this.bare && this.atEye(n) ? EYE_ERR : FACE_ERR) - 1) * Math.min(1, (n.dist - FACE_NEAR) / FACE_FADE);
     return err;
   }
 

@@ -7,17 +7,19 @@ import type { Poi } from '../anatomy/types';
 export const BUILTIN_POIS: Poi[] = [
   {
     id: 'overview', name: 'Обзор: всё тело', group: 'outside',
-    pos: [0.9, 1.25, 2.3], look: [0, 0.95, 0], scale: 0.25,
+    // the figure fills ~80 % of the picture's height (70° lens)
+    pos: [0.66, 1.02, 1.52], look: [0.0015, 0.8673, 0.0121], scale: 0.25,
     desc: 'Вид на человека целиком со стороны. Отсюда удобно выбрать, куда отправиться.',
   },
   {
     id: 'outside_back', name: 'Вид сзади', group: 'outside',
-    pos: [-0.6, 1.3, -2.0], look: [0, 0.95, 0], scale: 0.25,
+    pos: [-0.6, 1.1, -1.47], look: [0.0013, 0.8717, -0.0081], scale: 0.25,
     desc: 'Человек со спины: затылок, спина, поясница и задняя поверхность ног.',
   },
   {
     id: 'outside_face', name: 'Лицо крупным планом', group: 'outside',
-    pos: [0.12, 1.66, 0.42], look: [0, 1.61, 0.08], scale: 0.03,
+    // (three-quarter portrait at eye level; nearer than ~0.4 m the 70° lens swells the nose)
+    pos: [0.17, 1.625, 0.46], look: [0.0063, 1.6052, 0.0325], scale: 0.03,
     desc: 'Лицо вблизи. Через ноздри можно влететь в носовую полость и дальше в дыхательные пути, через ротовую щель — в пищеварительный тракт.',
   },
   {

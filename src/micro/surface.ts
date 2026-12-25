@@ -350,6 +350,13 @@ export interface InstanceSet {
   scl: Float32Array;   // 3n, metres (size × jitter)
   col: Float32Array;   // 3n, tint multipliers
   phase: Float32Array; // n
+  /** Mosaics: how the wall curves around the instance (MicroSystem.linkMosaic), height = x·lx² + y·lx·lz + z·lz² (units of size). */
+  bend?: Float32Array; // 3n
+  /** Fibres (ProtoDef.lane): place of the instance along its fibre, units of size, modulo LANE_WRAP. */
+  along?: Float32Array; // n
+  /** Shared-wall prototypes (MicroSystem.linkMosaic): dropped instances, planes to the neighbours. */
+  off?: Uint8Array;    // n
+  nb?: Float32Array;   // 16n
 }
 
 function newSet(cap: number): InstanceSet {
@@ -358,7 +365,7 @@ function newSet(cap: number): InstanceSet {
 
 function trim(s: InstanceSet): InstanceSet {
   const n = s.n;
-  return { n, pos: s.pos.slice(0, n * 3), rot: s.rot.slice(0, n * 9), scl: s.scl.slice(0, n * 3), col: s.col.slice(0, n * 3), phase: s.phase.slice(0, n) };
+  return { n, pos: s.pos.slice(0, n * 3), rot: s.rot.slice(0, n * 9), scl: s.scl.slice(0, n * 3), col: s.col.slice(0, n * 3), phase: s.phase.slice(0, n), ...(s.along ? { along: s.along.slice(0, n) } : {}) };
 }
 
 /**
@@ -380,6 +387,93 @@ export const FOOT_REJECT = 0.12;
  */
 export const EDGE_DROP = 0.35;
 export const EDGE_RADII: readonly number[] = [1.5, 2.25];
+
+/** Period of InstanceSet.along (units of size): the shader's patterns along a fibre repeat after it. */
+export const LANE_WRAP = 64;
+
+/**
+ * Fibres of `def.lane` on a patch: parallel lanes, each a chain of overlapping segments. The lanes are
+ * the lines where the surface meets a family of parallel planes fixed in the world, so they run on from
+ * patch to patch without a break; the direction of the planes is the fibre direction of the patch
+ * rounded to a coarse set (≈ 20° apart), the same for whole regions. The random numbers belong to the
+ * lane, not to the segment: overlapping segments of one fibre look the same.
+ */
+function placeLanes(
+  def: ProtoDef, protoIndex: number, patch: Patch, L0: [number, number, number], cells: number,
+  dist?: (x: number, y: number, z: number) => number, ext: ProtoExtent = { below: 0.1, reach: 0 },
+): InstanceSet {
+  const sp = def.spacing, size = def.size, { p0, n, t1, t2, a, b, c, gu, gv } = patch;
+  const dot = (p: V3, q: V3) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const cross = (p: V3, q: V3): V3 => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const unit = (v: V3): V3 => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+  const coarse = (v: V3, k: number): V3 => unit([Math.round(v[0] * k), Math.round(v[1] * k), Math.round(v[2] * k)]);
+  let F = coarse(patch.fibre, 3), B = cross(coarse(n, 2), F);
+  if (Math.hypot(...B) < 0.5 || Math.abs(dot(F, n)) > 0.6) { F = patch.fibre; B = cross(n, F); }
+  B = unit(B);
+  const w = def.lane!.pitch * size, st = def.lane!.step * size;
+  const Fu = dot(F, t1), Fv = dot(F, t2), Fn = dot(F, n), Bu = dot(B, t1), Bv = dot(B, t2), Bn = dot(B, n);
+  const det = Fu * Bv - Fv * Bu;
+  // (the planes cut a tilted surface wider apart: the fibres get as much wider)
+  const wide = 1 / Math.max(Math.hypot(Bu, Bv), 0.6);
+  const a0 = dot(p0, F), b0 = dot(p0, B), h = 0.9 * cells * sp;
+  const k0 = Math.ceil((b0 - h) / w), k1 = Math.floor((b0 + h) / w);
+  const j0 = Math.floor((a0 - h) / st) - 1, j1 = Math.ceil((a0 + h) / st) + 1;
+  const out = newSet(Math.max(16, (k1 - k0 + 1) * (j1 - j0 + 1)));
+  out.along = new Float32Array(out.phase.length);
+  const seed = protoIndex * 7919 + 29;
+  for (let k = k0; k <= k1; k++) {
+    const rng = new Rng(hash4(k, 0, 0, seed)), lane = rng.next(), shift = rng.next();
+    for (let j = j0; j <= j1; j++) {
+      const A = (j + shift + 0.12 * (hash4(k, j, 1, seed) / 4294967296 - 0.5)) * st;
+      let u = 0, v = 0, q = 0;
+      for (let it = 0; it < 4; it++) {
+        const al = A - a0 - q * Fn, be = k * w - b0 - q * Bn;
+        u = (al * Bv - be * Fv) / det; v = (be * Fu - al * Bu) / det;
+        q = a * u * u + b * u * v + c * v * v + gu * u + gv * v;
+      }
+      if (!(Math.hypot(u, v) < h)) continue;
+      const x: V3 = [0, 0, 0];
+      for (let i = 0; i < 3; i++) x[i] = p0[i] + u * t1[i] + v * t2[i] + q * n[i];
+      if (x.some((c_, i) => !(c_ >= L0[i] * sp && c_ < (L0[i] + cells) * sp))) continue;
+      const hu = 2 * a * u + b * v + gu, hv = b * u + 2 * c * v + gv;
+      let N: V3 = [0, 0, 0];
+      for (let i = 0; i < 3; i++) N[i] = n[i] - hu * t1[i] - hv * t2[i];
+      N = unit(N);
+      if (dist && !settle(def, x, N, size, dist, ext)) continue;
+      const i = out.n;
+      emit(out, def, x, N, cross(B, N), [0, 0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, lane]);
+      if (out.n > i) { out.along[i] = A / size - Math.floor(A / size / LANE_WRAP) * LANE_WRAP; out.scl[i * 3 + 2] *= wide; }
+    }
+  }
+  return trim(out);
+}
+
+/**
+ * Snap a foot onto the true surface (`x`, `n` are corrected in place) and check that the structure's
+ * underside stays inside the tissue. False: drop the instance.
+ */
+function settle(def: ProtoDef, x: V3, n: V3, size: number, dist: (x: number, y: number, z: number) => number, ext: ProtoExtent): boolean {
+  let sd = dist(x[0], x[1], x[2]);
+  if (!(Math.abs(sd) < def.spacing * 2)) return false;
+  if (Math.abs(sd) > FOOT_TOL * size) {
+    // two Newton steps along the normal, then the normal again
+    for (let it = 0; it < 2 && Math.abs(sd) > FOOT_TOL * size * 0.25; it++) {
+      x[0] -= sd * n[0]; x[1] -= sd * n[1]; x[2] -= sd * n[2];
+      sd = dist(x[0], x[1], x[2]);
+    }
+    if (!(Math.abs(sd) < FOOT_REJECT * size)) return false;
+    const e = 0.1 * size;
+    const a = dist(x[0] + e, x[1] - e, x[2] - e), b = dist(x[0] - e, x[1] - e, x[2] + e);
+    const c = dist(x[0] - e, x[1] + e, x[2] - e), d = dist(x[0] + e, x[1] + e, x[2] + e);
+    const gx = a - b - c + d, gy = -a - b + c + d, gz = -a + b - c + d;
+    const gl = Math.hypot(gx, gy, gz);
+    if (!(gl > 0)) return false;
+    n[0] = gx / gl; n[1] = gy / gl; n[2] = gz / gl;
+  }
+  // the structure's underside stays inside the tissue (thin walls, rims)
+  const D = Math.max(def.embed + ext.below, 2.5 * FOOT_TOL) * size;
+  return !(dist(x[0] - n[0] * D, x[1] - n[1] * D, x[2] - n[2] * D) > 0);
+}
 
 /**
  * Generate instances of `def` on a patch inside the patch cell whose lattice origin is `L0`
@@ -403,6 +497,7 @@ export function placeOnPatch(
   def: ProtoDef, protoIndex: number, patch: Patch, L0: [number, number, number], cells: number,
   dist?: (x: number, y: number, z: number) => number, ext: ProtoExtent = { below: 0.1, reach: 0 },
 ): InstanceSet {
+  if (def.lane) return placeLanes(def, protoIndex, patch, L0, cells, dist, ext);
   const sp = def.spacing;
   const { p0, n, t1, t2, a, b, c, gu, gv } = patch;
   // dominant axis of the normal → columns along it
@@ -427,8 +522,9 @@ export function placeOnPatch(
       const count = 1 + (rng.next() < extraP ? 1 : 0);
       for (let e = 0; e < count; e++) {
         // two instances in one column are stratified (one per half) so they never overlap
-        const r1 = count === 1 ? rng.range(0.08, 0.92) : rng.range(0.06, 0.44) + 0.5 * e;
-        const r2 = rng.range(0.08, 0.92);
+        const jit = def.jitter;
+        const r1 = count === 1 ? rng.range(0.5 - jit, 0.5 + jit) : rng.range(0.25 - 0.45 * jit, 0.25 + 0.45 * jit) + 0.5 * e;
+        const r2 = rng.range(0.5 - jit, 0.5 + jit);
         x[o1] = (gi + r1) * sp;
         x[o2] = (gj + r2) * sp;
         // solve for x[k] on the quadric (fixed-point iterations)
@@ -454,32 +550,15 @@ export function placeOnPatch(
         nx /= nl; ny /= nl; nz /= nl;
         if (dist) {
           const size = def.size * (def.scale[0] + (def.scale[1] - def.scale[0]) * rr[3]);
-          let sd = dist(x[0], x[1], x[2]);
-          if (!(Math.abs(sd) < sp * 2)) continue;
-          if (Math.abs(sd) > FOOT_TOL * size) {
-            // snap onto the true surface (two Newton steps along the normal) and re-estimate the normal
-            for (let it = 0; it < 2 && Math.abs(sd) > FOOT_TOL * size * 0.25; it++) {
-              x[0] -= sd * nx; x[1] -= sd * ny; x[2] -= sd * nz;
-              sd = dist(x[0], x[1], x[2]);
-            }
-            if (!(Math.abs(sd) < FOOT_REJECT * size)) continue;
-            const e = 0.1 * size;
-            const a = dist(x[0] + e, x[1] - e, x[2] - e), b = dist(x[0] - e, x[1] - e, x[2] + e);
-            const c2 = dist(x[0] - e, x[1] + e, x[2] - e), d2 = dist(x[0] + e, x[1] + e, x[2] + e);
-            const gx = a - b - c2 + d2, gy = -a - b + c2 + d2, gz = -a + b - c2 + d2;
-            const gl = Math.hypot(gx, gy, gz);
-            if (!(gl > 0)) continue;
-            nx = gx / gl; ny = gy / gl; nz = gz / gl;
-          }
-          // the structure's underside stays inside the tissue (thin walls, rims)
-          const D = Math.max(def.embed + ext.below, 2.5 * FOOT_TOL) * size;
-          if (dist(x[0] - nx * D, x[1] - ny * D, x[2] - nz * D) > 0) continue;
+          const N: V3 = [nx, ny, nz];
+          if (!settle(def, x, N, size, dist, ext)) continue;
+          [nx, ny, nz] = N;
           if (def.open && ext.reach > 0) {
             const [b1, b2] = tangentFrame([nx, ny, nz]);
             // (1) the underside at ⅔ of the reach stays in the tissue; (2) no convex edge (a rim, a lip)
             // within 2.5 reaches: the meshed surface rounds such edges off at a distance, and cups on
             // the true surface behind them showed under the rendered lip
-            const R = ext.reach * size * (2 / 3), h = D * 0.5;
+            const R = ext.reach * size * (2 / 3), h = Math.max(def.embed + ext.below, 2.5 * FOOT_TOL) * size * 0.5;
             let bad = false;
             for (let q = 0; q < 8 && !bad; q++) {
               const th = q * (Math.PI / 4) + rr[1] * 2 * Math.PI;

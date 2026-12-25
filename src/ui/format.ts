@@ -391,3 +391,12 @@ export function formatDay(ms: number, now = Date.now()): string {
   const s = `${d.getDate()}${NBSP}${months[d.getMonth()]}`;
   return d.getFullYear() === n.getFullYear() ? s : `${s} ${d.getFullYear()}`;
 }
+
+/** Russian line breaking: no break after a short preposition or conjunction, between a number and what it counts, before a dash. */
+export function glue(text: string): string {
+  return text
+    .replace(/(^|[\s(«])([А-Яа-яЁё]{1,2}) (?=\S)/g, '$1$2\u00a0')
+    .replace(/(^|[\s(«\u00a0])([А-Яа-яЁё]{1,2}) (?=\S)/g, '$1$2\u00a0') // (two of them in a row)
+    .replace(/(\d) (?=\S)/g, '$1\u00a0')
+    .replace(/ (?=[—–] )/g, '\u00a0');
+}

@@ -18,7 +18,8 @@ import { limbs } from './skeleton/limbs';
 import { pelvis } from './skeleton/pelvis';
 import { skeletonLabels } from './skeleton/labels';
 
-const BONES_ONLY = { body: false, organs: false, vessels: false, nervous: false } as const;
+// (glass: the cornea and the lens would hang in the empty sockets)
+const BONES_ONLY = { body: false, organs: false, vessels: false, nervous: false, glass: false } as const;
 
 function pois(): Poi[] {
   return [
@@ -29,7 +30,7 @@ function pois(): Poi[] {
     },
     {
       id: 'skel_skull', name: 'Череп', group: 'skeleton',
-      pos: [0.20, 1.71, 0.36], look: [0, 1.638, 0.046], scale: 0.025, layers: { body: false, nervous: false },
+      pos: [0.148, 1.692, 0.278], look: [0, 1.638, 0.046], scale: 0.025, layers: { ...BONES_ONLY },
       desc: 'Мозговой череп защищает головной мозг, лицевой — образует глазницы, носовую полость и челюсти.',
     },
     {

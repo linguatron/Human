@@ -7,7 +7,7 @@
 import type { SdfNode, V3 } from '../../../../sdf/types';
 import * as S from '../../../../sdf/build';
 import { envSheet, slab, strip, tube, MUSCLE } from './util';
-import { temporalRegion } from './face';
+import { EPI0, EPI1, temporalRegion } from './face';
 
 const T = { t: MUSCLE };
 
@@ -15,7 +15,7 @@ const T = { t: MUSCLE };
 const CORONOID: V3 = [0.0458, 1.5910, 0.0305];
 
 function temporalisL(): SdfNode {
-  const fan = envSheet(0.00825, 0.00945, temporalRegion(), MUSCLE, 'mus_temporalis');
+  const fan = envSheet(EPI0, EPI1, temporalRegion(), MUSCLE, 'mus_temporalis');
   // the thick lower part of the fan filling the temporal fossa above the arch, and the tendinous belly that passes
   // medial to the zygomatic arch onto the coronoid process
   const fossa = slab([0.0580, 1.6310, 0.0210], [0, 1, 0.15], [1, 0, 0], [0.0190, 0.0120, 0.0034], MUSCLE, 'mus_temporalis');

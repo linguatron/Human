@@ -1,6 +1,6 @@
 /**
- * HTML overlay: HUD, teleport menu, info card, settings, help, mini-map, loading screen,
- * fade overlay and toasts. Plain DOM + CSS (styles.css), no framework.
+ * HTML overlay: title screen, HUD, teleport menu, info card, settings, help, mini-map, place titles,
+ * fade overlay and toasts (the loading screen lies over all of it: loading.ts). Plain DOM + CSS (styles.css), no framework.
  * OWNER: UI agent (docs/ARCHITECTURE.md §5.3).
  *
  * Keyboard: global hotkeys live in App.ts. The UI itself only handles Escape (close panels, end
@@ -36,30 +36,37 @@ import type { Bookmark } from '../tours/views';
 import type { V3 as Vec3 } from '../sdf/types';
 import type { InputMode, TouchSource } from '../controls/touchInput';
 import { BookmarksPanel } from './bookmarks';
-import { copyToClipboard, focusables, gestureCaps, h, inputEnv, isTyping, kbds, storage, trapTab } from './dom';
-import { describeRegion, distanceToBody, formatCount, formatScale, isFarFromBody, plural, systemColor } from './format';
+import { copyToClipboard, focusables, gestureCaps, h, inputEnv, isTyping, kbds, storage, tip, trapTab } from './dom';
+import { describeRegion, distanceToBody, formatCount, formatScale, groupName, isFarFromBody, plural, systemColor, systemName } from './format';
 import { HelpOverlay } from './help';
 import { Hud } from './hud';
 import { icon, type IconName } from './icons';
 import { InfoCard } from './info';
 import { HINT_KEYS, TOUCH_HINT_KEYS } from './keys';
-import { LoadingScreen } from './loading';
+import { loadingScreen } from './loading';
 import { MiniMap } from './minimap';
 import { scanMapSpace } from './scanSilhouette';
 import { MorePanel } from './more';
+import { PlaceGate, PlaceTitle, placeWords } from './placeTitle';
 import { QuizBar, QuizPanel } from './quiz';
 import { SettingsPanel } from './settings';
 import { TeleportMenu } from './teleport';
+import { TitleScreen, type TitleHost } from './title';
 import { Toasts } from './toasts';
 import { TouchPad } from './touchpad';
 import { TourBar } from './tourbar';
 import { ToursPanel } from './tours';
+import { WaitScreen } from './wait';
 
 export interface UIActions {
   /** All teleport points (built-in + modules) with hotkeys assigned. */
   getPois(): Poi[];
   teleport(poi: Poi): void;
   back(): void;
+  /** There is a place to go back to. */
+  canGoBack(): boolean;
+  /** «Главное меню»: end whatever runs and bring the title screen back. */
+  mainMenu(): void;
   setQuality(id: QualityId): void;
   setLayer(layer: LayerId, on: boolean): void;
   setXray(on: boolean): void;
@@ -131,11 +138,16 @@ export interface HudInfo {
   forward?: [number, number, number];
 }
 
+/** The title of an arrival waits this long for the picture (ms); then a toast says the name. */
+const PLACE_WAIT_MS = 6000;
+
+/** Heading above a point's name; a bookmark, a link or a tour stop belongs to no group of the list. */
+const groupOf = (poi: Poi): string => (['view', 'tour', 'quiz-review'].includes(poi.id) ? '' : groupName(poi.group));
+
 type ModalId = 'teleport' | 'settings' | 'help' | 'tours' | 'bookmarks' | 'quiz' | 'more';
 type ToolId = 'teleport' | 'tours' | 'quiz' | 'bookmarks' | 'info' | 'settings' | 'help' | 'minimap' | 'more';
 type V3 = [number, number, number];
 
-const HELP_SEEN_KEY = 'hv-help-seen';
 /** Drag-to-look speed on touch screens (per browser). */
 const LOOK_SPEED_KEY = 'hv-touch-look';
 const MINIMAP_KEY = 'hv-minimap';
@@ -150,7 +162,10 @@ export class UI {
   private readonly info: InfoCard;
   private readonly minimap: MiniMap;
   private readonly toasts = new Toasts();
-  private readonly loading: LoadingScreen;
+  private readonly loading = loadingScreen();
+  private readonly title: TitleScreen;
+  private readonly place = new PlaceTitle();
+  private readonly placeGate = new PlaceGate();
   private readonly toursPanel: ToursPanel;
   private readonly bookmarksPanel: BookmarksPanel;
   private readonly tourBar: TourBar;
@@ -161,6 +176,8 @@ export class UI {
   /** Touch mode: the start hint explains gestures once, until the first touch flight. */
   private touchMode = false;
   private touchHintDone = false;
+  /** The user has flown: the key hint has done its work. */
+  private flown = false;
   private touchSrc: TouchSource | null = null;
   /** Current quiz question (null: no round). */
   private quiz: QuizView | null = null;
@@ -177,7 +194,9 @@ export class UI {
 
   private readonly layer: HTMLElement;
   private readonly dialogs: Record<ModalId, HTMLElement>;
-  private readonly fadeEl = h('div', { class: 'hv-fade', 'aria-hidden': 'true' });
+  private readonly fade = new WaitScreen();
+  /** A teleport has arrived where the picture is still coarse: its title waits for it. */
+  private pendingPlace: { poi: Poi; ready: () => boolean; since: number } | null = null;
   private readonly crosshair = h('div', { class: 'hv-crosshair', 'aria-hidden': 'true' }, h('span'), h('span'));
   private readonly hint: HTMLElement;
   private readonly hintTouch: HTMLElement;
@@ -201,7 +220,13 @@ export class UI {
     readonly anatomy: Anatomy,
     readonly actions: UIActions,
   ) {
-    this.hud = new Hud(state);
+    this.hud = new Hud(state, (id) => {
+      const s = this.state;
+      if (id === 'ghost') this.actions.setCollision(!s.collision);
+      else if (id === 'autoScale') this.actions.setAutoScale(!s.autoScale);
+      else if (id === 'xray') this.actions.setXray(!s.xray);
+      else this.actions.setHeadlamp(!s.headlamp);
+    });
 
     this.teleportMenu = new TeleportMenu({
       getPois: () => this.actions.getPois(),
@@ -211,7 +236,10 @@ export class UI {
         this.closeModal();
         this.actions.resume();
       },
+      // (over the title screen «back» is the menu)
+      getBack: () => (this.title.on ? 'menu' : this.actions.canGoBack() ? 'place' : null),
       onBack: () => {
+        if (this.title.on) { this.closeModal(); return; }
         this.actions.back();
         this.closeModal();
         this.actions.resume();
@@ -226,9 +254,14 @@ export class UI {
       setMinimap: (on) => this.setMinimap(on, false),
       onClose: (resume) => this.closeModal(resume),
       onHelp: () => this.openModal('help'),
+      inMenu: () => this.title.on,
+      onMenu: () => this.toMenu(),
     });
 
-    this.help = new HelpOverlay({ onClose: (resume) => this.closeModal(resume) });
+    this.help = new HelpOverlay({
+      // («Понятно — в полёт» over the title screen is its «Начать полёт»)
+      onClose: (resume) => { this.closeModal(resume); if (resume && this.title.on) this.title.start(); },
+    });
     this.toursPanel = new ToursPanel({
       getTours: () => this.actions.getTours(),
       warm: (cb) => this.actions.warmTours(cb),
@@ -285,7 +318,19 @@ export class UI {
     this.info = new InfoCard({ onClose: () => this.toggleInfo() });
     this.info.el.hidden = true;
     this.minimap = new MiniMap({ onClose: () => this.setMinimap(false, false) });
-    this.loading = new LoadingScreen({ onHidden: () => this.onLoaded() });
+    this.loading.adopt(() => this.onLoaded());
+    this.title = new TitleScreen({
+      items: [
+        { id: 'fly', label: 'Начать полёт', note: 'Летите сами: вокруг тела и внутри него — уменьшаясь до размера клетки.', run: () => this.title.start() },
+        { id: 'tours', label: 'Экскурсии', note: 'Автопилот проведёт по телу и расскажет, что вокруг.', run: () => this.openModal('tours') },
+        { id: 'quiz', label: 'Квиз', note: 'Найдите структуру, узнайте её с виду, проверьте себя на фактах.', run: () => this.openModal('quiz') },
+        { id: 'teleport', label: 'Телепорт', note: 'Сразу в нужное место: выберите точку в списке или найдите её по названию.', run: () => this.openModal('teleport') },
+        { id: 'settings', label: 'Настройки', note: 'Детализация, слои тела, режимы полёта, озвучка.', run: () => this.openModal('settings') },
+      ],
+      fly: () => this.actions.resume(),
+      onChange: () => this.refresh(),
+      covered: () => this.modal !== null,
+    });
     this.morePanel = new MorePanel({
       back: () => { this.closeModal(); this.actions.back(); this.actions.resume(); },
       overview: () => {
@@ -296,6 +341,7 @@ export class UI {
       },
       link: () => { this.closeModal(); void this.copyLink(this.actions.viewLink()); },
       help: () => this.openModal('help'),
+      menu: () => this.toMenu(),
       bookmarks: () => this.openModal('bookmarks'),
       toggle: (id) => {
         const s = this.state;
@@ -345,27 +391,27 @@ export class UI {
       trapTab(e, this.dialogs[this.modal]);
     });
 
-    this.hint = h('div', { class: 'hv-hint hv-glass', role: 'note' },
-      h('div', { class: 'hv-hint-title' }, 'Кликните, чтобы начать полёт'),
-      h('dl', { class: 'hv-keys hv-hint-keys' },
-        ...HINT_KEYS.flatMap((k) => [h('dt', null, kbds(k.keys, k.chord)), h('dd', null, k.text)])),
-      h('div', { class: 'hv-hint-help' },
-        h('kbd', { class: 'hv-kbd' }, 'G'), ' — экскурсии с автопилотом · ', h('kbd', { class: 'hv-kbd' }, 'K'), ' — квиз · ',
-        h('kbd', { class: 'hv-kbd' }, 'H'), ' — справка'),
+    // one line at the bottom edge: the keys until the first flight, then — whenever the mouse is free — how to go on
+    const hintItem = (caps: DocumentFragment, text: string) => h('span', { class: 'hv-hint-item' }, caps, text);
+    this.hint = h('div', { class: 'hv-hint is-off', role: 'note' },
+      h('div', { class: 'hv-hint-row hv-hint-fly' },
+        hintItem(kbds(['Мышь']), 'обзор'),
+        ...HINT_KEYS.map((k) => hintItem(kbds(k.keys, k.chord), k.text))),
+      h('div', { class: 'hv-hint-row hv-hint-pause' },
+        h('span', { class: 'hv-hint-title' }, 'Кликните по сцене, чтобы лететь'),
+        hintItem(kbds(['G']), 'экскурсии'), hintItem(kbds(['K']), 'квиз'), hintItem(kbds(['H']), 'справка')),
     );
     // touch screens: no click needed — the gestures, once, until the first touch flight
-    this.hintTouch = h('div', { class: 'hv-hint hv-hint-t hv-glass', role: 'note', hidden: true },
-      h('div', { class: 'hv-hint-title' }, 'Управление пальцами'),
-      h('dl', { class: 'hv-keys hv-hint-keys' },
-        ...TOUCH_HINT_KEYS.flatMap((k) => [h('dt', null, gestureCaps(k.keys)), h('dd', null, k.text)])),
-      h('div', { class: 'hv-hint-help' }, '«Экскурсии» — автопилот · «Квиз» · «…» — ещё и справка'),
+    this.hintTouch = h('div', { class: 'hv-hint hv-hint-t is-off', role: 'note' },
+      h('div', { class: 'hv-hint-row' },
+        ...TOUCH_HINT_KEYS.map((k) => hintItem(gestureCaps(k.keys), k.text))),
     );
 
     const tool = (id: ToolId, ic: IconName, label: string, key: string, fn: () => void) => {
       const b = h('button', {
-        class: 'hv-tool', type: 'button', 'aria-label': `${label} (${key})`, title: `${label} — ${key}`, onclick: fn,
+        class: 'hv-tool', type: 'button', 'aria-label': `${label} (${key})`, onclick: fn,
         'data-label': label, 'data-key': key,
-      }, icon(ic, 18), h('span', { class: 'hv-tool-label' }, label));
+      }, icon(ic, 19), tip(label, key === '…' ? undefined : key));
       this.toolBtns[id] = b;
       return b;
     };
@@ -387,11 +433,10 @@ export class UI {
     this.toolBtns.more.classList.add('hv-tool-touch');
     this.toolBtns.bookmarks.classList.add('hv-tool-narrow');
     this.toolBtns.more.setAttribute('aria-label', 'Ещё: назад, обзор, рентген, сквозь стены, фонарик, физиология, мини-карта, ссылка, справка');
-    this.toolBtns.more.title = 'Ещё';
 
     for (const el of [
-      this.touchPad.el, this.hud.el, this.toolbar, this.crosshair, this.hint, this.hintTouch, this.info.el, this.minimap.el, this.tourBar.el,
-      this.quizBar.el, this.toasts.el, this.layer, this.loading.el, this.fadeEl,
+      this.touchPad.el, this.hud.el, this.toolbar, this.crosshair, this.hint, this.hintTouch, this.info.el, this.minimap.el,
+      this.place.el, this.tourBar.el, this.quizBar.el, this.title.el, this.toasts.el, this.layer, this.fade.el,
     ]) {
       root.appendChild(el);
       this.owned.push(el);
@@ -431,7 +476,7 @@ export class UI {
           if (this.infoOpen) this.renderInfo();
           break;
         case 'quality': case 'xray': case 'collision': case 'autoScale': case 'headlamp': case 'layers': case 'narration':
-        case 'physio': case 'physioSpeed':
+        case 'stats': case 'physio': case 'physioSpeed':
           this.hud.renderModes();
           this.settings.sync();
           if (this.modal === 'more') this.morePanel.sync();
@@ -439,7 +484,6 @@ export class UI {
         case 'flying':
           // flying again: a structure pinned to the card (quiz review) gives way to «где я»
           if (this.state.flying && this.pinned) { this.pinned = null; if (this.infoOpen) this.renderInfo(); }
-          if (this.state.flying && this.touchMode) this.touchHintDone = true;
           this.refresh();
           break;
         default:
@@ -476,7 +520,6 @@ export class UI {
       const { label, key } = b.dataset;
       if (!label || b === this.toolBtns.more) continue;
       b.setAttribute('aria-label', touchOnly ? label : `${label} (${key})`);
-      b.title = touchOnly ? label : `${label} — ${key}`;
     }
     if (touch === this.touchMode && this.root.classList.contains('hv-touch') === touch) return;
     this.touchMode = touch;
@@ -491,12 +534,87 @@ export class UI {
     if (this.modal === 'more') this.closeModal(); else this.openModal('more');
   }
 
+  /**
+   * The title screen over the live scene (App, before the first frame, unless a link or a tool opened a view):
+   * it holds the camera until the player chooses something.
+   */
+  showTitle(host: TitleHost): void {
+    const nLabels = this.anatomy.labels.filter((l, i) => i > 0 && !!l?.key).length, nPois = this.actions.getPois().length;
+    this.title.setCount(`${formatCount(nLabels)} ${plural(nLabels, 'структура', 'структуры', 'структур')} · ${formatCount(nPois)} ${plural(nPois, 'точка', 'точки', 'точек')} телепорта`);
+    this.title.begin(host);
+  }
+
+  /** The way back to the title is over: the menu comes in. */
+  enterTitle(): void { this.title.enter(0); }
+
+  private toMenu(): void {
+    this.closeModal();
+    this.actions.mainMenu();
+  }
+
+  /** Every frame, after whatever else moves the camera (App.frame). */
+  frame(dt: number): void {
+    this.title.frame(dt);
+  }
+
+  /** A teleport starts: the old place's title goes; the waiting screen gets the destination's name (null: not to be told). */
+  departing(poi: Poi | null): void {
+    this.place.drop();
+    this.pendingPlace = null;
+    this.fade.setPlace(poi && !this.quiz ? { ...(placeWords(poi.name, groupOf(poi)) ?? { kicker: '', name: poi.name }) } : null);
+  }
+
+  /**
+   * Arrival by teleport: the place's name as a title, once `ready` says that the picture is no longer coarse;
+   * as a toast where a bar or a panel has the word, and for points that are a view rather than a place.
+   */
+  arrived(poi: Poi, ready: () => boolean = () => true): void {
+    if (this.tour || this.quiz || this.modal || this.infoOpen || !placeWords(poi.name, '')) { this.toast(poi.name); return; }
+    this.pendingPlace = { poi, ready, since: performance.now() };
+    // (the hollow around the point is not a second title)
+    this.placeGate.arrive(performance.now() / 1000);
+    this.announceArrival();
+  }
+
+  private announceArrival(): void {
+    const w = this.pendingPlace;
+    if (!w) return;
+    const waited = performance.now() - w.since;
+    if (!w.ready() && waited < PLACE_WAIT_MS) return;
+    this.pendingPlace = null;
+    if (waited >= PLACE_WAIT_MS || this.tour || this.quiz || this.modal || this.infoOpen) { this.toast(w.poi.name); return; }
+    const r = describeRegion(this.state.region, false, null);
+    const sys = this.state.region.where !== 'outside' ? r.label?.system : undefined;
+    this.place.show(placeWords(w.poi.name, groupOf(w.poi) || systemName(sys))!, systemColor(sys));
+    this.placeGate.arrive(performance.now() / 1000);
+  }
+
+  /** Entering another hollow of the body (a chamber, a vessel, a bronchus…): its name, large, for a moment. */
+  private announcePlace(): void {
+    const r = this.state.region;
+    const quiet = this.modal !== null || this.tour !== null || this.quiz !== null || this.infoOpen || this.title.on || this.loading.visible
+      || this.fade.dark || this.pendingPlace !== null;
+    const name = r.where === 'lumen' ? r.label?.name?.trim() || null : null;
+    const show = this.placeGate.step(performance.now() / 1000, name, quiet);
+    if (!show) return;
+    const sys = r.label?.system;
+    this.place.show(placeWords(show, systemName(sys)) ?? { kicker: systemName(sys), name: show, sub: '' }, systemColor(sys));
+  }
+
   /** Called ~10×/s with live info; also read `state` for region, scale, speed, toggles. */
   update(info: HudInfo): void {
     if (this.disposed) return;
     this.hud.update(info);
     const p = info.position;
     if (!p) return;
+    this.announceArrival();
+    this.announcePlace();
+    // the first flight: the key hint fades
+    if (!this.flown && this.state.flying && this.state.speed > this.state.effectiveScale * 0.08) {
+      this.flown = true;
+      if (this.touchMode) this.touchHintDone = true;
+      this.refresh();
+    }
     const far = isFarFromBody(distanceToBody(p), this.far);
     if (far !== this.far) {
       this.far = far;
@@ -534,16 +652,9 @@ export class UI {
 
   /**
    * 0 = transparent, 1 = black (teleport transitions). `progress` (0…1) is given while the screen
-   * stays black waiting for the destination to be built: a thin bar appears after 0.4 s of waiting.
+   * stays dark waiting for the destination to be built: after a moment it says what it waits for (wait.ts).
    */
-  setFade(a: number, progress?: number): void {
-    const v = Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 0;
-    this.fadeEl.style.opacity = v.toFixed(3);
-    this.fadeEl.style.visibility = v > 0.001 ? 'visible' : 'hidden';
-    const wait = progress !== undefined && Number.isFinite(progress);
-    this.fadeEl.classList.toggle('is-waiting', wait);
-    if (wait) this.fadeEl.style.setProperty('--hv-arrival', Math.max(0, Math.min(1, progress)).toFixed(3));
-  }
+  setFade(a: number, progress?: number): void { this.fade.set(a, progress); }
 
   toggleTeleport(): void {
     if (this.modal === 'teleport') this.closeModal(); else this.openModal('teleport');
@@ -604,6 +715,7 @@ export class UI {
   setQuiz(v: QuizView | null): void {
     const was = this.quiz;
     this.quiz = v;
+    if (v) { this.title.leave(); this.place.drop(); this.pendingPlace = null; }
     this.quizBar.render(v);
     this.root.classList.toggle('hv-quizzing', !!v);
     if (!!was !== !!v) this.refresh();
@@ -690,6 +802,7 @@ export class UI {
   setTour(v: TourView | null, route?: () => Vec3[][]): void {
     const was = this.tour;
     this.tour = v;
+    if (v) { this.title.leave(); this.place.drop(); this.pendingPlace = null; }
     this.tourBar.render(v);
     this.root.classList.toggle('hv-touring', !!v);
     this.hud.setTour(v ? (v.phase === 'done' ? 'Экскурсия завершена' : `Экскурсия · остановка ${v.stopNumber} из ${v.stopCount}`) : null);
@@ -759,8 +872,11 @@ export class UI {
     this.quizBar.dispose();
     this.minimap.dispose();
     this.loading.dispose();
+    this.title.dispose();
+    this.fade.dispose();
+    this.place.dispose();
     for (const el of this.owned) el.remove();
-    this.root.classList.remove('hv-flying', 'hv-info-open', 'hv-touring', 'hv-quizzing', 'hv-touch', 'hv-touch-only');
+    this.root.classList.remove('hv-front-on', 'hv-modal-on', 'hv-flying', 'hv-info-open', 'hv-touring', 'hv-quizzing', 'hv-touch', 'hv-touch-only');
     if (this.touchSrc) { this.touchSrc.onView = null; this.touchSrc.onMode = null; }
   }
 
@@ -770,6 +886,7 @@ export class UI {
     if (this.modal === id) return;
     if (this.modal) this.dialogs[this.modal].classList.remove('is-open');
     this.modal = id;
+    this.place.drop();
     // a dialog needs the mouse
     if (document.pointerLockElement) document.exitPointerLock();
     this.layer.classList.add('is-open');
@@ -785,7 +902,7 @@ export class UI {
         requestAnimationFrame(() => this.morePanel.focusFirst());
         break;
       case 'settings':
-        this.settings.sync();
+        this.settings.open();
         requestAnimationFrame(() => this.settings.focusFirst());
         break;
       case 'tours':
@@ -825,28 +942,32 @@ export class UI {
     const a = document.activeElement as HTMLElement | null;
     if (a && this.layer.contains(a)) a.blur();
     this.refresh();
-    if (resume) this.actions.resume();
+    // (over the title screen a dialog closes back to the menu)
+    if (this.title.on) this.title.focus();
+    else if (resume) this.actions.resume();
   }
 
+  /** The loading screen begins to dissolve: the menu comes in over the scene behind it. */
   private onLoaded(): void {
     this.refresh();
-    if (storage.get(HELP_SEEN_KEY) !== '1') {
-      storage.set(HELP_SEEN_KEY, '1');
-      if (!this.modal) this.openModal('help');
-    }
+    this.title.enter(1.5);
   }
 
   /** Visibility of the hint / crosshair / toolbar depending on flying, dialogs and loading. */
   private refresh(): void {
     const flying = this.state.flying;
-    const busy = this.loading.visible;
-    // during a tour / quiz round the bar says what to do; the start hint would cover the view
-    const quiet = flying || this.modal !== null || busy || this.tour !== null || this.quiz !== null;
-    this.hint.hidden = quiet || this.touchMode;
+    // the loading or the title screen has the stage: nothing of the flight's interface
+    const front = this.loading.visible || this.title.onStage;
+    this.root.classList.toggle('hv-front-on', front);
+    this.root.classList.toggle('hv-modal-on', this.modal !== null);
+    // during a tour / quiz round the bar says what to do
+    const quiet = this.modal !== null || front || this.tour !== null || this.quiz !== null;
+    this.hint.classList.toggle('is-off', quiet || this.touchMode || (flying && this.flown));
+    this.hint.dataset.mode = flying ? 'fly' : 'pause';
     // touch flight needs no click: the gestures are explained until the first touch flight
-    this.hintTouch.hidden = quiet || !this.touchMode || this.touchHintDone;
+    this.hintTouch.classList.toggle('is-off', quiet || !this.touchMode || this.touchHintDone);
     this.crosshair.classList.toggle('is-idle', !flying);
-    this.crosshair.hidden = this.modal !== null || busy;
+    this.crosshair.hidden = this.modal !== null || front;
     this.root.classList.toggle('hv-flying', flying);
     for (const id of ['teleport', 'tours', 'quiz', 'bookmarks', 'settings', 'help', 'more'] as const) {
       this.toolBtns[id].setAttribute('aria-expanded', String(this.modal === id));

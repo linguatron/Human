@@ -92,8 +92,8 @@ export const LOWER_CREST_LINE: V3[] = alveolarLine(LOWER_ARCH,
   [0.0008, 0.0007, 0.0004, 0.0001, 0, 0, 0, 0], [0.0013, 0.0012, 0.0007, 0.0002, 0, 0, 0, 0], 1);
 
 /** Incisal edges / cusp tips of the upper teeth and of the lower teeth in occlusion (layout frame, I1 → M3). */
-export const UPPER_TIPS = [1.5525, 1.5533, 1.5532, 1.5540, 1.5547, 1.5553, 1.5555, 1.5557];
-export const LOWER_TIPS_OCC = [1.5545, 1.5550, 1.5543, 1.5551, 1.5556, 1.5562, 1.5565, 1.5567];
+export const UPPER_TIPS = [1.5525, 1.5530, 1.5528, 1.5537, 1.5546, 1.5553, 1.5555, 1.5557];
+export const LOWER_TIPS_OCC = [1.5545, 1.5545, 1.5545, 1.5550, 1.5556, 1.5562, 1.5565, 1.5567];
 
 export const MOUTH = {
   center: HEAD.mouthCenter,

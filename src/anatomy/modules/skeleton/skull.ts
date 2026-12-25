@@ -16,7 +16,8 @@ import type { SdfNode, V3 } from '../../../sdf/types';
 import { frameX, catmullRom, catmullRomRadii, lerp } from '../../../sdf/math';
 import { brainEnvelope, HEAD, FORAMEN_MAGNUM, CORRIDORS, CLEARANCE, mx } from '../../landmarks';
 import { BONE, halfBox, plate, corridorKeepout, add, norm, polyAt } from './util';
-import { UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS, LOWER_CREST_LINE, LOWER_CREST_RS } from '../digestive/layout';
+import { lowerVestibule, upperVestibule } from '../digestive/mouth';
+import { MOUTH, UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS, LOWER_CREST_LINE, LOWER_CREST_RS } from '../digestive/layout';
 import { frontalSinusShape } from '../respiratory/frontalSinus';
 import { OLFACTORY_CLEFT, POSTERIOR_ROOF } from '../respiratory/nose';
 
@@ -100,10 +101,11 @@ export const CRIBRIFORM_Y = 1.6415;
  * them (lower than the roofs: the olfactory fossae; the ethmoid under it is solid) and the inner table
  * behind the frontal sinuses. The cranial cavity (brainEnvelope({ base: true }) + 2 mm) excludes it and
  * the frontal lobes keep 3 mm above it (nervous/brain.ts). The crista galli (cristaGalli()) is not part
- * of the keep-out: it projects into the longitudinal fissure between the gyri recti.
+ * of the keep-out: it projects into the longitudinal fissure between the gyri recti. `k` blends the parts into
+ * each other (a little larger there): the frontal lobes, which take its shape, get no ridges between them.
  */
-export function anteriorFossaKeepout(): SdfNode {
-  return S.union(
+export function anteriorFossaKeepout(k = 0): SdfNode {
+  return S.smooth(k,
     S.offset(orbitCavity(1), ORBITAL_PLATE),
     S.offset(orbitCavity(-1), ORBITAL_PLATE),
     // cribriform plate and ethmoid between the orbits (its top: the olfactory fossae)
@@ -363,11 +365,19 @@ function carve(): SdfNode {
   return S.union(cavity, orbits, optic, aperture, nasal, foramen, jug, sella, chiasm, vagal, fossae, corr);
 }
 
+/** How far the jaws stay behind the mucosa of the mouth and the surface of the gums (m). */
+const BONE_BEHIND_MUCOSA = 0.0005;
+/** Parts of the oral cavity (layout frame) grown by it, in place: what the jaws are cut by. */
+const behindMucosa = (parts: SdfNode[]) => S.translate(S.offset(S.union(...parts), BONE_BEHIND_MUCOSA), [0, ORAL_LIFT, 0]);
+
 export function skull(): SdfNode {
   const mass = S.union(
     S.smooth(0.0035, vault(), S.bilateral(faceHalf()), faceMid()),
   );
-  return S.union(S.subtract(mass, carve()), condyles(), vomer(), choanalSill());
+  // the alveolar process keeps behind the mucosa of the upper vestibule (as the mandible below does)
+  const crestIn = S.tube(catmullRom(UPPER_ALVEOLAR, 3), catmullRomRadii(UPPER_ALVEOLAR_RS, 3).map((r) => r + 0.0010 - BONE_BEHIND_MUCOSA));
+  const cut = S.subtract(S.bilateral(behindMucosa(upperVestibule())), S.union(crestIn, S.mirrorX(crestIn)));
+  return S.union(S.subtract(S.subtract(mass, carve()), S.tag(cut, BONE, 'skel_maxilla'), 0.0008), condyles(), vomer(), choanalSill());
 }
 
 // ───────────────────────── mandible ─────────────────────────
@@ -432,7 +442,15 @@ export function mandible(): SdfNode {
   );
   // point B: the shallow concavity of the symphysis below the incisor roots, above the chin
   const B = S.ellipsoid([0, 1.5460, 0.0860], [0.0150, 0.0052, 0.0065], T);
-  return S.subtract(S.smooth(0.003, half, S.mirrorX(half)), B, 0.003);
+  // both sides under the teeth keep behind the mucosa of the mouth's floor and of the lower vestibule: the bone reached
+  // up to 1.3 mm into the cavity, was carved by it to the gum's own surface and showed as a pale rim along the gum.
+  // The crest stays whole inside the gum (digestive/mouth.ts: 1 mm around it)
+  const crestIn = S.tube(crest, crestR.map((r) => r + 0.0010 - BONE_BEHIND_MUCOSA), T);
+  const fl = MOUTH.floor;
+  const cut = S.subtract(S.union(
+    behindMucosa([S.ellipsoid([0, fl.c[1], fl.c[2] - 0.001], fl.r)]), S.bilateral(behindMucosa(lowerVestibule())),
+  ), S.union(crestIn, S.mirrorX(crestIn)));
+  return S.subtract(S.subtract(S.smooth(0.003, half, S.mirrorX(half)), B, 0.003), S.tag(cut, BONE, 'skel_mandible'), 0.0008);
 }
 
 // ───────────────────────── hyoid ─────────────────────────

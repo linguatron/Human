@@ -163,12 +163,11 @@ export const SCAN_POI_OVERRIDES: Readonly<Record<string, { pos: number[]; look: 
   // ragged white bits (the nasal sclera seen past them).
   //  - eye_tour_outside: W's pose (pos 41.96, 1617.21, 104.42 mm; look 29.86, 1613.37, 94.36 mm) pulled back
   //    1.5× along the view line, to 24 mm: the whole lid fissure with the brow's shadow.
-  //  - eye_tour_cornea: W put the camera at the lateral canthus, the corneal dome in profile above the ragged
-  //    upper lid margin; farther back the lids hide the dome. 0.8 mm nearer the axis and 4 mm forward (pos
-  //    40.30, 1613.11, 97.50 → 39.50, 1613.11, 101.50 mm), same look point: the dome shows as a glassy
-  //    bulge at the iris' nasal edge over a clean lower lid.
+  //  - eye_tour_cornea: from the temple, level with the lids and nearly square to the line of sight (some 72
+  //    degrees off it), 17 mm from the cornea: the dome stands in profile before the iris like a watch glass, the
+  //    clear gap of the anterior chamber behind it.
   eye_tour_outside: { pos: [0.04801, 1.61913, 0.10945], look: [0.02986, 1.61337, 0.09436] },
-  eye_tour_cornea: { pos: [0.0395, 1.61311, 0.1015], look: [0.0288, 1.61246, 0.09489] },
+  eye_tour_cornea: { pos: [0.04846, 1.61314, 0.10217], look: [0.03226, 1.61434, 0.09717] },
 };
 
 /**

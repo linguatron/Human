@@ -10,7 +10,7 @@ import {
 } from '../src/render/output';
 import { installOutput } from '../src/render/renderer';
 import { depthStats, ExposureMeter, METER, meterPush } from '../src/render/exposureMeter';
-import { bindLightUniforms, LIGHT_REACH, LIGHT_SOFT, LIGHTS_PARS_SCALE_FREE } from '../src/render/shaderUtil';
+import { bindLightUniforms, LIGHT_OPEN, LIGHT_REACH, LIGHT_SOFT, LIGHTS_PARS_SCALE_FREE } from '../src/render/shaderUtil';
 import { Lighting, LIGHT } from '../src/render/lighting';
 import { bakeNoiseSlice, GRAD_N, gradientTable, noised, NOISE_P, NOISE_SIZE, pcg3d } from '../src/render/precision';
 import { TISSUE_FRAG_PARS } from '../src/render/tissueShader';
@@ -223,6 +223,7 @@ describe('lamp reach in large cavities', () => {
     const u: Record<string, { value: unknown }> = {};
     bindLightUniforms(u);
     expect(u.uTsReach).toBe(LIGHT_REACH);
+    expect(u.uTsAhead).toBe(LIGHT_OPEN);
     expect(u.uTsLightSoft).toBe(LIGHT_SOFT);
     const m = createMicroMaterial(false);
     const lib = THREE.ShaderLib.standard;

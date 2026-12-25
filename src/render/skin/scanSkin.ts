@@ -33,6 +33,10 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { SkinMaps, TissueMaterials } from '../materials';
 import { getActiveRenderer } from '../renderer';
+import { createEyeballs, type Eyeballs } from './eyeballs';
+import { EYE_LOOK_UNIFORMS } from '../eyeLook';
+import { createFur, headSurface, type FurSurface } from './fur';
+import { hairField, hairFieldTexture, sewHairField, type HairField } from './hairField';
 
 export type SkinStatus = 'off' | 'loading' | 'ready' | 'failed';
 
@@ -72,6 +76,8 @@ export interface SkinCluster {
 export interface SkinAsset {
   clusters: SkinCluster[];
   maps: SkinMaps;
+  /** Which way the painted hair runs (manifest sets). */
+  hair?: HairField | null;
 }
 
 /** The scan skin is the default body; `?skin=procedural` shows the old procedural body instead. */
@@ -118,7 +124,10 @@ interface ManifestTier {
  */
 export const MASK_FEATHER = 1.25;
 
-/** Separable Gaussian (sigma in texels, clamped edges) of a w × h float field, in place. */
+/** Lets the page draw and answer between two pieces of work (the skin is prepared on the main thread while it loads). */
+const breathe = (): Promise<void> => new Promise((r) => setTimeout(r));
+
+/** Separable Gaussian (sigma in texels, clamped edges) of a w × h float field, in place; worked out only where the field changes. */
 function blurField(a: Float32Array, w: number, h: number, sigma: number): void {
   const r = Math.ceil(3 * sigma);
   const k = new Float32Array(2 * r + 1);
@@ -126,39 +135,39 @@ function blurField(a: Float32Array, w: number, h: number, sigma: number): void {
   for (let i = -r; i <= r; i++) sum += k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma));
   for (let i = 0; i < k.length; i++) k[i] /= sum;
   const line = new Float32Array(Math.max(w, h));
-  for (let y = 0; y < h; y++) {
-    const o = y * w;
-    for (let x = 0; x < w; x++) line[x] = a[o + x];
-    for (let x = 0; x < w; x++) {
+  for (const [lines, n, step, next] of [[h, w, 1, w], [w, h, w, 1]] as const) for (let l = 0; l < lines; l++) {
+    const o = l * next;
+    for (let i = 0; i < n; i++) line[i] = a[o + i * step];
+    // `same`: how many equal values end at i + r (a mask is flat but for the borders of its classes)
+    let same = r + 1;
+    for (let i = 1; i < r; i++) same = line[i] === line[i - 1] ? same + 1 : 1;
+    for (let i = 0; i < n; i++) {
+      const e = i + r;
+      same = e >= n || line[e] === line[e - 1] ? same + 1 : 1;
+      if (same > 2 * r) continue;
       let acc = 0;
-      for (let i = -r; i <= r; i++) acc += k[i + r] * line[Math.min(w - 1, Math.max(0, x + i))];
-      a[o + x] = acc;
-    }
-  }
-  for (let x = 0; x < w; x++) {
-    for (let y = 0; y < h; y++) line[y] = a[y * w + x];
-    for (let y = 0; y < h; y++) {
-      let acc = 0;
-      for (let i = -r; i <= r; i++) acc += k[i + r] * line[Math.min(h - 1, Math.max(0, y + i))];
-      a[y * w + x] = acc;
+      for (let q = -r; q <= r; q++) acc += k[q + r] * line[Math.min(n - 1, Math.max(0, i + q))];
+      a[o + i * step] = acc;
     }
   }
 }
 
 /**
  * The class mask of the manifest sets (R8 grey, value = 32 × class: 0 skin, 1 lips, 2 hair, 3 briefs,
- * 4 nails, 5 eye, 6 brows) as the material's mask (skinGlsl.ts: r skin, g lips, b eye, matte = none of them),
- * feathered inside each class (MASK_FEATHER; 0: the hard per-texel classes) and linearly filtered.
+ * 4 nails, 5 eye, 6 brows) as the material's mask (skinGlsl.ts: r skin, g lips, b eye, matte = none of them;
+ * a: hair and brows among the matte ones, drawn as strands), feathered inside each class (MASK_FEATHER; 0: the
+ * hard per-texel classes) and linearly filtered.
  */
 export function maskFromClasses(grey: Uint8ClampedArray | Uint8Array, w: number, h: number, stride = 4, feather = MASK_FEATHER): THREE.DataTexture {
   const n = w * h;
-  // lips, eye, matte (hair, briefs, nails, brows); skin = the rest
-  const ind = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+  // lips, eye, matte (hair, briefs, nails, brows), of it hair and brows; skin = the rest
+  const ind = [new Float32Array(n), new Float32Array(n), new Float32Array(n), new Float32Array(n)];
   for (let i = 0; i < n; i++) {
     const c = Math.round(grey[i * stride] / 32);
     if (c === 1) ind[0][i] = 1;
     else if (c === 5) ind[1][i] = 1;
     else if (c !== 0) ind[2][i] = 1;
+    if (c === 2 || c === 6) ind[3][i] = 1;
   }
   if (feather > 0) {
     for (const a of ind) {
@@ -175,7 +184,7 @@ export function maskFromClasses(grey: Uint8ClampedArray | Uint8Array, w: number,
     out[i * 4] = Math.max(0, 255 - l - e - m);
     out[i * 4 + 1] = l;
     out[i * 4 + 2] = e;
-    out[i * 4 + 3] = 255;
+    out[i * 4 + 3] = Math.round(ind[3][i] * 255);
   }
   const t = new THREE.DataTexture(out, w, h, THREE.RGBAFormat);
   t.colorSpace = THREE.NoColorSpace;
@@ -213,6 +222,21 @@ async function maskTexture(url: string): Promise<THREE.DataTexture> {
   return maskFromClasses(g.getImageData(0, 0, b.width, b.height).data, b.width, b.height);
 }
 
+/** The direction field of the painted hair (null: no hair class, or no canvas to read the colours with). */
+function hairOf(map: THREE.Texture, mask: THREE.DataTexture | null): HairField | null {
+  try {
+    const m = mask?.image as { data: Uint8Array; width: number; height: number } | undefined;
+    if (!m?.data) return null;
+    const W = 1024, c = new OffscreenCanvas(W, W), g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(map.image as ImageBitmap, 0, 0, W, W);
+    const at = (i: number) => Math.floor((((i % W) + 0.5) * m.width) / W) + m.width * Math.floor(((Math.floor(i / W) + 0.5) * m.height) / W);
+    return hairField(g.getImageData(0, 0, W, W).data, W, (i) => m.data[4 * at(i) + 3] / 255);
+  } catch (e) {
+    console.warn('[skin] no direction field for the hair:', e);
+    return null;
+  }
+}
+
 /**
  * Load a tier of a skin manifest set (skin_assets/glb_v2: meshopt GLBs without images, the maps as files
  * beside them): the GLB's clusters and the tier's colour / normal / ORM / class-mask textures.
@@ -235,7 +259,12 @@ export async function loadSkinManifest(url: string, tier: SkinTier): Promise<Ski
   // (the normal maps are baked against the GLB's vertex tangents and decoded with them; without tangents
   // the derivative frame of the same UVs, whose bitangent is flipped for glTF's v-down UVs: see extractSkin)
   const tangents = asset.clusters.every((c) => !!c.geometry.getAttribute('tangent'));
-  return { clusters: asset.clusters, maps: { map, normalMap, normalScale: new THREE.Vector2(1, tangents ? 1 : -1), tangents, roughnessMap, mask } };
+  await breathe();
+  const hair = hairOf(map, mask);
+  await breathe();
+  if (hair) sewHairField(hair, asset.clusters);
+  await breathe();
+  return { clusters: asset.clusters, maps: { map, normalMap, normalScale: new THREE.Vector2(1, tangents ? 1 : -1), tangents, roughnessMap, mask }, hair };
 }
 
 function translationOnly(m: THREE.Matrix4): boolean {
@@ -372,6 +401,12 @@ export class ScanSkin {
   /** Last frame's skin could be drawn (ready, body layer shown): a swap from there is a handover. */
   private couldDraw = false;
   private order = SKIN_ORDER_OPAQUE;
+  /** Lashes, brows and loose strands of hair (fur.ts); not in X-ray. */
+  private fur: THREE.Mesh | null = null;
+  /** The eyeballs behind the lid fissures (eyeballs.ts); not in X-ray. */
+  private eyes: Eyeballs | null = null;
+  /** Stands in for the mouth behind the parted lips (plugMouth); not in X-ray. */
+  private plug: THREE.Mesh | null = null;
 
   constructor(private readonly materials: TissueMaterials) {
     this.group.name = 'scan-skin';
@@ -379,9 +414,32 @@ export class ScanSkin {
     this.ready = new Promise((r) => (this.settle = r));
   }
 
-  /** Meshes for decoded clusters (one shared material: TissueMaterials.createSkin). */
+  /** Meshes for decoded clusters (one shared material: TissueMaterials.createSkin), the hairs and the eyes. */
   build(asset: SkinAsset): void {
+    for (const step of this.steps(asset)) step();
+  }
+
+  /** The pieces of build(): load() lets the page breathe between them. */
+  private steps(asset: SkinAsset): (() => void)[] {
+    let head: FurSurface | null = null;
+    return [
+      () => this.buildClusters(asset),
+      () => { head = headSurface(asset.clusters, asset.maps.mask, asset.hair); },
+      () => {
+        if (asset.hair) EYE_LOOK_UNIFORMS.uTsHairDir.value = hairFieldTexture(asset.hair);
+        this.fur = createFur(head!);
+        if (this.fur) this.group.add(this.fur);
+      },
+      () => {
+        this.eyes = createEyeballs(head!, this.materials.skin!);
+        if (this.eyes) this.group.add(...this.eyes.meshes);
+      },
+    ];
+  }
+
+  private buildClusters(asset: SkinAsset): void {
     const m = this.materials.createSkin(asset.maps);
+    m.sheen = 0; // (the skin's own light response has the down on it: skinGlsl.ts tsSkinDirect)
     for (const c of asset.clusters) {
       const g = c.geometry;
       g.computeBoundingSphere();
@@ -395,6 +453,23 @@ export class ScanSkin {
       this.group.add(mesh);
       this.meshes.push(mesh);
     }
+  }
+
+  /**
+   * A dark body behind the parted lips (`at`: their middle) until `built`: before the walls of the mouth are there,
+   * the studio behind the head showed between the lips as a blue slit.
+   */
+  plugMouth(at: readonly [number, number, number], built: Promise<unknown>): void {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ name: 'scan-skin:mouth', color: 0x160706 }));
+    m.scale.set(0.03, 0.014, 0.02);
+    m.position.set(at[0], at[1], at[2] - 0.03);
+    this.group.add((this.plug = m));
+    void built.then(() => {
+      m.removeFromParent();
+      m.geometry.dispose();
+      m.material.dispose();
+      this.plug = null;
+    });
   }
 
   /** Load the asset, upload its textures and compile its programs (never throws). */
@@ -411,7 +486,7 @@ export class ScanSkin {
           r.initTexture(t);
         }
       }
-      this.build(asset);
+      for (const step of this.steps(asset)) { step(); await breathe(); }
       await this.materials.warmSkin(camera);
       this.status = 'ready';
     } catch (e) {
@@ -426,6 +501,7 @@ export class ScanSkin {
     this.error = String((e as Error)?.message ?? e);
     console.warn('[skin] the scan skin is unavailable, the procedural skin stays:', e);
     for (const m of this.meshes) m.geometry.dispose();
+    this.dropFur();
     this.group.clear();
     this.meshes.length = 0;
   }
@@ -457,13 +533,30 @@ export class ScanSkin {
   /** Render order for the material's current transparency (call right before rendering). */
   syncOrder(): void {
     const o = this.materials.skin?.transparent ? SKIN_ORDER_XRAY : SKIN_ORDER_OPAQUE;
+    // the hairs and the eyeballs dissolve with the skin (without them the sockets showed dark pink for a moment)
+    const x = this.materials.xray;
+    if (this.plug) this.plug.visible = x === 0;
+    // (translucent, they are drawn with the skin or after it: before it, the skin's depth prepass would hide the glass)
+    if (this.fur) { this.fur.visible = x < 1; this.fur.renderOrder = Math.max(1.5, o + 0.2); (this.fur.material as THREE.ShaderMaterial).uniforms.uFade.value = 1 - x; }
+    this.eyes?.setVisible(x < 1, o);
     if (o === this.order) return;
     this.order = o;
     for (const m of this.meshes) m.renderOrder = o;
   }
 
+  private dropFur(): void {
+    this.fur?.geometry.dispose();
+    (this.fur?.material as THREE.Material | undefined)?.dispose();
+    this.fur = null;
+    this.eyes?.dispose();
+    this.eyes = null;
+    EYE_LOOK_UNIFORMS.uTsHairDir.value?.dispose();
+    EYE_LOOK_UNIFORMS.uTsHairDir.value = null;
+  }
+
   dispose(): void {
     for (const m of this.meshes) m.geometry.dispose();
+    this.dropFur();
     const s = this.materials.skin;
     for (const t of [s?.map, s?.normalMap, s?.roughnessMap, this.materials.skinU.uTsSkinMask.value]) t?.dispose();
     this.group.removeFromParent();

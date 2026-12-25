@@ -22,6 +22,8 @@ import { gridDist, gridOf } from './grid';
 import { warpMapOf } from './restMap';
 
 export const CH = 6;
+/** Floats per tissue of the colour variation table (Anatomy.tissueVary): r, g, b ratio, 1 / size, amount. */
+export const VARY = 5;
 
 /** Point / value arrays of the batch evaluators: float32, or float64 below a warp (see the module doc). */
 export type FArr = Float32Array | Float64Array;
@@ -146,7 +148,7 @@ export class BatchEvaluator {
         const lim = Math.abs(amp) * 4 + 1e-9;
         for (let i = 0; i < cnt; i++) {
           if (Math.abs(out[i]) > lim) continue;
-          out[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed);
+          out[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed, out[i], amp);
         }
         return;
       }
@@ -312,11 +314,20 @@ export class BatchEvaluator {
       }
       case 'disp': {
         this.mat(n.ch, X, Y, Z, cnt, outD, outC, outT, outF);
-        const { fn, amp, freq, axis, seed } = n;
+        const { fn, amp, freq, axis, seed, sid } = n;
         const lim = Math.abs(amp) * 4 + 1e-9;
+        const tc = this.tissueChannels, so = sid === undefined ? 0 : sid * CH;
         for (let i = 0; i < cnt; i++) {
           if (Math.abs(outD[i]) > lim) continue;
-          outD[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed);
+          const v = amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed, outD[i], amp);
+          outD[i] -= v;
+          // the displaced surface sinks into the tissue of the grooves (full at a depth of 1 / freq)
+          if (sid !== undefined && v < 0) {
+            let t = -v * freq;
+            t = t > 1 ? 1 : t * t * (3 - 2 * t);
+            const j = i * CH;
+            for (let q = 0; q < CH; q++) outC[j + q] += (tc[so + q] - outC[j + q]) * t;
+          }
         }
         return;
       }

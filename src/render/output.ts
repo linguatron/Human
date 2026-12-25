@@ -37,12 +37,17 @@
  * drawn): the exposure meter reads it back with its rows (non-blocking) and the lamp's reach follows
  * the size of the cavity in view (Lighting, LIGHT.reach*).
  *
+ * Finishing (post.ts, `output.post`): occlusion, key-light shadow and the studio floor go over the scene before the
+ * TAA resolve, bloom and tone after it, on the way to the canvas. Without Lighting (tests, tools) and without
+ * renderable float targets the scene goes to the canvas as it is.
+ *
  * Installed by createRenderer as the renderer's `render` for scenes drawn into the canvas, so
  * callers and diagnostics that call `renderer.render(scene, camera)` get the real frame; renders
  * into other targets pass through. `onOutput` callbacks run once per frame right after the frame
  * reached the canvas (canvas bound): the exposure meter captures there.
  */
 import * as THREE from 'three';
+import { PostFx } from './post';
 
 export const AA_MODES = ['msaa', 'fxaa', 'taa'] as const;
 export type AaMode = (typeof AA_MODES)[number];
@@ -292,6 +297,10 @@ export class FrameOutput {
   private busy = false;
   // ── TAA state ──
   private readonly taaQuad: Quad;
+  /** Occlusion, shadow, floor, bloom, tone (post.ts). */
+  readonly post: PostFx;
+  /** FXAA behind the finishing pass needs one more target. */
+  private finished: THREE.WebGLRenderTarget | null = null;
   /** Ping-pong history targets (rgb + log₂ distance). */
   private hist: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] | null = null;
   private histIdx = 0;
@@ -333,6 +342,7 @@ export class FrameOutput {
     this.depthGrid = new THREE.WebGLRenderTarget(DEPTH_GRID_W, DEPTH_GRID_H, { depthBuffer: false, stencilBuffer: false });
     this.depthGrid.texture.name = 'output:depth-grid';
     this.depthGrid.texture.generateMipmaps = false;
+    this.post = new PostFx(renderer, renderFn);
   }
 
   /** Path asked for by the quality preset (Lighting, every frame); `force` wins. */
@@ -461,20 +471,33 @@ export class FrameOutput {
         this.depthGridValid = true;
       }
       let src = t.texture;
-      if (mode === 'taa' && persp) src = this.resolveTaa(t, persp);
-      r.setRenderTarget(null);
-      const q = mode === 'fxaa' ? this.fxaa : this.copy;
-      q.material.uniforms.tSrc.value = src;
-      if (q === this.fxaa) (q.material.uniforms.uInv.value as THREE.Vector2).set(1 / t.width, 1 / t.height);
-      this.renderFn(q, this.quadCam);
+      const post = persp !== null && this.post.active();
+      if (post) src = this.post.shade(t, persp, mode === 'taa' ? (this.jitterIdx % 8) * 0.618034 : 0).texture;
+      if (mode === 'taa' && persp) src = this.resolveTaa(t, persp, src);
+      const toFxaa = post && mode === 'fxaa';
+      if (post) this.post.finish(src, toFxaa ? this.finishedTarget(t.width, t.height) : null, mode === 'taa');
+      if (toFxaa) src = this.finished!.texture;
+      if (!post || toFxaa) {
+        r.setRenderTarget(null);
+        const q = mode === 'fxaa' ? this.fxaa : this.copy;
+        q.material.uniforms.tSrc.value = src;
+        if (q === this.fxaa) (q.material.uniforms.uInv.value as THREE.Vector2).set(1 / t.width, 1 / t.height);
+        this.renderFn(q, this.quadCam);
+      }
       for (const f of this.onOutput) f(this);
     } finally {
       this.busy = false;
     }
   }
 
-  /** TAA resolve of the frame in `t` into the next history target; returns its texture. */
-  private resolveTaa(t: THREE.WebGLRenderTarget, cam: THREE.PerspectiveCamera): THREE.Texture {
+  private finishedTarget(w: number, h: number): THREE.WebGLRenderTarget {
+    if (this.finished && (this.finished.width !== w || this.finished.height !== h)) { this.finished.dispose(); this.finished = null; }
+    this.finished ??= new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, stencilBuffer: false, generateMipmaps: false });
+    return this.finished;
+  }
+
+  /** TAA resolve of the frame in `t` (its colour: `cur`) into the next history target; returns its texture. */
+  private resolveTaa(t: THREE.WebGLRenderTarget, cam: THREE.PerspectiveCamera, cur: THREE.Texture): THREE.Texture {
     const [h0, h1] = this.history(t.width, t.height);
     const src = this.histIdx === 0 ? h0 : h1, dst = this.histIdx === 0 ? h1 : h0;
     const u = this.taaQuad.material.uniforms;
@@ -493,7 +516,7 @@ export class FrameOutput {
     u.uReset.value = reset ? 1 : 0;
     (u.uTaa.value as THREE.Vector4).set(TAA.alpha, TAA.alphaFast, 1 / Math.max(TAA.fastPx, 1e-3), TAA.gamma);
     u.uDepthTol.value = TAA.depthTol;
-    u.tCur.value = t.texture;
+    u.tCur.value = cur;
     u.tDepth.value = t.depthTexture;
     u.tHist.value = src.texture;
     this.renderer.setRenderTarget(dst);
@@ -527,6 +550,8 @@ export class FrameOutput {
     }
     this.depthGrid.dispose();
     this.releaseHistory();
+    this.finished?.dispose();
+    this.post.dispose();
     this.fxaa.geometry.dispose();
     for (const q of [this.fxaa, this.copy, this.depthPass, this.taaQuad]) q.material.dispose();
     this.onOutput.clear();

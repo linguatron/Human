@@ -13,6 +13,16 @@
  * thickness). The carved part b of a subtraction, complements and shells are left exact — inflating
  * them would carve more or move both faces of a shell (shells are widened by thicken.ts).
  *
+ * A tube marked `fine` (the pial vessels, lying on the cortex) is left out of the sign grid at cells larger
+ * than its limit: swollen to a cell they covered half of the brain with red and blue patches while it loaded.
+ *
+ * One solid is carved twice: a strand left free inside a cavity, wall − (cavity − strand) — the tendinous
+ * cords of the heart valves (≈ 0.5 mm). It grows again there, so it is raised like any other (at 0.65 mm
+ * cells the cords broke into a row of bright shards behind the aortic cusps, «Коронарное кровообращение»).
+ * Only slender cones count as strands (STRAND): the tubes and capsules carved twice are ridges and folds
+ * lying on the walls (gastric rugae, tracheal and pectinate ridges, vocal folds) — raised to the size of a
+ * coarse cell they would close the cavity.
+ *
  * The mesher uses the inflated tree only for the SIGN grid (topology, emptiness); vertices are refined
  * onto the un-inflated surface, so a thin structure keeps its real width wherever it is within reach
  * of the vertex (≤ 1 cell — always the case, since inflation adds at most R). Materials come from the
@@ -63,7 +73,8 @@ export function inflatePrim(p: CPrim, R: number): CPrim | null {
       q = { ...base, r: [Math.max(p.r[0], R), Math.max(p.r[1], R), Math.max(p.r[2], R)] } as CPrim;
       break;
     case 'cone':
-      q = { ...base, ra: Math.max(p.ra, R), rb: Math.max(p.rb, R) } as CPrim;
+      // (strands of a fan only as far as their neighbours leave room: raised in full they closed into webs)
+      q = { ...base, ra: Math.max(p.ra, Math.min(R, p.room?.[0] ?? R)), rb: Math.max(p.rb, Math.min(R, p.room?.[1] ?? R)) } as CPrim;
       break;
     case 'box':
       q = { ...base, h: [Math.max(p.h[0], R), Math.max(p.h[1], R), Math.max(p.h[2], R)] } as CPrim;
@@ -83,14 +94,22 @@ export function inflatePrim(p: CPrim, R: number): CPrim | null {
     }
     case 'tube': {
       const f = 1 + Math.min(0, p.ringAmp ?? 0);
+      // (a negative radius: nowhere inside)
+      if (p.fine && R > p.fine) { q = { ...base, r: p.r.map(() => -R) } as CPrim; break; }
       const rmin = R / Math.max(f, 0.05);
       q = { ...base, r: p.r.map((r) => Math.max(r, rmin)) } as CPrim;
       break;
     }
     case 'plane': case 'grid': return null;
   }
-  q.bb = primBox(q);
+  q.bb = p.k === 'tube' && p.fine && R > p.fine ? p.bb : primBox(q);
   return q;
+}
+
+/** A cone longer than this many times its larger radius is a free strand (see the header). */
+const STRAND = 12;
+function isStrand(p: CPrim): boolean {
+  return p.k === 'cone' && Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1], p.b[2] - p.a[2]) > STRAND * Math.max(p.ra, p.rb);
 }
 
 const boxUnion = (a: Box, b: Box): Box => [
@@ -112,20 +131,22 @@ function opCopy<T extends COp>(o: T, patch: Partial<T>): T {
  */
 export function inflateThin(root: CNode, R: number): CNode {
   if (!(R > 0)) return root;
-  // acc: sum of the offsets above (an offset wall of a thin lumen tube is r + wall thick)
-  const rec = (n: CNode, acc: number): CNode => {
-    if (isCPrim(n)) return inflatePrim(n, R - acc) ?? n;
+  // acc: sum of the offsets above (an offset wall of a thin lumen tube is r + wall thick); hole: inside a
+  // carved part (the set shrinks where strands grow in it, so its bounds hold); cut: carved twice (strands only)
+  const rec = (n: CNode, acc: number, hole: boolean, cut: boolean): CNode => {
+    if (isCPrim(n)) return hole || (cut && !isStrand(n)) ? n : inflatePrim(n, R - acc) ?? n;
     const o = n as COp;
     switch (o.op) {
       case 'union': case 'inter': {
         let changed = false;
         const ch = o.ch.map((c) => {
-          const t = rec(c, acc);
+          const t = rec(c, acc, hole, cut);
           if (t !== c) changed = true;
           return t;
         });
         if (!changed) return o;
         let bb = o.bb;
+        if (hole) return opCopy(o, { ch } as Partial<typeof o>);
         if (o.op === 'union') for (const c of ch) bb = boxUnion(bb, boxGrow(c.bb, o.k * 0.25));
         else {
           // an intersection grows at most as much as its largest child grew
@@ -138,19 +159,22 @@ export function inflateThin(root: CNode, R: number): CNode {
         return opCopy(o, { ch, bb } as Partial<typeof o>);
       }
       case 'sub': {
-        const a = rec(o.a, acc);
-        if (a === o.a) return o;
+        const a = rec(o.a, acc, hole, cut), b = rec(o.b, acc, !hole, true);
+        if (a === o.a && b === o.b) return o;
+        if (hole || a === o.a) return opCopy(o, { a, b } as Partial<typeof o>);
         const x = o as XSub;
         const grow = x.T && (x.h || x.out) ? x.T : 0;
-        return opCopy(x, { a, bb: boxUnion(o.bb, boxGrow(a.bb, o.k * 0.25 + grow)) } as Partial<XSub>);
+        return opCopy(x, { a, b, bb: boxUnion(o.bb, boxGrow(a.bb, o.k * 0.25 + grow)) } as Partial<XSub>);
       }
       case 'offset': {
-        const ch = rec(o.ch, acc + o.r);
-        return ch === o.ch ? o : opCopy(o, { ch, bb: boxUnion(o.bb, boxGrow(ch.bb, Math.max(o.r, 0))) } as Partial<typeof o>);
+        const ch = rec(o.ch, hole ? acc - o.r : acc + o.r, hole, cut);
+        if (ch === o.ch) return o;
+        return opCopy(o, hole ? { ch } : { ch, bb: boxUnion(o.bb, boxGrow(ch.bb, Math.max(o.r, 0))) } as Partial<typeof o>);
       }
       case 'disp': {
-        const ch = rec(o.ch, acc);
-        return ch === o.ch ? o : opCopy(o, { ch, bb: boxUnion(o.bb, boxGrow(ch.bb, Math.abs(o.amp))) } as Partial<typeof o>);
+        const ch = rec(o.ch, acc, hole, cut);
+        if (ch === o.ch) return o;
+        return opCopy(o, hole ? { ch } : { ch, bb: boxUnion(o.bb, boxGrow(ch.bb, Math.abs(o.amp))) } as Partial<typeof o>);
       }
       case 'shell': case 'neg':
         return o;
@@ -160,10 +184,11 @@ export function inflateThin(root: CNode, R: number): CNode {
         // a P radius R is ≥ R/L in S (L = sup ‖J_M‖, ≈ 1–1.3 over most of the body for the fitted scan
         // map). R/σ (σ = 1/L global, ≈ 1/3) — or even the local L — inflated thin vessels beyond the
         // vertex clamp, and the coarse chunks of every superficial vessel were drawn 2–3 cells thick.
-        const ch = inflateThin(o.ch, R - acc);
-        return ch === o.ch ? o : opCopy(o, { ch, bb: boxUnion(o.bb, warpMapOf(o).toS(ch.bb)) } as Partial<typeof o>);
+        const ch = rec(o.ch, acc, hole, cut);
+        if (ch === o.ch) return o;
+        return opCopy(o, hole ? { ch } : { ch, bb: boxUnion(o.bb, warpMapOf(o).toS(ch.bb)) } as Partial<typeof o>);
       }
     }
   };
-  return rec(root, 0);
+  return rec(root, 0, false, false);
 }

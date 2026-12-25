@@ -256,9 +256,9 @@ describe('skin material in TissueMaterials', () => {
     // X-ray: transparent in the same frame as the body, opaque again after the fade
     tm.setXray(true);
     expect(m.transparent).toBe(true);
-    expect(m.depthWrite).toBe(false);
     let t = 0.1;
     for (let i = 0; i < 30; i++) tm.update(cam, state, (t += 1 / 60));
+    expect(m.depthWrite).toBe(false);
     tm.setXray(false);
     expect(m.transparent).toBe(true);
     for (let i = 0; i < 30; i++) tm.update(cam, state, (t += 1 / 60));

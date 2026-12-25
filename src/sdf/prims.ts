@@ -4,6 +4,7 @@
  */
 import type { CPrim } from './types';
 import { gridDist } from './grid';
+import { foliaCarve, gyriCarve } from './gyri';
 
 // ───────── noise ─────────
 function hash3(ix: number, iy: number, iz: number, seed: number): number {
@@ -33,13 +34,15 @@ export function fbm2(x: number, y: number, z: number, seed = 0): number {
   return 0.67 * vnoise(x, y, z, seed) + 0.33 * vnoise(x * 2.03 + 17.1, y * 2.03 - 3.7, z * 2.03 + 9.2, seed + 1);
 }
 
-/** Displacement value f(p) for a disp node (before multiplying by amp). */
-export function dispValue(fn: string, x: number, y: number, z: number, freq: number, ax: number, ay: number, az: number, seed: number): number {
+/** Displacement value f(p) for a disp node (before multiplying by amp); d = the child's value there ('gyri', 'folia'). */
+export function dispValue(fn: string, x: number, y: number, z: number, freq: number, ax: number, ay: number, az: number, seed: number, d: number, amp: number): number {
   switch (fn) {
     case 'noise': return fbm2(x * freq, y * freq, z * freq, seed);
     case 'ridged': return 1 - 2 * Math.abs(fbm2(x * freq, y * freq, z * freq, seed));
     case 'bumps': return Math.max(0, fbm2(x * freq, y * freq, z * freq, seed));
     case 'waves': return Math.sin((x * ax + y * ay + z * az) * freq + seed);
+    case 'gyri': return -gyriCarve(seed, x, y, z, d, amp, ax) / amp;
+    case 'folia': return -foliaCarve(x, y, z, d, amp, ax) / amp;
     default: return 0;
   }
 }

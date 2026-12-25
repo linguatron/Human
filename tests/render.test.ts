@@ -16,6 +16,7 @@ import { backLightFactor, CAVITY, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT
 import { LAMP_SPEC, LIGHT_SET, LIGHT_SETS, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, setLightSet, wrapDirectionalDirect } from '../src/render/shaderUtil';
 import { BAND_SKIP, skipWeight } from '../src/render/precision';
 import { ExposureMeter, METER, meterStats, meterTarget } from '../src/render/exposureMeter';
+import { XRAY_SKIN } from '../src/render/post';
 import { HEAD as HEAD_P } from '../src/anatomy/landmarks';
 import { landmarksS } from './lib/scan';
 
@@ -126,7 +127,7 @@ describe('tissue shader patch', () => {
     expect(declared(/vec3 nonPerturbedNormal = normal;/)).toBeLessThan(use('tsFn = cross('));
     expect(use('nonPerturbedNormal = normal;\n}')).toBeLessThan(use('tsGv'));
     expect(declared(/float geometryRoughness =/)).toBeLessThan(use('+ geometryRoughness, 1.0 )'));
-    expect(declared(/vec3 clearcoatNormal = nonPerturbedNormal;/)).toBeLessThan(use('clearcoatNormal = normalize( mix'));
+    expect(declared(/vec3 clearcoatNormal = nonPerturbedNormal;/)).toBeLessThan(use('clearcoatNormal = normalize( nonPerturbedNormal'));
   });
 
   it('micro material patch applies', () => {
@@ -270,14 +271,15 @@ describe('TissueMaterials', () => {
     const v0 = body.version;
     tm.setXray(true);
     expect(body.transparent).toBe(true);
-    expect(body.depthWrite).toBe(false);
     expect(body.version).toBeGreaterThan(v0);
     let t = 0;
-    for (let i = 0; i < 30; i++) tm.update(cam, state, (t += 1 / 60));
+    const fade = () => { for (let i = 0; i < 30; i++) tm.update(cam, state, (t += 1 / 60)); };
+    fade();
     expect(tm.xray).toBe(1);
     tm.setXray(false);
     expect(body.transparent).toBe(true); // still fading out
-    for (let i = 0; i < 30; i++) tm.update(cam, state, (t += 1 / 60));
+    expect(body.depthWrite).toBe(false);
+    fade();
     expect(tm.xray).toBe(0);
     expect(body.transparent).toBe(false);
     expect(body.depthWrite).toBe(true);
@@ -763,6 +765,54 @@ describe('cavity occlusion seen from outside', () => {
   });
 });
 
+describe('X-ray fade of the body', () => {
+  it('blends only the nearest surface while fading: a depth prepass once per frame, not in the full X-ray or opaque', () => {
+    const tm = new TissueMaterials(fakeAnatomy), body = tm.layers.body as THREE.MeshPhysicalMaterial, skin = tm.createSkin();
+    const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(), geo = new THREE.BufferGeometry(), state = new AppState();
+    const objs = [body, tm.layers.glass, body, skin].map((m) => new THREE.Mesh(geo, m));
+    const drawn: [THREE.Object3D, THREE.Side][] = [];
+    let frame = 1, t = 0;
+    const renderer = {
+      info: { render: { get frame() { return frame; } } },
+      renderLists: { get: () => ({ transparent: objs.map((m) => ({ object: m, geometry: geo, material: m.material, group: null })) }) },
+      renderBufferDirect: (_c: unknown, _s: unknown, _g: unknown, mat: THREE.Material, obj: THREE.Object3D) => {
+        expect([mat.colorWrite, mat.depthWrite]).toEqual([false, true]);
+        drawn.push([obj, mat.side]);
+      },
+    } as unknown as THREE.WebGLRenderer;
+    const draw = (m: THREE.Material) => {
+      drawn.length = 0;
+      const f = m.onBeforeRender as unknown as (r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) => void;
+      for (let i = 0; i < 2; i++) f.call(m, renderer, scene, cam); // (two chunks of the frame)
+      frame++;
+      return drawn.slice();
+    };
+    const step = (n: number) => { for (let i = 0; i < n; i++) tm.update(cam, state, (t += 1 / 60)); };
+    step(1);
+    expect(draw(body)).toEqual([]); // opaque
+    tm.setXray(true);
+    step(8);
+    expect(tm.xray).toBeGreaterThan(0.2);
+    const both = [[objs[0], THREE.BackSide], [objs[2], THREE.BackSide], [objs[0], THREE.FrontSide], [objs[2], THREE.FrontSide]];
+    expect(draw(body)).toEqual(both);
+    expect(draw(skin)).toEqual([[objs[3], THREE.FrontSide]]);
+    expect([body.side, body.colorWrite, body.depthWrite, skin.colorWrite, skin.depthWrite]).toEqual([THREE.DoubleSide, true, false, true, false]);
+    step(60);
+    expect(draw(body)).toEqual([]); // the full X-ray shows every wall
+    tm.setXray(false);
+    step(1);
+    expect(tm.xray).toBeGreaterThan(XRAY_SKIN);
+    expect(draw(skin)).toEqual([]); // the finishing passes still see the organs (post.ts XRAY_SKIN)
+    expect(draw(body)).toEqual(both); // … and the far walls inside the body do not jump in
+    step(10);
+    expect(tm.xray).toBeLessThan(XRAY_SKIN);
+    expect(draw(body)).toEqual(both);
+    step(60);
+    expect(draw(body)).toEqual([]);
+    tm.dispose();
+  });
+});
+
 describe('glass membranes', () => {
   it('a depth-only twin shares the glass program; the glass layer runs the prepass once per frame', () => {
     const tm = new TissueMaterials(fakeAnatomy);
@@ -905,7 +955,10 @@ describe('endoscope auto-exposure', () => {
   it('meter statistics and correction', () => {
     const px = (vals: number[][]) => new Uint8Array(vals.flatMap((v) => [v[0], v[1], v[2], 255]));
     const dark = meterStats(px(Array.from({ length: 100 }, () => [20, 10, 10])));
-    expect(dark.mean).toBeCloseTo(0.2126 * 20 + 0.7152 * 10 + 0.0722 * 10, 6);
+    // a red pixel reads brighter than its luma (METER.vivid), a grey one exactly as bright
+    const luma = 0.2126 * 20 + 0.7152 * 10 + 0.0722 * 10;
+    expect(dark.mean).toBeCloseTo(luma + METER.vivid * (20 - 1.6 * luma), 6);
+    expect(meterStats(px(Array.from({ length: 100 }, () => [90, 90, 90]))).mean).toBeCloseTo(90, 6);
     expect(dark.high).toBe(20);
     expect(dark.clipped).toBe(0);
     const hot = meterStats(px(Array.from({ length: 100 }, (_, i) => (i < 10 ? [255, 200, 200] : [120, 60, 60]))));

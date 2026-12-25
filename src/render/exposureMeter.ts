@@ -21,6 +21,19 @@
 export const METER = {
   /** Mean sRGB brightness (0…255) of the sampled pixels the lamp aims for. */
   target: 88,
+  /**
+   * A saturated colour reads brighter than its luma (red counts 0.21 there): the excess of its strongest channel
+   * over 1.6 × luma adds this share. By luma alone the lamp drove the red lining of an artery to orange and the
+   * plum one of a vein to hot pink before the frame was "bright enough".
+   */
+  vivid: 0.35,
+  /**
+   * Dark tissue stays darker (the exposure-compensation curve of a camera): beyond a correction of darkFrom the
+   * target falls as correction^-darkKeep. Lit to the same brightness as everything else, the liver turned
+   * terracotta and the myocardium pale red.
+   */
+  darkFrom: 1.4,
+  darkKeep: 0.3,
   /** Exponent from the sRGB ratio to the exposure change (≈ display gamma, partially). */
   gain: 1.6,
   /**
@@ -100,7 +113,7 @@ export const METER = {
 };
 
 export interface MeterSample {
-  /** Mean sRGB luma (0…255). */
+  /** Mean brightness (0…255): sRGB luma, more for a saturated colour (METER.vivid). */
   mean: number;
   /** 95th percentile of the brightest channel (0…255). */
   high: number;
@@ -110,15 +123,16 @@ export interface MeterSample {
 
 const hist = new Uint32Array(256);
 
-/** Statistics of RGBA8 pixels (tests use it directly). */
+/** Statistics of RGBA8 pixels (tests use it directly). `mean` counts a saturated colour as brighter (METER.vivid). */
 export function meterStats(px: Uint8Array, count = px.length >> 2): MeterSample {
   if (!count) return { mean: METER.target, high: METER.highTarget, clipped: 0 };
   hist.fill(0);
   let sum = 0, clipped = 0;
   for (let i = 0; i < count; i++) {
     const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
-    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     const m = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    sum += m > 1.6 * y ? y + METER.vivid * (m - 1.6 * y) : y;
     hist[m]++;
     if (m >= 250) clipped++;
   }
@@ -133,10 +147,15 @@ function smoothstep01(x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** Mean brightness aimed for in a frame rendered with correction `c` (METER.darkFrom). */
+export function meterAim(c: number): number {
+  return METER.target * Math.pow(Math.max(c / METER.darkFrom, 1), -METER.darkKeep);
+}
+
 /** Correction factor a frame measured with `s` asks for, given the correction it was rendered with. */
 export function meterTarget(s: MeterSample, correctionAtCapture: number): number {
   // brighten / darken towards the mean target, but never beyond what keeps the highlights in range
-  const byMean = Math.pow(METER.target / Math.max(s.mean, 1), METER.gain);
+  const byMean = Math.pow(meterAim(correctionAtCapture) / Math.max(s.mean, 1), METER.gain);
   const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
   // one measurement moves at most ~1 stop
   const ratio = Math.min(Math.max(Math.min(byMean, byHigh), 0.5), 2);
@@ -152,7 +171,7 @@ export function meterTarget(s: MeterSample, correctionAtCapture: number): number
  * it settles instead of pumping. The signal (−1…1) grows with the error beyond the band (METER.pushSpan).
  */
 export function meterPush(s: MeterSample, c: number): number {
-  const byMean = Math.pow(METER.target / Math.max(s.mean, 1), METER.gain);
+  const byMean = Math.pow(meterAim(c) / Math.max(s.mean, 1), METER.gain);
   const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
   const span = Math.log(METER.pushSpan);
   if (byMean > 1.15 && (byHigh < byMean * 0.9 || c >= METER.max * 0.97)) return Math.min(1, Math.log(byMean / 1.15) / span);

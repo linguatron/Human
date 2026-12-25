@@ -70,6 +70,7 @@ export function createMesherCore(post: Post, schedule: Schedule): (msg: ToWorker
           msg.tissueChannels, msg.tissuePatterns, msg.minThickness ?? 0, msg.hull ?? null, msg.inflateCells ?? 0, msg.occFields ?? [],
           msg.exposure ?? false,
         );
+        mesher.vary = msg.tissueVary ?? null;
         layers = msg.layers;
         return;
       case 'mesh':

@@ -67,10 +67,11 @@ describe('catalog', () => {
     expect(size('alveoli')).toBeGreaterThan(1.5e-4);
   });
 
-  it('scale visibility window [size/50, size×3]', () => {
+  it('scale visibility window [size/50, size×far]', () => {
     for (const p of PROTOS) {
       expect(scaleVisibility(p, p.size / 50 * 0.99)).toBe(0);
-      expect(scaleVisibility(p, p.size * 3.01)).toBe(0);
+      expect(scaleVisibility(p, p.size * p.far[0] * 0.99)).toBe(1);
+      expect(scaleVisibility(p, p.size * p.far[1] * 1.01)).toBe(0);
       expect(scaleVisibility(p, p.size / 3)).toBe(1);
       // monotonic fade-in at the lower end
       let prev = 0;
@@ -99,11 +100,14 @@ describe('geometries', () => {
       const g = buildMicroGeometry(p.key);
       const pos = g.getAttribute('position'), nor = g.getAttribute('normal'), col = g.getAttribute('color');
       expect(pos.count).toBeGreaterThan(8);
-      expect(pos.count).toBeLessThan(4000);
+      // (the coiled tubules of a nephron are round tubes with dense hairpins; only the nearest few use this level)
+      expect(pos.count).toBeLessThan(p.key === 'nephrons' ? 13000 : 4000);
       expect(nor.count).toBe(pos.count);
       expect(col.count).toBe(pos.count);
       expect(g.index).not.toBeNull();
-      for (let i = 0; i < g.index!.count; i++) expect(g.index!.getX(i)).toBeLessThan(pos.count);
+      let last = 0;
+      for (let i = 0; i < g.index!.count; i++) last = Math.max(last, g.index!.getX(i));
+      expect(last).toBeLessThan(pos.count);
       for (let i = 0; i < pos.count; i++) {
         expect(Number.isFinite(pos.getX(i) + pos.getY(i) + pos.getZ(i))).toBe(true);
         const nl = Math.hypot(nor.getX(i), nor.getY(i), nor.getZ(i));
@@ -112,10 +116,11 @@ describe('geometries', () => {
       }
       g.computeBoundingBox();
       const s = g.boundingBox!.getSize(new THREE.Vector3());
-      // unit geometry: ~1 in the main dimension (fibres are long along +X)
+      // unit geometry: ~1 in the main dimension (fibres are long along +X and lie in bundles of 3–4;
+      // cells of a mosaic are built at their full radius, the shader cuts them at the neighbours)
       expect(Math.max(s.x, s.y, s.z)).toBeGreaterThan(0.4);
-      expect(Math.max(s.y, s.z)).toBeLessThan(2.5);
-      expect(s.x).toBeLessThan(13);
+      expect(Math.max(s.y, s.z)).toBeLessThan(p.look === 'fibre' ? 4 : p.key === 'nephrons' ? 3.2 : Math.max(2.5, 2 * (p.mosaic?.cap ?? 0) + 0.1));
+      expect(s.x).toBeLessThan(14.5);
       g.dispose();
     });
   }
@@ -248,8 +253,11 @@ describe('placement on a patch', () => {
         // right-handed
         const cr = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]];
         expect(dot(cr, Z)).toBeGreaterThan(0.999);
-        expect(Math.acos(Math.min(1, dot(Y, n)))).toBeLessThanOrEqual(d.tilt + 1e-6);
-        if (d.orient === 'tangent') expect(Math.abs(dot(X, P.fibre))).toBeGreaterThan(Math.cos(d.twist + d.tilt) - 1e-6);
+        // (the sine, not acos: exact near 0 also in 32-bit floats)
+        const off = Math.hypot(Y[1] * n[2] - Y[2] * n[1], Y[2] * n[0] - Y[0] * n[2], Y[0] * n[1] - Y[1] * n[0]);
+        expect(dot(Y, n)).toBeGreaterThan(0);
+        expect(off).toBeLessThanOrEqual(Math.sin(d.tilt) + 1e-6);
+        if (d.orient === 'tangent') expect(Math.abs(dot(X, P.fibre))).toBeGreaterThan(d.lane ? 0.93 : Math.cos(d.twist + d.tilt) - 1e-6); // (lanes: a coarse direction shared by whole regions)
       }
     }
   });
@@ -344,13 +352,17 @@ describe('MicroSystem (synthetic anatomy)', () => {
     return { ms, scene, state, cam, rt, median: times[times.length >> 1] ?? 0 };
   }
 
-  /** World positions of the instances of a mesh (anchor + translation). */
+  /** The visible meshes of a prototype: one per variant and level of detail. */
+  const meshes = (scene: THREE.Scene, key: string) =>
+    scene.children.filter((c) => c.name === `micro:${key}` && c.visible) as THREE.InstancedMesh[];
+
+  /** World positions of the instances of a prototype (anchor + translation). */
   function instancePositions(scene: THREE.Scene, key: string): V3[] {
-    const m = scene.children.find((c) => c.name === `micro:${key}`) as THREE.InstancedMesh | undefined;
-    if (!m || !m.visible) return [];
-    const a = m.instanceMatrix.array as Float32Array;
     const out: V3[] = [];
-    for (let i = 0; i < m.count; i++) out.push([m.position.x + a[i * 16 + 12], m.position.y + a[i * 16 + 13], m.position.z + a[i * 16 + 14]]);
+    for (const m of meshes(scene, key)) {
+      const a = m.instanceMatrix.array as Float32Array;
+      for (let i = 0; i < m.count; i++) out.push([m.position.x + a[i * 16 + 12], m.position.y + a[i * 16 + 13], m.position.z + a[i * 16 + 14]]);
+    }
     return out;
   }
 
@@ -361,9 +373,10 @@ describe('MicroSystem (synthetic anatomy)', () => {
     const st = ms.stats();
     expect(st.active).toBe(true);
     expect(st.perProto.villi).toBeGreaterThan(500);
-    expect(st.instances).toBeLessThanOrEqual(Math.round(4000 * state.quality.microDensity));
+    expect(st.instances).toBeLessThanOrEqual(Math.round(4000 * state.quality.microDensity / PROTOS[PROTO_INDEX.get('villi')!].cost));
     const P = instancePositions(scene, 'villi');
-    expect(P.length).toBe(st.perProto.villi);
+    expect(P.length).toBeGreaterThan(100);
+    expect(P.length).toBeLessThanOrEqual(st.perProto.villi);
     for (const p of P) {
       // base of each villus sits in the wall: radial distance ≈ gut radius (+ small sink)
       const rr = Math.hypot(p[1] - GUT_Y, p[2]);
@@ -372,6 +385,29 @@ describe('MicroSystem (synthetic anatomy)', () => {
       expect(Math.hypot(p[0] - pos[0], p[1] - pos[1], p[2] - pos[2])).toBeLessThanOrEqual(40 * s + 1e-9);
     }
     expect(median).toBeLessThan(3);
+  });
+
+  it('draws what is in view, all of it, and leaves out the rest', () => {
+    const { ms, scene, cam } = run([0.01, GUT_Y - GUT_R + 0.0008, 0.002], 1e-4);
+    const sees = () => {
+      const pv = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse.copy(cam.matrixWorld).invert());
+      return (p: V3) => { const v = new THREE.Vector4(p[0], p[1], p[2], 1).applyMatrix4(pv); return v.w > 0 && Math.abs(v.x) < v.w && Math.abs(v.y) < v.w; };
+    };
+    const key = (p: V3) => p.map((x) => x.toFixed(6)).join(',');
+    const look = (fov: number, yaw: number) => {
+      cam.fov = fov; cam.updateProjectionMatrix(); cam.rotation.set(-0.4, yaw, 0, 'YXZ'); cam.updateMatrixWorld();
+      ms.update(cam, 1e-6);
+      return instancePositions(scene, 'villi');
+    };
+    for (const yaw of [0, 2, 4]) {
+      const wide = look(150, yaw), narrow = look(60, yaw), inside = sees();
+      const drawn = new Set(narrow.map(key));
+      const must = wide.filter(inside);
+      expect(must.length).toBeGreaterThan(30);
+      for (const p of must) expect(drawn.has(key(p))).toBe(true);
+      expect(narrow.length).toBeLessThan(0.7 * ms.stats().perProto.villi);
+    }
+    expect(ms.stats().triangles).toBeGreaterThan(0);
   });
 
   it('is deterministic between independent systems', () => {
@@ -418,13 +454,12 @@ describe('MicroSystem (synthetic anatomy)', () => {
   });
 
   it('instances carry the hull depth of their cell (cavity occlusion seen from outside)', () => {
-    const depthOf = (scene: THREE.Scene, key: string) => {
-      const m = scene.children.find((c) => c.name === `micro:${key}`) as THREE.InstancedMesh;
+    const depthOf = (scene: THREE.Scene, key: string) => meshes(scene, key).flatMap((m) => {
       const a = m.geometry.getAttribute('aDepth') as THREE.InstancedBufferAttribute;
       expect(a).toBeInstanceOf(THREE.InstancedBufferAttribute);
       expect(a.itemSize).toBe(1);
       return Array.from((a.array as Float32Array).subarray(0, m.count));
-    };
+    });
     // the gut lies ≥ 8.5 cm below the skin of the test box: clamped to the cap
     const v = run([0.01, GUT_Y - GUT_R + 0.0008, 0.002], 1e-4, 60);
     const dv = depthOf(v.scene, 'villi');
@@ -479,9 +514,9 @@ describe('MicroSystem (synthetic anatomy)', () => {
     const lo = run(pos, 8e-6, 80, 'low');
     const hi = run(pos, 8e-6, 80, 'ultra');
     expect(hi.ms.stats().instances).toBeGreaterThan(lo.ms.stats().instances);
-    expect(lo.ms.stats().instances).toBeLessThanOrEqual(Math.round(4000 * 0.35));
+    expect(lo.ms.stats().instances).toBeLessThanOrEqual(Math.round(4000 * 0.35 / PROTOS[PROTO_INDEX.get('cilia')!].cost));
     hi.ms.dispose();
-    expect(hi.scene.children.filter((c) => c.name.startsWith('micro:'))).toEqual([]);
+    expect(hi.scene.children.filter((c) => /^(micro|plasma):/.test(c.name))).toEqual([]);
   });
 });
 
@@ -506,8 +541,8 @@ describe('placement validated against the true surface (iteration 5)', () => {
     return [s.pos[i * 3] + Y[0] * sink, s.pos[i * 3 + 1] + Y[1] * sink, s.pos[i * 3 + 2] + Y[2] * sink] as V3;
   });
 
-  it('the geometry extents are what the checks assume (cups reach below and sideways)', () => {
-    expect(ext.below).toBeGreaterThan(0.2);
+  it('the geometry extents are what the checks assume (the skirt of a cup reaches below and sideways)', () => {
+    expect(ext.below).toBeGreaterThan(0.1);
     expect(ext.reach).toBeGreaterThan(0.5);
     expect(def.open).toBe(true);
   });
@@ -520,7 +555,7 @@ describe('placement validated against the true surface (iteration 5)', () => {
   });
 
   it('a wall thinner than the cups: nothing shows through the other side', () => {
-    const t = 0.15 * def.size;
+    const t = 0.6 * (def.embed + ext.below) * def.size;
     const thin = (x: number, y: number) => Math.max(y, -t - y); // tissue between y = −t and 0
     expect(place(thin, false).n).toBeGreaterThan(20);
     expect(place(thin, true).n).toBe(0);

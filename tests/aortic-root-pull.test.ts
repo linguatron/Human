@@ -47,6 +47,11 @@ describe('depth pull of the aortic root', () => {
     expect(DEPTH_PULL_ROOT.h[0]).toBeGreaterThan(-vesselEnd);
     expect(DEPTH_PULL_ROOT.h[1]).toBeGreaterThan(DEPTH_PULL_ROOT.h[0]);
     expect(DEPTH_PULL_ROOT.h[1]).toBeLessThan(heartEnd);
+    // below the valve the vessel is drawn behind the heart (its end shone through the cusps as pale scraps): in full
+    // wherever it ends (all round the ring, not only where it reaches deepest), and no more where the pull begins
+    expect(DEPTH_PULL_ROOT.back[0]).toBeGreaterThanOrEqual(-vesselEnd);
+    expect(DEPTH_PULL_ROOT.back[1]).toBeGreaterThan(DEPTH_PULL_ROOT.back[0]);
+    expect(DEPTH_PULL_ROOT.back[1]).toBeLessThan(DEPTH_PULL_ROOT.h[0]);
     expect(heartFar).toBeLessThan(DEPTH_PULL_ROOT.r[0] + 0.0005);
   }, 30_000); // seconds of ray marching: slow when the whole suite runs in parallel
 });

@@ -12,6 +12,7 @@ import { buildAnatomy, type Anatomy } from '../src/anatomy/registry';
 import { evalD, evalInfo } from '../src/sdf/evalScalar';
 import { LAYERS } from '../src/anatomy/types';
 import { assignHotkeys, BUILTIN_POIS } from '../src/data/pois';
+import RECORDED from '../tools/video/tours.json';
 
 let A: Anatomy;
 let ctx: RouteContext;
@@ -59,11 +60,15 @@ describe('cinema: slerp', () => {
   });
 });
 
-describe.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('cinema: «%s» as one move', (id, def) => {
+// every tour filmed as one move (tools/video/tours.json), with the speed it is filmed at
+const FILMED = (RECORDED as { id: string; rec: { cinema?: boolean; speed?: number } }[]).filter((r) => r.rec.cinema)
+  .map((r) => [r.id, TOURS.find((t) => t.id === r.id)!, r.rec.speed ?? 1] as const);
+
+describe.each(FILMED)('cinema: «%s» as one move', (id, def, speed) => {
   it('plans a free track from the opening shot through every stop and flies it without jumps', () => {
     const route = new RouteResolver(ctx).resolve(def);
     const opening = ctx.pois.find((p) => p.id === def.opening) ?? null;
-    expect(opening, 'opening point').not.toBeNull();
+    if (def.opening) expect(opening, 'opening point').not.toBeNull();
     const track = planCinema(route, free, opening);
     // the collision sphere fits at every sample; the stops are all on the track, in order
     expect(track.minFit).toBeGreaterThan(1);
@@ -86,7 +91,7 @@ describe.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('ci
     // the picture's rotation during each hold (rad): the camera arrives level and holds still
     let holdTwist = 0, maxHoldTwist = 0;
     ap.go();
-    while (!ended && t < 600) {
+    while (!ended && t < 900) {
       const p = ap.update(dt);
       frames++; t += dt;
       for (const e of ap.events.splice(0)) {
@@ -117,6 +122,31 @@ describe.each(TOURS.filter((t) => t.opening).map((t) => [t.id, t] as const))('ci
     expect(maxTurn).toBeLessThan(0.9);
     expect(maxRollRate).toBeLessThan(0.6);
     expect(maxHoldTwist).toBeLessThan(0.05);
+  }, 300_000);
+
+  it('the picture has stopped turning about the view when the camera arrives at a stop', () => {
+    const route = new RouteResolver(ctx).resolve(def);
+    const track = planCinema(route, free, ctx.pois.find((p) => p.id === def.opening) ?? null);
+    const ap = new CinemaPilot(track, free), dt = 1 / 60;
+    ap.speedFactor = speed;
+    // the rate (rad/s) of the last two frames of the flight, of the first of the hold, and the largest change of it
+    // from one frame to the next anywhere (a turn cut off or started within a frame shows as a jerk)
+    const arrive: number[] = [];
+    let prev: CinemaPose | null = null, r1 = 0, r2 = 0, hold = 0, ended = false, maxStep = 0, at = 0;
+    ap.go();
+    for (let i = 0; i < 60 * 600 && !ended; i++) {
+      const p = ap.update(dt), r = prev ? twist(prev, p) / dt : 0;
+      for (const e of ap.events.splice(0)) {
+        if (e.type === 'stop') { arrive.push(Math.max(r1, r2, r)); hold = 1.5; } else ended = true;
+      }
+      if (i > 2 && Math.abs(r - r1) > maxStep) { maxStep = Math.abs(r - r1); at = arrive.length; }
+      if (hold > 0 && (hold -= dt) <= 0) ap.go();
+      r2 = r1; r1 = r; prev = p;
+    }
+    console.log(`cinema ${id} ×${speed}: twist on arrival ${arrive.map((x) => x.toFixed(3)).join(' ')} rad/s, largest step ${maxStep.toFixed(3)} rad/s (after stop ${at})`);
+    expect(arrive.length).toBe(route.stops.length);
+    expect(Math.max(...arrive)).toBeLessThan(0.03);
+    expect(maxStep).toBeLessThan(0.05);
   }, 300_000);
 });
 

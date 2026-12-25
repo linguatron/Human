@@ -14,12 +14,18 @@ import { AimSelector, sameAim } from '../ui/aim';
 import { createRenderer, getActiveOutput, pixelRatioFor } from '../render/renderer';
 import { TissueMaterials } from '../render/materials';
 import { Lighting } from '../render/lighting';
+import type { V3 } from '../sdf/types';
+import { openAheadMarch } from '../render/openAhead';
+import { Motes } from '../render/motes';
 import { FACE_BOX, LodManager } from '../meshing/LodManager';
 import { FlyControls, type Pose } from '../controls/FlyControls';
+import { HOLD_READY } from '../controls/Teleporter';
 import { MicroSystem } from '../micro/MicroSystem';
 import { UI, type UIActions } from '../ui/UI';
 import { assignHotkeys, BUILTIN_POIS } from '../data/pois';
 import { LAYER_NAMES } from '../ui/format';
+import { loadingScreen } from '../ui/loading';
+import { fitOverview, frontView } from '../ui/frontCamera';
 import { isTyping } from '../ui/dom';
 import { TourSession } from '../tours/session';
 import { Narration } from '../tours/narration';
@@ -38,6 +44,9 @@ import { evalD } from '../sdf/evalScalar';
 /** «Где я» / «в прицеле» probe period (s) and main-thread slice while the probe worker starts (ms). */
 const PROBE_PERIOD = 0.15;
 const PROBE_SLICE_MS = 0.35;
+/** A teleport waits this long at most for a view that is still coarse (s); before the first surfaces of the session are built, longer. */
+const HOLD_COARSE = 10;
+const HOLD_FIRST = 45;
 
 export class App {
   readonly state = new AppState();
@@ -48,6 +57,7 @@ export class App {
   renderer!: THREE.WebGLRenderer;
   materials!: TissueMaterials;
   lighting!: Lighting;
+  motes!: Motes;
   lod!: LodManager;
   controls!: FlyControls;
   micro!: MicroSystem;
@@ -86,6 +96,9 @@ export class App {
   private fps = 60;
   private hudTimer = 0;
   private regionTimer = 0;
+  /** The look ahead for the lamp in progress, and where it started. */
+  private ahead: { march: Generator<void, void>; from: V3 } | null = null;
+  private readonly freeRest = (x: number, y: number, z: number): number => this.runtime.freeRest(x, y, z);
   probe!: Probe;
   private readonly aimSel = new AimSelector();
   private time = 0;
@@ -107,10 +120,7 @@ export class App {
     let builtins: Poi[] = BUILTIN_POIS;
     let scan: ScanSpace | null = null;
     if (scanSkinRequested(location.search)) {
-      const msg = document.createElement('div');
-      msg.className = 'fatal';
-      msg.textContent = 'Загрузка скана…';
-      this.container.appendChild(msg);
+      loadingScreen().set(0.08, 'Загрузка тела…', 0.45);
       try {
         scan = await loadScanSpace(import.meta.env.BASE_URL);
         builtins = mapAppToScan(scan, BUILTIN_POIS, TOURS);
@@ -120,8 +130,10 @@ export class App {
         console.error('[scan] the scan space is unavailable, the procedural atlas is used:', e);
         scan = null;
       }
-      msg.remove();
     }
+    loadingScreen().set(0.45, 'Сборка анатомии…', 0.6);
+    // (the anatomy builds in one go on this thread: let the line above be painted first)
+    await new Promise((r) => setTimeout(r, 0));
     const t0 = performance.now();
     this.anatomy = buildAnatomy(MODULES, { scan });
     for (const w of this.anatomy.warnings) console.warn('[anatomy]', w);
@@ -134,6 +146,7 @@ export class App {
     this.renderer = createRenderer(canvas, this.state);
     this.materials = new TissueMaterials(this.anatomy);
     this.lighting = new Lighting(this.scene);
+    this.motes = new Motes(this.scene);
     this.scene.add(this.camera);
     // the textured scan skin (dev flag): loads in the background, never fails the start
     if (scan) {
@@ -184,11 +197,11 @@ export class App {
     // touch: the stick / buttons overlay and the touch ↔ mouse layout follow the controls
     this.ui.bindTouch(this.controls.touch);
     // teleport arrival: the LOD meshes the destination from the start of the fade-out, and the view
-    // fades in once it is complete there (at most Teleporter.holdMax later)
+    // fades in once it is complete there (at most Teleporter.holdMax / holdCoarse later)
     this.controls.teleporter.arrival = {
       begin: (p) => this.lod.prefetch(p.pos, p.look, p.scale),
       jumped: () => this.lighting.viewJumped(),
-      progress: () => this.lod.arrivalProgress(this.camera.position),
+      progress: () => this.arrivalProgress(),
     };
 
     for (const l of LAYERS) this.lod.setLayerVisible(l, layerShown(this.state, l));
@@ -201,30 +214,91 @@ export class App {
     // whatever layer set the previous session ended in
     if (start.layers) for (const [l, on] of Object.entries(start.layers)) this.state.setLayer(l as LayerId, !!on);
     this.state.set('xray', start.xray ?? false);
-    // a link to a view (#v=…) opens that view instead
-    this.tours.applyInitialView();
+    // a link to a view (#v=…) opens that view instead; otherwise the title screen has the camera first (not
+    // for the dev tools' scripts, which drive the scene themselves)
+    const linked = this.tours.applyInitialView();
+    const scripted = new URLSearchParams(location.search).has('devtool');
+    const title = !linked && !scripted;
 
     window.addEventListener('resize', () => this.resize());
     this.resize();
+    if (title) this.showTitle();
     canvas.addEventListener('click', () => { if (!this.ui.modalOpen) this.controls.lock(); });
     document.addEventListener('pointerlockchange', () => this.state.set('flying', this.controls.locked));
     window.addEventListener('keydown', (e) => this.onKey(e));
 
-    this.ui.setLoading(0.1, 'Построение поверхностей…');
+    this.ui.setLoading(0.6, title ? 'Подготовка сцены…' : 'Построение поверхностей…');
     // «где я» / «в прицеле» are answered by their own worker (one structured clone of the trees, ≈ 15 ms
     // of main-thread time behind the loading screen; ready ≈ 30 ms later). Until then, and without
     // workers, the probe runs on the main thread in time slices.
     this.probe.startWorker();
     this.timer.connect(document);
     this.renderer.setAnimationLoop((t) => this.frame(t));
-    this.lod.ready.then(() => this.ui.setLoading(1));
+    // the title shows the body from outside, where the scanned skin covers all of it: it needs the skin (never the
+    // stand-in drawn until the scan has loaded), not the surfaces inside, which go on being built behind it.
+    // Without the scan, or with a very slow one: as for any other view, the first complete set of surfaces
+    const surfaces = this.lod.ready;
+    const mouth = this.lod.skinWindows?.[4]; // (scanWindows: the box around the middle of the lips)
+    if (mouth) this.skin?.plugMouth([(mouth[0] + mouth[3]) / 2, (mouth[1] + mouth[4]) / 2, (mouth[2] + mouth[5]) / 2], surfaces);
+    const shown = title && this.skin
+      ? Promise.race([this.skin.ready.then((ok) => (ok ? undefined : surfaces)), surfaces.then(() => new Promise((r) => setTimeout(r, 20000)))])
+      : surfaces;
+    void shown.then(() => this.ui.setLoading(1));
+    if (!scripted) {
+      // a place chosen while its surfaces are still coarse: the arrival waits behind «Строим поверхности…»
+      const tp = this.controls.teleporter;
+      tp.holdCoarse = HOLD_FIRST;
+      void surfaces.then(() => {
+        // (a wait that began before the first surfaces gets its share from here on)
+        const own = tp.busy ? tp.lastHold : 0;
+        tp.holdCoarse = own + HOLD_COARSE;
+        if (own) setTimeout(() => { tp.holdCoarse = HOLD_COARSE; }, HOLD_COARSE * 1000);
+      });
+    }
+  }
+
+  /** The «Обзор» point: where the flight begins. */
+  private get overview(): Poi { return fitOverview(this.pois.find((p) => p.id === 'overview') ?? BUILTIN_POIS[0], this.camera.aspect); }
+
+  private showTitle(): void {
+    this.ui.showTitle({ camera: this.camera, controls: this.controls, overview: this.overview });
+  }
+
+  /** «Главное меню»: through black to the title screen; whatever runs ends. */
+  private toTitle(): void {
+    this.tours.interrupt();
+    this.dropQuiz();
+    this.controls.unlock();
+    void this.teleport({ ...this.overview, ...frontView(this.camera.aspect) }, true, () => this.showTitle())
+      .then((own) => { if (own) this.ui.enterTitle(); });
+  }
+
+  /** Back to the place before the last teleport. */
+  private back(): void {
+    this.tours.interrupt();
+    if (!this.controls.canGoBack) return;
+    this.ui.departing(null);
+    void this.controls.back((a, p) => this.ui.setFade(a, p));
+  }
+
+  /** How complete the view at the camera is, 0…1. */
+  private arrivalProgress(): number {
+    const p = this.lod.arrivalProgress(this.camera.position);
+    // under the opaque scanned skin only its openings show what is still coarse (shaderUtil.ts SKIN_PULL keeps the
+    // rest behind it): nothing to wait for down to a view of a hand or a face, and closer by not for the first
+    // surfaces of the whole body
+    const covered = !!this.skin?.drawn && !this.state.xray && this.materials.xray < 0.01;
+    const enough = covered && (this.state.effectiveScale >= 0.012 || this.controls.teleporter.lastHold > HOLD_COARSE);
+    return enough ? Math.max(p, HOLD_READY) : p;
   }
 
   private actions(): UIActions {
     return {
       getPois: () => this.pois,
-      teleport: (poi) => { this.tours.interrupt(); this.teleport(poi); },
-      back: () => { this.tours.interrupt(); void this.controls.back((a, p) => this.ui.setFade(a, p)); },
+      teleport: (poi) => { this.tours.interrupt(); void this.teleport(poi); },
+      back: () => this.back(),
+      canGoBack: () => this.controls.canGoBack,
+      mainMenu: () => this.toTitle(),
       setQuality: (id) => this.setQuality(id),
       setLayer: (layer, on) => this.state.setLayer(layer, on),
       setXray: (on) => this.state.set('xray', on),
@@ -285,30 +359,32 @@ export class App {
   }
 
   /**
-   * Fade-teleport to a point. `quiet`: no arrival toast and no narration (quiz views — the name
-   * would give the answer away).
+   * Fade-teleport to a point. `quiet`: no place title and no narration (quiz views — the name would give the
+   * answer away). `jumped`: runs in the dark, right after the jump. Resolves with false when another teleport
+   * took its place: only the last one of a quick row is announced.
    */
-  teleport(poi: Poi, quiet = false): void {
+  teleport(poi: Poi, quiet = false, jumped?: () => void): Promise<boolean> {
+    if (poi.id === 'overview' && !quiet) poi = fitOverview(poi, this.camera.aspect); // (quiet: the title's own pose)
     // the point's layers / x-ray travel with the pose: FlyControls.setPose applies them at the jump (full
     // black, nothing pops in visibly) before it places the observer — they are the collision field the
     // observer is sized in (a tour leg that starts after a view hiding the skin and the bones)
     const onJump = () => {
       // a cut: the TAA history of the old view must not bleed into the new one
       getActiveOutput()?.resetHistory();
+      jumped?.();
     };
     // «Озвучка»: a new teleport silences the last description; the new one is read on arrival
     this.narration.stop();
-    const seq = ++this.teleportSeq;
+    this.ui.departing(quiet ? null : poi);
     const pose: Pose = { pos: poi.pos, look: poi.look, scale: poi.scale, layers: poi.layers, xray: poi.xray };
-    void this.controls.teleport(pose, (a, p) => this.ui.setFade(a, p), onJump)
-      .then(() => {
-        if (quiet) return;
-        this.ui.toast(poi.name);
-        if (seq === this.teleportSeq && poi.id !== 'tour') this.narration.poi(poi);
-      });
+    const trip = this.controls.teleport(pose, (a, p) => this.ui.setFade(a, p), onJump);
+    void trip.then((own) => {
+      if (!own || quiet) return;
+      this.ui.arrived(poi, () => this.arrivalProgress() >= HOLD_READY);
+      if (poi.id !== 'tour') this.narration.poi(poi);
+    });
+    return trip;
   }
-
-  private teleportSeq = 0;
 
   /** A probe answer: region («где я») and the structure under the crosshair («в прицеле»). */
   private onProbe(a: ProbeAnswer, q: ProbeQuery): void {
@@ -362,7 +438,7 @@ export class App {
     if (key === 'narration' && !s.narration) this.narration.stop();
     if (key === 'physio') { physio.setEnabled(s.physio); if (!s.physio) s.physioInfo = null; }
     if (key === 'physioSpeed') physio.setSpeed(s.physioSpeed);
-    if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp', 'narration', 'physio', 'physioSpeed'].includes(key)) s.save();
+    if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp', 'narration', 'stats', 'physio', 'physioSpeed'].includes(key)) s.save();
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -397,7 +473,7 @@ export class App {
         }
         return;
       case 'KeyR': { const o = this.pois.find((p) => p.id === 'overview'); if (o) { this.tours.interrupt(); this.teleport(o); } return; }
-      case 'Backspace': e.preventDefault(); this.tours.interrupt(); void this.controls.back((a, p) => this.ui.setFade(a, p)); return;
+      case 'Backspace': e.preventDefault(); this.back(); return;
       // guided tours, bookmarks, view links (src/tours/session.ts)
       case 'KeyG': this.controls.unlock(); this.ui.toggleTours(); return;
       // quizzes (src/quiz/session.ts)
@@ -479,6 +555,8 @@ export class App {
     this.controls.update(dt);
     this.tours.update(dt);
     this.quiz.update(dt);
+    // the title screen: last, so that it sees who else has placed the camera
+    this.ui.frame(dt);
     // «Озвучка» stops when the user flies on (a movement key while flying, the touch stick / buttons)
     if (this.narration.reading && !this.controls.pilot && this.controls.steering) this.narration.stop();
     const p = this.camera.position;
@@ -502,6 +580,19 @@ export class App {
     {
       const f = this.controls.model.lastFree;
       s.wallDist = Number.isFinite(f) ? Math.max(0, Math.min(f, 10)) : 10;
+    }
+    // a larger cavity behind a narrowing ahead: the lamp reaches into it before the camera does (≤ 41
+    // clearance queries of ≈ 0.1 ms, 6 a frame, only where the lamp lights the view)
+    if (s.insideness < 0.5 || !s.headlamp) { s.openAhead.ratio = 1; this.ahead = null; }
+    else {
+      const a = this.ahead;
+      // (a jump: what lay ahead of the old place says nothing here)
+      if (a && Math.hypot(rp[0] - a.from[0], rp[1] - a.from[1], rp[2] - a.from[2]) > 2 * s.effectiveScale) this.ahead = null;
+      if (!this.ahead) {
+        const f = this.camera.getWorldDirection(this.fwd), from: V3 = [rp[0], rp[1], rp[2]];
+        this.ahead = { march: openAheadMarch(this.freeRest, from, [f.x, f.y, f.z], s.effectiveScale, s.openAhead), from };
+      }
+      for (let i = 0; i < 6 && this.ahead; i++) if (this.ahead.march.next().done) this.ahead = null;
     }
     // insideness every frame (one hull evaluation) so the outside/endoscope crossfade is crisp
     const hd = this.runtime.hullD(rp[0], rp[1], rp[2]);
@@ -551,6 +642,9 @@ export class App {
     // the X-ray has faded out: the meshing and the muscles follow now (behind the opaque body)
     if (this.lod.xrayHold && !s.xray && this.materials.xray <= 0) { this.lod.xrayHold = false; this.applyLayers(); }
     this.lighting.update(this.camera, s, dt, this.materials.xray);
+    // dust in the studio light, specks in the lumens; none between the organs' walls and inside solids
+    const amount = s.quality.id === 'low' || s.xray ? 0 : s.region.where === 'solid' ? 0 : s.region.where === 'cavity' ? 0.4 : 1;
+    this.motes.update(this.renderer, this.camera, s.effectiveScale, this.lighting.inside, this.lighting.lampOn, amount, dt);
     // (the X-ray switch and fade changed the skin's transparency this frame: its draw order follows)
     this.skin?.syncOrder();
     // (a second render this frame for the recorder's dissolve: the temporal AA would blend the two)

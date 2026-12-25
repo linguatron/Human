@@ -1,0 +1,175 @@
+/* The front door: design tokens, the page's base, the loading screen and the title screen (loading.ts, title.ts).
+   index.html links this file directly, so the first paint already is the loading screen. */
+
+:root {
+  --hv-font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI Variable Display', 'Segoe UI', system-ui, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --hv-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  /* one accent: arterial red; everything else is neutral */
+  --hv-accent: #ff5d50;
+  --hv-accent-soft: #ff9b90;
+  --hv-accent-bg: rgba(255, 93, 80, 0.13);
+  --hv-accent-line: rgba(255, 93, 80, 0.55);
+  --hv-ink: #0a0c10;
+  --hv-text: #f0f2f5;
+  --hv-dim: #aeb5c0;
+  --hv-faint: #868e9b;
+  --hv-ease: cubic-bezier(0.22, 0.7, 0.24, 1);
+}
+
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--hv-ink); color: var(--hv-text);
+  font-family: var(--hv-font);
+  /* no pull-to-refresh / rubber-band scrolling of the page on touch screens */
+  overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+/* ───────────── shared by both screens: the left third ─────────────
+   --line: where the ECG trace runs (the heart of the figure: frontCamera.ts frontLayout). The title stands on
+   it, everything else hangs below it. */
+.hv-loading, .hv-title, .hv-wait {
+  --line: 35.2%;
+  --fx: calc(clamp(24px, 6.2vw, 132px) + env(safe-area-inset-left, 0px));
+  --amp: min(7.5vh, 74px);
+  --col: clamp(270px, 29vw, 560px);
+}
+.hv-front { position: absolute; inset: 0; box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+.hv-front *, .hv-front *::before, .hv-front *::after { box-sizing: border-box; }
+.hv-front :where(p, h1) { margin: 0; }
+.hv-lockup { position: absolute; left: var(--fx); bottom: calc(100% - var(--line) + var(--amp) + 1.6vh); width: var(--col); color: #f6f7f9; }
+.hv-lockup svg { display: block; width: 100%; height: auto; overflow: visible; }
+.hv-lockup text { font-family: var(--hv-font); fill: currentColor; }
+.hv-lockup-a { font-size: 56px; font-weight: 250; }
+.hv-lockup-b { font-size: 31px; font-weight: 400; fill-opacity: 0.72; }
+
+/* ───────────── loading ───────────── */
+.hv-loading {
+  position: fixed; inset: 0; z-index: 60; overflow: hidden; user-select: none; -webkit-user-select: none;
+  background: radial-gradient(ellipse 60% 75% at 68% 46%, #171c24 0%, #0d1015 62%, #07080b 100%);
+  transition: opacity 1.3s cubic-bezier(0.4, 0, 0.3, 1);
+}
+.hv-loading[hidden] { display: none; }
+.hv-loading.is-leaving { pointer-events: none; }
+.hv-loading.is-done { opacity: 0; }
+.hv-load-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 0.7s ease; }
+.has-figure .hv-load-canvas { opacity: 1; }
+/* without the picture (no WebGL2) the progress is a plain hairline */
+.hv-load-line { position: absolute; left: 0; right: 32%; top: var(--line); height: 1px; background: rgba(255, 255, 255, 0.1); transition: opacity 0.5s; }
+.hv-load-line > span { display: block; height: 100%; background: var(--hv-accent); transform-origin: 0 50%; transform: scaleX(var(--p, 0)); transition: transform 0.4s ease-out; }
+.has-figure .hv-load-line { opacity: 0; }
+
+.hv-load-status { position: absolute; left: var(--fx); top: calc(var(--line) + 5.2vh); width: var(--col); transition: opacity 0.45s ease; }
+.hv-load-num { font-size: clamp(44px, 8.4vh, 88px); line-height: 1; font-weight: 200; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.hv-load-num small { margin-left: 0.18em; font-size: 0.34em; font-weight: 400; letter-spacing: 0; color: var(--hv-faint); vertical-align: 0.1em; }
+.hv-load-text { margin-top: 12px !important; font-size: 14px; line-height: 1.45; letter-spacing: 0.02em; color: var(--hv-dim); min-height: 1.45em; }
+.hv-load-skip {
+  margin-top: 20px; min-height: 44px; padding: 0 18px; font: 500 14px/1 var(--hv-font); color: var(--hv-text); cursor: pointer;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 6px; transition: background 0.2s, border-color 0.2s;
+}
+.hv-load-skip:hover { background: rgba(255, 255, 255, 0.1); border-color: rgba(255, 255, 255, 0.36); }
+.hv-load-skip:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.hv-load-skip[hidden] { display: none; }
+
+.hv-load-fact { position: absolute; left: var(--fx); bottom: calc(7vh + env(safe-area-inset-bottom, 0px)); width: min(var(--col), 440px); min-height: 84px;
+  display: flex; align-items: flex-end; transition: opacity 0.45s ease; }
+.hv-load-fact-in { animation: hv-fact-in 0.8s var(--hv-ease) both; }
+.hv-load-fact-in.is-leaving { opacity: 0; transition: opacity 0.4s ease; animation: none; }
+.hv-load-fact-name { font-size: 11px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--hv-accent-soft); }
+.hv-load-fact p { margin-top: 8px !important; font-size: clamp(15px, 1.9vh, 19px); line-height: 1.5; font-weight: 350; color: #dfe3e9; text-wrap: pretty; }
+.is-leaving .hv-load-status, .is-leaving .hv-load-fact { opacity: 0; }
+
+.is-failed .hv-load-num, .is-failed .hv-load-fact, .is-failed .hv-load-line { display: none; }
+.is-failed .hv-load-text { font-size: 16px; color: var(--hv-accent-soft); }
+
+@keyframes hv-fact-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+/* ───────────── waiting for a destination (wait.ts): the loading screen's words over the black of a teleport ───────────── */
+.hv-wait { position: absolute; inset: 0; opacity: 0; transition: opacity 0.45s ease;
+  background: radial-gradient(ellipse 60% 75% at 68% 46%, #171c24 0%, #0d1015 62%, #07080b 100%); }
+.is-waiting > .hv-wait { opacity: 1; }
+.hv-wait-trace { position: absolute; left: 0; bottom: calc(100% - var(--line) - var(--amp) * 0.4); width: 100%; height: calc(var(--amp) * 1.4); overflow: visible;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 90%, transparent); }
+.hv-wait-trace path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.hv-wait-base { stroke: rgba(255, 255, 255, 0.1); stroke-width: 1; }
+.hv-wait-line { stroke: var(--hv-accent); stroke-width: 1.75; filter: drop-shadow(0 0 7px rgba(255, 93, 80, 0.75)); }
+.hv-wait-dot { position: absolute; left: -2.5px; top: calc(var(--line) - 2.5px); width: 5px; height: 5px; border-radius: 50%; background: #ffe4e0; box-shadow: 0 0 12px 3px rgba(255, 93, 80, 0.8); }
+.hv-wait-head { position: absolute; left: var(--fx); right: var(--fx); bottom: calc(100% - var(--line) + var(--amp) + 2.4vh); opacity: 0; transition: opacity 0.5s ease; }
+.hv-wait-kicker { font-size: 14px; font-weight: 500; line-height: 20px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--hv-dim); }
+.hv-wait-name { margin-top: 6px; font-size: clamp(26px, 3.4vw, 54px); font-weight: 300; line-height: 1.16; letter-spacing: 0.13em; text-transform: uppercase; text-wrap: balance; color: #f6f7f9; }
+.hv-wait-name.is-long { font-size: clamp(21px, 2.5vw, 38px); }
+.hv-wait-text { position: absolute; left: var(--fx); top: calc(var(--line) + 5.2vh); font-size: 15px; line-height: 1.45; letter-spacing: 0.02em; color: var(--hv-dim); opacity: 0; transition: opacity 0.5s ease; }
+.has-words .hv-wait-head, .has-words .hv-wait-text { opacity: 1; }
+
+/* ───────────── title screen ───────────── */
+.hv-title { position: absolute; inset: 0; z-index: 20; pointer-events: none; opacity: 1; transition: opacity 0.35s ease, visibility 0s; }
+.hv-title.is-off { opacity: 0; visibility: hidden; transition: opacity 0.35s ease, visibility 0s 0.35s; }
+/* (the noise breaks up the banding of a dark gradient) */
+.hv-title::before { content: ''; position: absolute; inset: 0;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E"),
+    linear-gradient(90deg, rgba(6, 8, 11, 0.72) 0%, rgba(6, 8, 11, 0.5) 24%, rgba(6, 8, 11, 0.16) 44%, transparent 58%),
+    linear-gradient(0deg, rgba(6, 8, 11, 0.5) 0%, transparent 26%); }
+.hv-title { --mt: calc(var(--line) + 1.4vh); }
+.hv-menu { position: absolute; left: calc(var(--fx) - 20px); top: var(--mt); width: calc(var(--col) + 20px); pointer-events: auto;
+  /* (a very low window: the menu scrolls rather than run off its edge) */
+  max-height: calc(100% - var(--mt) - 6px - env(safe-area-inset-bottom, 0px)); overflow: hidden auto; scrollbar-width: none; }
+.hv-menu-list { list-style: none; margin: 0; padding: 0; }
+.hv-menu-item {
+  position: relative; display: flex; align-items: center; gap: 14px; width: 100%; height: clamp(44px, 6.2vh, 60px); padding: 0 20px; text-align: left; cursor: pointer;
+  background: none; border: 0; font: 350 clamp(18px, 2.7vh, 27px)/1 var(--hv-font); letter-spacing: 0.02em; color: rgba(240, 242, 245, 0.66);
+  transition: color 0.2s ease, text-shadow 0.2s ease, transform 0.25s var(--hv-ease);
+}
+.hv-menu-item::before { content: ''; position: absolute; left: 0; top: 50%; width: 3px; height: 30px; margin-top: -15px; border-radius: 2px; background: #ff7468;
+  box-shadow: 0 0 14px 1px rgba(255, 93, 80, 0.85); transform: scaleY(0); transition: transform 0.22s var(--hv-ease); }
+.hv-menu-item::after { content: ''; position: absolute; inset: 0; z-index: -1; opacity: 0; transition: opacity 0.22s ease;
+  background: linear-gradient(90deg, rgba(255, 93, 80, 0.34), rgba(255, 93, 80, 0.09) 52%, transparent 92%); }
+/* the lit row is the focused one (title.ts): it needs no outline of its own */
+.hv-menu-item.is-active { color: #fff; text-shadow: 0 0 24px rgba(255, 150, 138, 0.45); }
+.hv-menu-item.is-active::before { transform: none; }
+.hv-menu-item.is-active::after { opacity: 1; }
+.hv-menu-item.hv-menu-item:focus { outline: none; }
+@media (forced-colors: active) { .hv-menu-item.hv-menu-item:focus { outline: 2px solid; } }
+.hv-menu-item:active { transform: translateX(2px); }
+.hv-menu-note { margin: 2.2vh 20px 0 !important; padding-top: 1.8vh; border-top: 1px solid rgba(255, 255, 255, 0.14); min-height: 4.6em; max-width: 440px;
+  font-size: 14px; line-height: 1.5; color: var(--hv-dim); }
+.hv-menu-note > span { display: block; animation: hv-fact-in 0.3s var(--hv-ease) both; }
+.hv-title-foot { position: absolute; left: var(--fx); bottom: calc(5vh + env(safe-area-inset-bottom, 0px)); display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: var(--hv-faint); }
+.hv-title-foot span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.hv-title-count { position: absolute; right: calc(clamp(24px, 3.4vw, 64px) + env(safe-area-inset-right, 0px)); bottom: calc(5vh + env(safe-area-inset-bottom, 0px)); font-size: 13px; color: rgba(240, 242, 245, 0.55); font-variant-numeric: tabular-nums; }
+/* the menu comes in row by row once the scene shows through */
+.hv-title.is-in .hv-menu-list > li, .hv-title.is-in .hv-menu-note, .hv-title.is-in .hv-title-foot, .hv-title.is-in .hv-title-count {
+  animation: hv-menu-in 0.7s var(--hv-ease) both; animation-delay: calc(var(--d, 1s) + var(--i, 0) * 70ms); }
+@keyframes hv-menu-in { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+
+/* ───────────── portrait: the figure above, the words below ───────────── */
+@media (max-aspect-ratio: 1/1) {
+  .hv-loading, .hv-title, .hv-wait { --line: 17.7%; --lk: 53.5%; --fx: calc(24px + env(safe-area-inset-left, 0px)); --col: min(100vw - 48px, 520px); }
+  .hv-loading { background: radial-gradient(ellipse 95% 48% at 50% 27%, #171c24 0%, #0d1015 62%, #07080b 100%); }
+  .hv-wait { background: radial-gradient(ellipse 95% 48% at 50% 40%, #171c24 0%, #0d1015 62%, #07080b 100%); }
+  /* (no figure here: the words stand higher than the loading screen's) */
+  .hv-wait { --line: 40%; }
+  .hv-lockup { bottom: auto; top: var(--lk); }
+  .hv-load-line { right: 50%; }
+  .hv-load-status { top: calc(var(--lk) + var(--col) * 0.19 + 3.4vh); }
+  .hv-load-num { font-size: clamp(38px, 6.4vh, 72px); }
+  .hv-load-text { margin-top: 8px !important; }
+  .hv-load-fact { bottom: calc(4vh + env(safe-area-inset-bottom, 0px)); width: var(--col); }
+  .hv-title::before { background: linear-gradient(0deg, rgba(6, 8, 11, 0.86) 0%, rgba(6, 8, 11, 0.66) 38%, transparent 62%); }
+  .hv-title { --mt: calc(var(--lk) + var(--col) * 0.19 + 1.6vh); }
+  .hv-menu-item { height: clamp(44px, 5.7vh, 60px); font-size: clamp(17px, 2.4vh, 25px); }
+  .hv-menu-note, .hv-title-foot, .hv-title-count { display: none; }
+}
+/* small phones: five rows of 44 px need the words to stand higher */
+@media (max-aspect-ratio: 1/1) and (max-height: 640px) { .hv-loading, .hv-title { --lk: 44%; } }
+/* narrow phones: «ПРЕДДВЕРИЕ И ПОЛУКРУЖНЫЕ КАНАЛЫ» has words wider than the screen in the large spaced letters */
+@media (max-width: 420px) { .hv-wait-name, .hv-wait-name.is-long { font-size: clamp(17px, 6vw, 26px); letter-spacing: 0.05em; overflow-wrap: anywhere; } }
+@media (max-height: 760px) and (min-aspect-ratio: 1/1) { .hv-menu-note { display: none; } }
+/* (a phone on its side: the title and the rows move up) */
+@media (max-height: 380px) and (min-aspect-ratio: 1/1) { .hv-loading, .hv-title { --line: 28%; --amp: 14px; --col: 250px; } .hv-menu-item { height: 40px; } }
+@media (max-height: 480px) {
+  .hv-title-foot, .hv-title-count, .hv-load-fact { display: none; }
+  .hv-title { --mt: calc(var(--line) - 4px); }
+  .hv-load-status { top: calc(var(--line) + 18px); }
+}
+.hv-touch .hv-title-foot { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hv-loading, .hv-loading * { animation: none !important; transition-duration: 0.2s !important; }
+}

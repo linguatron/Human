@@ -7,7 +7,10 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ExposureMeter, METER } from '../src/render/exposureMeter';
-import { Lighting } from '../src/render/lighting';
+import { LIGHT, Lighting } from '../src/render/lighting';
+import { openAhead } from '../src/render/openAhead';
+import { LIGHT_OPEN, LIGHT_REACH, LIGHT_SOFT } from '../src/render/shaderUtil';
+import { AppState } from '../src/app/state';
 
 describe('exposure meter: X-ray fade-out', () => {
   it('brings the correction back to the plain view with the fade, monotonically', () => {
@@ -129,6 +132,127 @@ describe('lamp reach: X-ray fade-out', () => {
     r.xrayReach(d0, false, 0);
     expect(L.reachStrength).toBe(0.6);
     expect(L.reachFar).toBe(0.03);
+    L.dispose();
+  });
+});
+
+describe('lamp: a larger cavity ahead', () => {
+  const S = 1e-3;
+  /** A tube of radius r0 along −z with a cavity of radius r1 behind a narrowing (0.5 r0) at z = −zn. */
+  const tube = (r0: number, r1: number, zn: number) => (x: number, y: number, z: number) => {
+    const r = Math.hypot(x, y), d = -z - zn;
+    const R = d < 0 ? r0 - 0.5 * r0 * Math.exp(-(d * d) / (r0 * r0)) : 0.5 * r0 + (r1 - 0.5 * r0) * Math.min(1, d / r1);
+    return R - r;
+  };
+
+  it('openAhead: tells the cavity behind a narrowing from a plain tube, a bend and a tiny observer', () => {
+    const ahead = [0, 0, -1];
+    const o = openAhead(tube(2 * S, 10 * S, 8 * S), [0, 0, 0], ahead, S);
+    expect(o.ratio).toBeGreaterThan(5);
+    expect(Math.abs(o.at - 8 * S)).toBeLessThan(1.5 * S); // where the narrowing is
+    // a narrowing with nothing larger behind it, and none at all
+    expect(openAhead(tube(2 * S, 2 * S, 8 * S), [0, 0, 0], ahead, S).ratio).toBeLessThan(2.5);
+    expect(openAhead(() => 1.25 * S, [0, 0, 0], ahead, S).ratio).toBeCloseTo(1, 9);
+    // a wall across the axis ends the search
+    expect(openAhead((_x, _y, z) => (z > -4 * S ? S : z > -5 * S ? 0 : 20 * S), [0, 0, 0], ahead, S).ratio).toBeCloseTo(1, 9);
+    expect(openAhead(() => 500 * S, [0, 0, 0], ahead, S).ratio).toBeCloseTo(1, 9);
+    // …also one thinner than the observer, wherever it stands between the steps
+    for (const thick of [0.5, 0.8]) for (let z = 3; z < 5; z += 0.1) {
+      const wall = (_x: number, _y: number, q: number) => {
+        const a = -q / S - z; // sizes past the front of the wall
+        return S * (a < 0 ? Math.min(1, -a) : a < thick ? -Math.min(a, thick - a) : Math.min(20, a - thick));
+      };
+      expect(openAhead(wall, [0, 0, 0], ahead, S).ratio, `${thick} at ${z.toFixed(1)}`).toBeCloseTo(1, 9);
+    }
+  });
+
+  it('openAhead: in a long uneven tube the distance is that of its end, not of whichever place is narrowest', () => {
+    const at: number[] = [];
+    for (let p = 0; p < 5; p += 0.05) {
+      const free = (x: number, y: number, z: number) => {
+        const d = -z / S;
+        return (d < 14 ? 1.5 + 0.045 * Math.sin(5.3 * d) : Math.min(1.5 + (d - 14), 14)) * S - Math.hypot(x, y);
+      };
+      const o = openAhead(free, [0, 0, -p * S], [0, 0, -1], S);
+      if (o.ratio > 4) at.push(p + o.at / S);
+    }
+    expect(at.length).toBeGreaterThan(50);
+    for (const a of at) { expect(a).toBeGreaterThan(12); expect(a).toBeLessThan(15.5); }
+  });
+
+  it('lights the cavity before the passage, keeps the light of every wall before the narrowing, and gives it back afterwards', () => {
+    const camera = new THREE.PerspectiveCamera(70, 1.5, 1e-5, 50), L = new Lighting(new THREE.Scene()), state = new AppState();
+    state.insideness = 1; state.effectiveScale = S; state.wallDist = 1.5 * S;
+    const meter = { depth: { p10: 1.5 * S, p50: 4 * S, far: 40 * S, open: 0 }, push: -1, update: () => 1, dispose() {} };
+    (L as unknown as { meter: unknown }).meter = meter;
+    const run = (n: number) => { for (let i = 0; i < n; i++) { meter.depth = { ...meter.depth }; L.update(camera, state, 1 / 60); } };
+    /** Irradiance of a wall at distance d with the reach compensation (the shader's tsReachGain). */
+    const lit = (d: number) => {
+      const u = LIGHT_REACH.value, o = LIGHT_OPEN.value, full = Math.pow(Math.max(d / u.x, 1), u.y);
+      const g0 = u.z > 1 ? Math.min(full, u.z) : 1;
+      const g = g0 * Math.pow(Math.max(Math.min(full, o.z) / g0, 1), o.y * THREE.MathUtils.smoothstep(d, o.x, 1.5 * o.x + 1e-9));
+      return (L.lamp.intensity / (d * d + LIGHT_SOFT.value)) * g;
+    };
+    run(60);
+    const near = [1.5, 3, 5].map((k) => lit(k * S)), far = lit(20 * S);
+    expect(L.opening).toBe(0);
+    state.openAhead = { ratio: 6, at: 5 * S };
+    run(24); // 0.4 s
+    expect(L.opening).toBeGreaterThan(0.85);
+    [1.5, 3, 5].forEach((k, i) => expect(lit(k * S) / near[i]).toBeCloseTo(1, 2));
+    expect(lit(20 * S) / far).toBeGreaterThan(20);
+    // the cavity lost before the passage (one query, a view turned aside): the walls in front never flash
+    const flash = () => Math.max(...[1.5, 3, 5].map((k, i) => lit(k * S) / near[i]));
+    state.openAhead = { ratio: 3.4, at: 2 * S };
+    for (let i = 0; i < 6; i++) { run(1); expect(flash()).toBeLessThan(1.15); }
+    expect(L.opening).toBeGreaterThan(0.85);
+    state.openAhead = { ratio: 6, at: 5 * S }; run(24);
+    state.openAhead = { ratio: 1, at: 0 }; run(6);
+    expect(L.opening).toBeGreaterThan(0.85);
+    for (let i = 0; i < 120; i++) { run(1); expect(flash()).toBeLessThan(1.02); }
+    expect(L.opening).toBeLessThan(0.05);
+    // the X-ray closes it as well, at once and without a flash, and it does not open there
+    state.openAhead = { ratio: 6, at: 5 * S }; run(30);
+    expect(L.opening).toBeGreaterThan(0.85);
+    for (let i = 0; i < 90; i++) { L.update(camera, state, 1 / 60, Math.min(1, (i + 1) / 30)); expect(flash()).toBeLessThan(1.02); }
+    expect(L.opening).toBeLessThan(0.05);
+    // flown through: closes over seconds, never within a frame
+    run(30);
+    expect(L.opening).toBeGreaterThan(0.85);
+    for (let i = 0; i < 40; i++) { camera.position.z -= 0.1 * S; camera.updateMatrixWorld(); state.openAhead = { ratio: 6, at: (5 - 0.1 * i) * S }; run(1); }
+    state.openAhead = { ratio: 1, at: 0 };
+    let last = lit(20 * S), step = 1;
+    for (let i = 0; i < 540; i++) { run(1); const v = lit(20 * S); step = Math.min(step, v / last); last = v; }
+    expect(step).toBeGreaterThan(0.9);
+    expect(L.opening).toBeLessThan(0.01);
+    /** Through a narrowing 5 sizes ahead, then n frames on. */
+    const pass = (n: number) => {
+      state.openAhead = { ratio: 6, at: 5 * S }; run(30);
+      for (let i = 0; i < 40; i++) { camera.position.z -= 0.1 * S; camera.updateMatrixWorld(); state.openAhead = { ratio: 6, at: (5 - 0.1 * i) * S }; run(1); }
+      state.openAhead = { ratio: 1, at: 0 }; run(n);
+    };
+    // a moderately larger space seen just behind the passage is not the cavity again: the light goes on closing
+    pass(16);
+    const start = L.opening, before = lit(4 * S);
+    state.openAhead = { ratio: 3.3, at: 9 * S };
+    for (let i = 0, o = start; i < 60; i++) { run(1); expect(L.opening).toBeLessThanOrEqual(o); o = L.opening; }
+    expect(lit(4 * S)).toBeGreaterThan(0.5 * before);
+    // another narrowing while the light of the last one still closes: the walls in front of it do not flash
+    for (const wait of [60, 240, 480]) for (const at of [8, 14]) {
+      L.viewJumped(); state.openAhead = { ratio: 1, at: 0 }; run(60);
+      const base = lit(0.8 * at * S);
+      pass(wait);
+      const from = Math.max(lit(0.8 * at * S) / base, 1);
+      state.openAhead = { ratio: 6, at: at * S };
+      let peak = 0;
+      for (let i = 0; i < 90; i++) { run(1); peak = Math.max(peak, lit(0.8 * at * S) / base); }
+      expect(peak / from, `${wait} frames after, ${at} sizes ahead`).toBeLessThan(1.6);
+      expect(L.opening).toBeGreaterThan(0.85);
+    }
+    // none after a jump: what was ahead there is not ahead here
+    state.openAhead = { ratio: 6, at: 5 * S }; run(30);
+    L.viewJumped(); run(3);
+    expect(L.opening).toBe(0);
     L.dispose();
   });
 });

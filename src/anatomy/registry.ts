@@ -15,7 +15,7 @@ import { prune } from '../sdf/prune';
 import { geometryOnly } from '../sdf/geometry';
 import { boxExpand, boxInter, boxEmpty } from '../sdf/math';
 import * as S from '../sdf/build';
-import { CH } from '../sdf/evalBatch';
+import { CH, VARY } from '../sdf/evalBatch';
 import type {
   AnatomyModule, LabelDef, LayerId, LumenSystem, ModuleOutput, PathDef, Poi, TissueDef,
 } from './types';
@@ -72,6 +72,8 @@ export interface Anatomy {
   /** Per tissue CH floats: linear r,g,b, rough, wet, bump. */
   tissueChannels: Float32Array;
   tissuePatterns: Uint8Array;
+  /** Per tissue VARY floats (TissueDef.vary): the second colour as a linear r,g,b ratio to the first, 1 / size, amount (0 = plain). */
+  tissueVary?: Float32Array;
   /** labels[lid]; lid 0 = unknown. */
   labels: LabelDef[];
   pois: Poi[];
@@ -355,11 +357,16 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   // ── tissue channels ──
   const tissueChannels = new Float32Array(tissues.length * CH);
   const tissuePatterns = new Uint8Array(tissues.length);
+  const tissueVary = new Float32Array(tissues.length * VARY);
   if (scan?.tissues) tissues.forEach((t, i) => { const o = scan.tissues![t.key]; if (o) tissues[i] = { ...t, ...o }; });
   tissues.forEach((t, i) => {
     const c = hexToLinear(t.color);
     tissueChannels.set([c[0], c[1], c[2], t.rough, t.wet, t.bump], i * CH);
     tissuePatterns[i] = t.pattern;
+    if (t.vary) {
+      const v = hexToLinear(t.vary.to);
+      tissueVary.set([v[0] / Math.max(c[0], 1e-3), v[1] / Math.max(c[1], 1e-3), v[2] / Math.max(c[2], 1e-3), 1 / t.vary.size, t.vary.amount], i * VARY);
+    }
   });
 
   if (missingT.size) warnings.push(`unknown tissues (rendered as default): ${[...missingT].join(', ')}`);
@@ -374,6 +381,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     tissues,
     tissueChannels,
     tissuePatterns,
+    tissueVary,
     labels,
     // authored in P: the points are mapped to S once (exactly consistent with the warp's M)
     pois: map ? pois.map((p) => poiToScan(map, p, scan)) : pois,

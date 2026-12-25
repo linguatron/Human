@@ -87,6 +87,11 @@ export function gestureCaps(keys: string[]): DocumentFragment {
   return f;
 }
 
+/** The name (and key) of an icon button, shown on hover and keyboard focus (styles.css .hv-tip); the button needs an aria-label. */
+export function tip(text: string, key?: string): HTMLElement {
+  return h('span', { class: 'hv-tip', 'aria-hidden': 'true' }, text, key ? h('kbd', { class: 'hv-kbd' }, key) : null);
+}
+
 /** Elements that can take keyboard focus inside `root` (visible ones only). */
 export function focusables(root: Element): HTMLElement[] {
   const sel = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';

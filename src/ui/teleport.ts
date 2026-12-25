@@ -13,6 +13,8 @@ export interface TeleportMenuOptions {
   /** Current layers / x-ray: the detail pane lists only what a point would change. */
   getView?(): ViewSettings;
   onPick(poi: Poi): void;
+  /** Where «back» leads now: the main menu, the place before the last teleport, nowhere. */
+  getBack(): 'menu' | 'place' | null;
   onBack(): void;
   onClose(): void;
 }
@@ -26,6 +28,8 @@ export class TeleportMenu {
   private readonly count: HTMLElement;
   private readonly detail: HTMLElement;
   private readonly clearBtn: HTMLButtonElement;
+  private readonly backText = h('span', null, 'Назад');
+  private readonly backBtn: HTMLButtonElement;
   private readonly id = nextId('hv-tp');
   private rows: Row[] = [];
   private active = -1;
@@ -48,6 +52,7 @@ export class TeleportMenu {
       onclick: () => { this.input.value = ''; this.render(); this.input.focus(); },
     }, icon('close', 14));
     this.detail = h('div', { class: 'hv-tp-detail', 'aria-live': 'polite' });
+    this.backBtn = h('button', { class: 'hv-btn', type: 'button', onclick: () => this.opts.onBack(), title: 'Backspace' }, icon('back', 16), this.backText);
 
     this.el = h('div', { class: 'hv-dialog hv-glass hv-tp', role: 'dialog', tabindex: '-1', 'aria-modal': 'true', 'aria-labelledby': titleId },
       h('header', { class: 'hv-dialog-head' },
@@ -57,8 +62,7 @@ export class TeleportMenu {
       h('div', { class: 'hv-search' }, icon('search', 16), this.input, this.count, this.clearBtn),
       h('div', { class: 'hv-tp-body' }, this.list, this.detail),
       h('footer', { class: 'hv-dialog-foot' },
-        h('button', { class: 'hv-btn', type: 'button', onclick: () => this.opts.onBack(), title: 'Backspace' },
-          icon('back', 16), 'Назад'),
+        this.backBtn,
         h('span', { class: 'hv-foot-hint hv-k-only' },
           h('kbd', { class: 'hv-kbd' }, '↑'), h('kbd', { class: 'hv-kbd' }, '↓'), ' выбор · ',
           h('kbd', { class: 'hv-kbd' }, 'Enter'), ' перейти · ',
@@ -73,6 +77,10 @@ export class TeleportMenu {
   open(focus: boolean): void {
     this.pois = this.opts.getPois() ?? [];
     this.input.value = '';
+    const back = this.opts.getBack();
+    setText(this.backText, back === 'menu' ? 'В меню' : 'Назад');
+    // (keeps its place, so the key hints stay on the right)
+    this.backBtn.style.visibility = back ? '' : 'hidden';
     this.render();
     if (focus) requestAnimationFrame(() => this.input.focus({ preventScroll: true }));
   }
@@ -122,7 +130,8 @@ export class TeleportMenu {
     h('span', { class: 'hv-poi-scale', title: 'Размер наблюдателя' }, formatScale(poi.scale)),
     );
     btn.addEventListener('click', () => this.opts.onPick(poi));
-    btn.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') this.setActive(idx, false); });
+    // (a pointer that moves: the list opening or scrolling under a resting cursor does not choose)
+    btn.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && (e.movementX || e.movementY)) this.setActive(idx, false); });
     btn.addEventListener('focus', () => this.setActive(idx, false));
     return btn;
   }
@@ -226,7 +235,7 @@ export class TeleportMenu {
     if (e.code === 'Backspace') {
       e.preventDefault();
       e.stopPropagation();
-      this.opts.onBack();
+      if (this.opts.getBack()) this.opts.onBack();
       return;
     }
     const m = e.code.match(/^Digit([1-9])$/);

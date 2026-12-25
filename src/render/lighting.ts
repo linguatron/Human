@@ -39,7 +39,9 @@ import { getActiveOutput, getActiveRenderer } from './renderer';
 import { aaForQuality, decodeDepthTexel, type FrameOutput } from './output';
 import { StudioBackground } from './background';
 import { createStudioEnvironment, STUDIO_DIRS } from './environment';
-import { LAMP_SPEC, LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
+import type { OpenAhead } from './openAhead';
+import { LOOK } from './post';
+import { LAMP_SPEC, LIGHT_OPEN, LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
 import { ExposureMeter, METER } from './exposureMeter';
 import { eyeApexDepth, eyeStrength, openingInside } from './cavity';
 
@@ -127,6 +129,24 @@ export const LIGHT = {
   reachRateFast: 0.3,
   /** Upper bound of the reach (× scale). */
   reachMax: 2000,
+  /**
+   * A larger cavity behind a narrowing ahead (state.openAhead, openAhead.ts: how many times wider, how far the
+   * narrowing). The exposure meter only saw the bright lips of the ileocaecal valve and kept the caecum behind it
+   * black for 0.6 s after the passage. From openRatio[0] to openRatio[1] times wider the falloff behind the narrowing
+   * is compensated up to openGainMax BEFORE the camera passes; the walls before it keep their light (opening the
+   * whole reach made them flash: 91 → 120 in two frames before the epiglottis). Once open, the ratio may fall to
+   * openKeep of that until the passage (it changes from one query to the next). Time constants (s): on / off behind the passage / off
+   * when the cavity is lost before it (the view turned away for longer than openHold, the X-ray), and of the
+   * distance to the narrowing: farther / nearer than thought (the walls up to it light up slowly).
+   */
+  openRatio: [4.2, 5] as [number, number],
+  openKeep: 0.7,
+  openGainMax: 120,
+  openUp: 0.15,
+  openDown: 1.6,
+  openLost: 0.3,
+  openHold: 0.2,
+  openAt: [0.15, 0.8] as [number, number],
   /** Reach adaptation time constants (s): growing / shrinking. */
   reachUp: 0.5,
   reachDown: 0.25,
@@ -148,15 +168,19 @@ export const LIGHT = {
 /** state.wallDist at or above this (m) is the "nothing measured / nothing near" value. */
 const WALL_UNKNOWN = 9.99;
 
-const OUT_TOP = new THREE.Color(0x2b3342);
-const OUT_HORIZON = new THREE.Color(0x1c2129);
-const OUT_BOTTOM = new THREE.Color(0x0e1014);
-const IN_FOG = new THREE.Color(0x1d0907);
+const OUT_TOP = new THREE.Color(0x161a22);
+const OUT_HORIZON = new THREE.Color(0x1e242e);
+const OUT_BOTTOM = new THREE.Color(0x101319);
+/** Depth of a lumen: light scattered in the walls and the medium, a deep red rather than a black hole. */
+const IN_FOG = new THREE.Color(0x36100c);
 
 /** Exponential smoothing factor for rate k (1/s) over dt. */
 function damp(k: number, dt: number): number {
   return 1 - Math.exp(-k * dt);
 }
+
+/** The bounce card, and a brighter one for views from below, where the underside is the subject. */
+const GROUND = new THREE.Color(0x5e504a), GROUND_BELOW = new THREE.Color(0x9c8f88);
 
 export class Lighting {
   readonly hemi: THREE.HemisphereLight;
@@ -186,6 +210,14 @@ export class Lighting {
   /** Effective reach of the lamp (m): d0 · (reachFar / d0)^reachStrength. */
   reach = 0;
   private reachFast = 0;
+  /** How far the light is opened for a larger cavity ahead (0…1, LIGHT.open*), and the distance to its entrance (m). */
+  opening = 0;
+  private openAt = 0;
+  /** Seconds since the cavity ahead was last seen, and the camera of the last frame (what has been flown of openAt). */
+  private openUnseen = 0;
+  /** The narrowing has been passed: only a new full opening counts, not LIGHT.openKeep of one. */
+  private openPassed = false;
+  private readonly openPos = new THREE.Vector3();
   /** Waiting for the first depth measurement after a jump (snap the reach to it). */
   private reachSnap = true;
   private lastDepth: unknown = null;
@@ -211,7 +243,7 @@ export class Lighting {
 
   constructor(private scene: THREE.Scene) {
     // warm, fairly bright ground colour = bounce card: shadow sides stay readable
-    this.hemi = new THREE.HemisphereLight(0xd3dcec, 0x5e504a, LIGHT.hemi);
+    this.hemi = new THREE.HemisphereLight(0xd3dcec, GROUND, LIGHT.hemi);
     this.hemi.name = 'studio-hemi';
     this.key = new THREE.DirectionalLight(0xfff1e2, LIGHT.key);
     this.key.name = 'studio-key';
@@ -297,12 +329,16 @@ export class Lighting {
     }
 
     // anti-aliasing path of the quality preset (output.ts)
-    getActiveOutput()?.setMode(aaForQuality(state.quality.id));
+    const output = getActiveOutput();
+    output?.setMode(aaForQuality(state.quality.id));
+    if (output) output.post.detail = state.quality.id === 'low' ? 0 : 1;
 
     camera.getWorldPosition(this.tmpV);
     // teleport / big jump / big scale step (also the first frame): snap instead of adapting
     const jumped = this.detectJump(this.tmpV, s);
     if (jumped) this.followFast = LIGHT.jumpFollow;
+    const from = this.openPos.negate().add(this.tmpV), fx = from.x, fy = from.y, fz = from.z;
+    this.openPos.copy(this.tmpV);
     const targetInside = Lighting.insideFor(state.insideness, this.tmpV, s);
     const targetLamp = state.headlamp ? 1 : 0;
     if (!this.initialised) {
@@ -322,7 +358,9 @@ export class Lighting {
     // ── studio frame follows the camera yaw (smoothed; at once right after a jump: a teleport that also turns
     // the view would otherwise fade in while the highlights still swing across the scene) ──
     camera.getWorldDirection(this.tmpV);
+    const flown = fx * this.tmpV.x + fy * this.tmpV.y + fz * this.tmpV.z;
     const hl = Math.hypot(this.tmpV.x, this.tmpV.z);
+    const up = THREE.MathUtils.smoothstep(this.tmpV.y, 0.05, 0.75);
     if (hl > 0.15) {
       const yaw = Math.atan2(-this.tmpV.x, -this.tmpV.z);
       if (!this.initialised) this.yaw = yaw;
@@ -339,8 +377,17 @@ export class Lighting {
       l.position.set(v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy).multiplyScalar(10);
     };
     place(this.key, STUDIO_DIRS.key);
+    // seen from below the subject shows its underside: the key comes down to it, as a photographer's would
+    this.key.position.y *= 1 - 1.15 * up;
+    this.hemi.groundColor.copy(GROUND).lerp(GROUND_BELOW, up);
     place(this.rim, STUDIO_DIRS.rim);
     this.scene.environmentRotation.set(0, this.yaw, 0);
+    // what the finishing passes need to know of the light (post.ts)
+    LOOK.inside = inside;
+    LOOK.xray = xray;
+    LOOK.key.copy(this.key.position).normalize();
+    LOOK.time += dt;
+    LOOK.ready = true;
 
     this.hemi.intensity = LIGHT.hemi * out;
     this.key.intensity = LIGHT.key * out;
@@ -358,11 +405,16 @@ export class Lighting {
     const lampI = LIGHT.lampIrradiance * (ref * ref + r0 * r0) * this.exposure * metered;
     // reach in large cavities (far walls from the depth meter)
     const d0 = Lighting.litDistance(this.exposure, s);
+    this.updateOpening(state.openAhead, lamp, dt, jumped, xray, flown, 1.5 * Math.max(d0, s));
     this.updateReach(d0, s, lamp, dt, jumped);
     this.xrayReach(d0, jumped, xray);
     const gain = Lighting.reachGain(this.reach, d0);
     LIGHT_REACH.value.set(d0, LIGHT.reachK, gain > 1.0001 ? gain : 0);
-    const range = Math.max(s * LIGHT.rangeK, this.reach * LIGHT.reachRange);
+    LIGHT_OPEN.value.set(this.openAt, this.opening, LIGHT.openGainMax);
+    // the lamp's range and the fog open with the cavity ahead
+    const lit = Math.min(d0 * Math.pow(LIGHT.openGainMax, 1 / Math.max(LIGHT.reachK, 1e-3)), LIGHT.reachMax * s);
+    const seen = lit > this.reach ? this.reach * Math.pow(lit / this.reach, this.opening) : this.reach;
+    const range = Math.max(s * LIGHT.rangeK, seen * LIGHT.reachRange);
     this.lamp.intensity = lampI * lamp;
     this.lamp.distance = range;
     this.lamp.decay = 2;
@@ -382,12 +434,14 @@ export class Lighting {
     setLightSet(Lighting.lightSetFor(inside, this.lampOn));
 
     // ── fog + background ──
-    this.fog.density = inside / Math.max(s * LIGHT.fogK, this.reach * LIGHT.reachFog);
+    this.fog.density = inside / Math.max(s * LIGHT.fogK, seen * LIGHT.reachFog);
     this.fog.color.copy(IN_FOG);
     const top = this.tmpC.copy(OUT_TOP).lerp(IN_FOG, inside);
     const hor = this.tmpC2.copy(OUT_HORIZON).lerp(IN_FOG, inside);
     const bot = this.tmpC3.copy(OUT_BOTTOM).lerp(IN_FOG, inside);
-    this.background.update(camera, top, hor, bot, 0.35 * out);
+    // (the glowing outline of the transparent body needs the darker studio)
+    const dark = 1 - 0.55 * xray * out;
+    this.background.update(camera, top.multiplyScalar(dark), hor.multiplyScalar(dark), bot.multiplyScalar(dark), 0.36 * out, 0.8 * out * (1 - 0.7 * xray));
   }
 
   /** Light set the tissue programs need for an inside blend and headlamp blend (see LIGHT_SETS). */
@@ -453,6 +507,42 @@ export class Lighting {
   static reachGain(reach: number, d0: number): number {
     if (!(reach > d0 && d0 > 0)) return 1;
     return Math.min(Math.pow(reach / d0, LIGHT.reachK), LIGHT.reachGainMax);
+  }
+
+  /**
+   * The larger cavity ahead (LIGHT.open*): opens within ≈ 0.2 s, closes slowly behind the passage. Not in the X-ray.
+   * `flown`: how far the camera has come along its view since the last frame (m); `near`: a narrowing nearer than
+   * this counts as reached. Lost before that, the cavity keeps its distance while the light closes: the walls in
+   * front of the narrowing must not flash.
+   */
+  private updateOpening(ahead: OpenAhead, lamp: number, dt: number, jumped: boolean, xray: number, flown: number, near: number): void {
+    // (after a jump the last answer still tells of the old place)
+    if (jumped) ahead.ratio = 1;
+    if (jumped || lamp < 0.02) { this.opening = 0; this.openPassed = false; return; }
+    const [lo, hi] = LIGHT.openRatio, keep = this.opening > 0.3 && !this.openPassed ? LIGHT.openKeep : 1;
+    const ease = (tau: number) => 1 - Math.exp(-Math.max(dt, 0) / tau);
+    let target = lamp >= 0.9 && xray <= 0 ? THREE.MathUtils.smoothstep(ahead.ratio, lo * keep, hi * keep) : 0;
+    this.openAt = Math.max(0, this.openAt - flown);
+    let down = LIGHT.openDown;
+    if (target > 0) {
+      this.openUnseen = 0;
+      this.openPassed = false;
+      // (the narrowing found can change from one query to the next)
+      if (this.opening <= 0) this.openAt = ahead.at;
+      else this.openAt += (ahead.at - this.openAt) * ease(LIGHT.openAt[ahead.at > this.openAt ? 0 : 1]);
+      // (the light of the last passage still closing: no more of it before the distance has caught up with the new one)
+      if (this.openAt < 0.75 * ahead.at) target = Math.min(target, this.opening);
+    } else if (this.openAt <= near) {
+      // through: everything ahead is the cavity
+      this.openPassed = true;
+      this.openAt -= this.openAt * ease(LIGHT.openAt[0]);
+    } else {
+      this.openUnseen += dt;
+      if (xray <= 0 && this.openUnseen < LIGHT.openHold) target = this.opening;
+      down = LIGHT.openLost;
+    }
+    this.opening += (target - this.opening) * ease(target > this.opening ? LIGHT.openUp : down);
+    if (this.opening < 1e-3) this.opening = 0;
   }
 
   /** Reach of the lamp: far walls in view (depth meter), smoothed; snaps to the first measurement after a jump. */

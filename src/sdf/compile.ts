@@ -156,7 +156,7 @@ export function compile(root: SdfNode, res: Resolver, opts: CompileOptions = {})
         const ch = rec(n.ch, ovT, ovL, defT, defL, fb);
         return {
           op: 'disp', ch, fn: n.fn, amp: n.amp, freq: n.freq,
-          axis: n.axis ?? [0, 1, 0], seed: n.seed ?? 0, bb: boxExpand(ch.bb, Math.abs(n.amp)),
+          axis: n.axis ?? [0, 1, 0], seed: n.seed ?? 0, ...(n.sink ? { sid: res.tissue(n.sink) } : {}), bb: boxExpand(ch.bb, Math.abs(n.amp)),
         };
       }
       case 'warp': {
@@ -266,7 +266,7 @@ function compileTube(n: Tube, tid: number, lid: number, chunk: number, fb: CFibe
     const sp = pts.slice(i, j + 1), sr = r.slice(i, j + 1), sl = len.slice(i, j + 1);
     const leaf = {
       k: 'tube', pts: sp, r: sr, len: sl.map((x) => x - sl[0]), s0: s0 + sl[0],
-      ringAmp: n.ringAmp ?? 0, ringPeriod: n.ringPeriod ?? 1, tid, lid, bb: [0, 0, 0, 0, 0, 0] as Box,
+      ringAmp: n.ringAmp ?? 0, ringPeriod: n.ringPeriod ?? 1, tid, lid, ...(n.fine ? { fine: n.fine } : {}), bb: [0, 0, 0, 0, 0, 0] as Box,
     } as CPrim;
     if (fb) { leaf.fb = fb; if (source) leaf.fs = fb; }
     leaf.bb = primBox(leaf);

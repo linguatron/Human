@@ -53,11 +53,22 @@ const ATTENUATION_PATCHED = 'max( pow( lightDistance, decayExponent ) + uTsLight
  */
 export const LIGHT_REACH: { value: THREE.Vector3 } = { value: new THREE.Vector3(1, 0, 0) };
 
+/**
+ * A larger cavity behind a narrowing ahead, set by Lighting each frame: (distance of the narrowing, share 0…1, gMax).
+ * Behind the narrowing the falloff is compensated up to this gMax whatever the reach is; the walls before it — the
+ * lips of the opening, the tube the camera is in — keep their light. The share is one of the gain's logarithm: full
+ * gains are ×20…120, a linear 10 % of that would already double the light. Share 0 (or unset): off.
+ */
+export const LIGHT_OPEN: { value: THREE.Vector3 } = { value: new THREE.Vector3(0, 0, 0) };
+
 const REACH_PARS = /* glsl */ `
 uniform float uTsLightSoft;
 uniform vec3 uTsReach;
+uniform vec3 uTsAhead;
 float tsReachGain( const in float d ) {
-  return uTsReach.z > 1.0 ? min( pow( max( d / uTsReach.x, 1.0 ), uTsReach.y ), uTsReach.z ) : 1.0;
+  float full = pow( max( d / max( uTsReach.x, 1e-9 ), 1.0 ), uTsReach.y );
+  float g = uTsReach.z > 1.0 ? min( full, uTsReach.z ) : 1.0;
+  return uTsAhead.y > 0.0 ? g * pow( max( min( full, uTsAhead.z ) / g, 1.0 ), uTsAhead.y * smoothstep( uTsAhead.x, 1.5 * uTsAhead.x + 1e-9, d ) ) : g;
 }
 `;
 
@@ -80,10 +91,11 @@ export const LIGHTS_PARS_SCALE_FREE: string = THREE.ShaderChunk.lights_pars_begi
   ? REACH_PARS + THREE.ShaderChunk.lights_pars_begin.replace(ATTENUATION_ORIGINAL, ATTENUATION_PATCHED)
   : THREE.ShaderChunk.lights_pars_begin;
 
-/** Bind the shared uniforms of LIGHTS_PARS_SCALE_FREE (lamp softening and reach). */
+/** Bind the shared uniforms of LIGHTS_PARS_SCALE_FREE (lamp softening, reach, the cavity ahead). */
 export function bindLightUniforms(uniforms: Record<string, { value: unknown }>): void {
   uniforms.uTsLightSoft = LIGHT_SOFT;
   uniforms.uTsReach = LIGHT_REACH;
+  uniforms.uTsAhead = LIGHT_OPEN;
 }
 
 /** True when the attenuation patch could be applied to this three.js version. */
@@ -218,22 +230,43 @@ const VERTEX_LOG_DEPTH = /* glsl */ `
  * single triangles of the heart showed through the aorta at the upper edge of the overlap, where the heart
  * ends. With the pull the vessel, whose wall goes on, covers that edge. At the lower edge, in the outflow
  * tract, it is the vessel that ends: pulled there, its own edge would show as a ring, so the pull fades
- * out inside the overlap (DEPTH_PULL_ROOT) and is 0 everywhere else. (polygonOffset cannot do this: its units
- * vanish in the 32-bit float depth buffer near the camera, its slope factor alone left some triangles.)
+ * out inside the overlap (DEPTH_PULL_ROOT); below the valve it turns round and the vessel lies behind the heart's
+ * whole wall (single triangles of its end shone through the cusps as pale scraps). 0 everywhere else. (polygonOffset
+ * cannot do this: its units vanish in the 32-bit float depth buffer near the camera, its slope factor alone left
+ * some triangles.)
  */
 export const DEPTH_PULL_VESSELS = 4e-5;
 export const DEPTH_PULL_REL = 0.004;
 /**
+ * The same for the whole muscle layer (m): the sheets of the scalp and the fan of the temporal muscle lie on the bone,
+ * 1 mm thick, and from a distance the coarser mesh of the vault came through them in rows of single triangles.
+ */
+export const DEPTH_PULL_MUSCLES = 1.2e-3;
+/**
  * Where the pull acts, in the frame of the aortic valve (centre and outflow axis from the anatomy's own POIs, so it
  * follows the body model: uTsRootC, uTsRootN; materials.ts aorticRoot). Metres. h: heights above the valve where it
- * starts and is full (the vessel wall ends 1 mm below the valve, the heart wall 6.6 mm above it or higher); r:
+ * starts and is full (the vessel wall ends 1–13 mm below the valve, the heart wall 6.6 mm above it or higher); r:
  * distances from the valve where it starts to fade and is 0 (the heart's edge lies within 17.9 mm; the right
- * ventricle's outflow, with an overlap of its own, begins at 19.1 mm). Checked by tests/aortic-root-pull.test.ts.
+ * ventricle's outflow, with an overlap of its own, begins at 19.1 mm); back: heights below which it pushes back in
+ * full and above which not at all. Checked by tests/aortic-root-pull.test.ts.
  */
-export const DEPTH_PULL_ROOT = { h: [0.0005, 0.005], r: [0.018, 0.0195] } as const;
+export const DEPTH_PULL_ROOT = { h: [0.0005, 0.005], r: [0.018, 0.0195], back: [-0.0008, 0.0002] } as const;
+
+/**
+ * The scan's skin, its eyes and its hairs lie closer than they are by this many metres at the distance w: until the
+ * fine meshes are there, the coarse ones of the skull and the muscles come through the skin (pale specks in the hair).
+ * 0 close up, where the skin meets the atlas at the nostrils, the ears and the eyes.
+ */
+export const SKIN_PULL = 'min( 0.006, 0.02 * max( 0.0, gl_Position.w - 0.15 ) )';
+/** … for shaders with three.js's logarithmic depth (after its chunk logdepthbuf_vertex). */
+export const SKIN_PULL_VERT = /* glsl */ `
+#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+  vFragDepth -= ${SKIN_PULL};
+#endif
+`;
 
 /** Its uniforms (vertex shader). */
-export const VERTEX_DEPTH_PULL_PARS = 'uniform float uTsPull;\nuniform vec3 uTsRootC;\nuniform vec3 uTsRootN;\n';
+export const VERTEX_DEPTH_PULL_PARS = 'uniform float uTsPull;\nuniform float uTsPullAll;\nuniform vec3 uTsRootC;\nuniform vec3 uTsRootN;\n';
 
 /** GLSL after VERTEX_LOG_DEPTH: d(depth)/dw × the pull of uniform uTsPull around the aortic root. */
 export const VERTEX_DEPTH_PULL = /* glsl */ `
@@ -241,9 +274,14 @@ export const VERTEX_DEPTH_PULL = /* glsl */ `
   {
     float tsW = max( gl_Position.w, 0.0 );
     vec3 tsRoot = cameraPosition + vTsRel - uTsRootC;
-    float tsPull = uTsPull * smoothstep( ${DEPTH_PULL_ROOT.h.join(', ')}, dot( tsRoot, uTsRootN ) )
-      * ( 1.0 - smoothstep( ${DEPTH_PULL_ROOT.r.join(', ')}, length( tsRoot ) ) );
-    gl_Position.z -= min( tsPull, ${DEPTH_PULL_REL} * tsW ) * 1.4426950 / ( 1.0 + tsW ) * logDepthBufFC * tsW;
+    float tsRootH = dot( tsRoot, uTsRootN );
+    float tsPull = uTsPull * ( smoothstep( ${DEPTH_PULL_ROOT.h.join(', ')}, tsRootH ) - 1.0 + smoothstep( ${DEPTH_PULL_ROOT.back.join(', ')}, tsRootH ) )
+      * ( 1.0 - smoothstep( ${DEPTH_PULL_ROOT.r.join(', ')}, length( tsRoot ) ) ) + uTsPullAll;
+    tsPull = min( tsPull, ${DEPTH_PULL_REL} * tsW );
+    #ifdef TS_SKIN
+      tsPull = ${SKIN_PULL};
+    #endif
+    gl_Position.z -= tsPull * 1.4426950 / ( 1.0 + tsW ) * logDepthBufFC * tsW;
   }
 #endif
 `;

@@ -353,18 +353,14 @@ function uvNormal(p: [number, number][], i: number): [number, number] {
   return [-dw / l, du / l];
 }
 
-/**
- * Retinal vessels (solids, subtracted from the lumen): rounded tubes lying on the retina and
- * protruding half their radius into the eye (≈ 30–50 µm for the main branches; low, broad ridges
- * mesh smoothly at the coarse cells of a fundus view), artery and vein side by side
- * (the vein wider and darker). From the floor of the optic-disc cup the trunks climb its wall. In the
- * cavity the HUD keeps the chamber's name (runtime.region evaluates the lumen with keepInside).
- */
-export function retinalVessels(): SdfNode {
+/** A retinal artery or vein: smooth centre line (fundus degrees, left eye) and radius (mm) per point. */
+export interface RetinalLine { kind: 'artery' | 'vein'; uv: [number, number][]; r: number[] }
+
+/** Centre lines of the retinal arteries, then of the veins (also drawn by render/fundus.ts). */
+export function retinalLines(): RetinalLine[] {
   const defs = withTwigs(VESSELS);
-  const parts: SdfNode[] = [];
-  for (const [kind, tissue, rs, sign] of [['artery', 'eye_retinal_artery', 0.78, -1], ['vein', 'eye_retinal_vein', 1, 1]] as const) {
-    void kind;
+  const out: RetinalLine[] = [];
+  for (const [kind, rs, sign] of [['artery', 0.78, -1], ['vein', 1, 1]] as const) {
     // offset centrelines (uv) per branch; a child starts on its parent's offset line
     const lines: [number, number][][] = [];
     defs.forEach((v, i) => {
@@ -376,19 +372,29 @@ export function retinalVessels(): SdfNode {
         return [u + sign * half * n[0], w + sign * half * n[1]];
       });
       lines[i] = line;
-      const dense = densify(line, 4);
-      const n = dense.length;
-      const pts: V3[] = [], rad: number[] = [];
-      dense.forEach(([u, w], j) => {
-        const r = rs * (v.r[0] + ((v.r[1] - v.r[0]) * j) / Math.max(1, n - 1));
-        const d = fundusDir(u, w);
-        pts.push(onGlobe(d, G.Ri + cupDepth(d) + 0.5 * r));
-        rad.push(mm(r));
-      });
-      parts.push(S.tube(pts, rad, { t: tissue, l: 'eye_retinal_vessels' }));
+      const uv = densify(line, 4);
+      const n = uv.length;
+      out.push({ kind, uv, r: uv.map((_, j) => rs * (v.r[0] + ((v.r[1] - v.r[0]) * j) / Math.max(1, n - 1))) });
     });
   }
-  return S.union(...parts);
+  return out;
+}
+
+/**
+ * Retinal vessels (solids, subtracted from the lumen): rounded tubes lying on the retina and
+ * protruding half their radius into the eye (≈ 30–50 µm for the main branches; low, broad ridges
+ * mesh smoothly at the coarse cells of a fundus view), artery and vein side by side
+ * (the vein wider and darker). From the floor of the optic-disc cup the trunks climb its wall. In the
+ * cavity the HUD keeps the chamber's name (runtime.region evaluates the lumen with keepInside).
+ */
+export function retinalVessels(): SdfNode {
+  return S.union(...retinalLines().map((v) => {
+    const pts = v.uv.map(([u, w], j): V3 => {
+      const d = fundusDir(u, w);
+      return onGlobe(d, G.Ri + cupDepth(d) + 0.5 * v.r[j]);
+    });
+    return S.tube(pts, v.r.map(mm), { t: v.kind === 'artery' ? 'eye_retinal_artery' : 'eye_retinal_vein', l: 'eye_retinal_vessels' });
+  }));
 }
 
 // ─────────────────────────── chambers (lumen) ───────────────────────────

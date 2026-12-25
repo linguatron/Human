@@ -1,12 +1,13 @@
 /**
- * Procedural low-poly geometries of micro-structure prototypes.
+ * Procedural geometries of micro-structure prototypes, up to three levels of detail each.
  * Units: 1 = ProtoDef.size; local +Y = surface normal (base at y ≈ 0), +X = fibre direction
  * for tangent-oriented prototypes. Vertex colours (linear) give within-instance variation;
- * per-instance tint multiplies them.
+ * per-instance tint multiplies them. The fine detail (cell mosaics, capillaries, creases) is in the
+ * shader (microGlsl.ts), the outlines are here.
  */
 import * as THREE from 'three';
-import type { MicroKey } from './catalog';
-import { Rng } from './random';
+import { mosaicCap, PROTOS, type MicroKey } from './catalog';
+import { hash4, Rng } from './random';
 
 type Col = THREE.ColorRepresentation | ((x: number, y: number, z: number) => THREE.Color);
 
@@ -21,6 +22,18 @@ class Geo {
   private nor: number[] = [];
   private col: number[] = [];
   private idx: number[] = [];
+  /** Extra per-vertex attribute (name, components); vertices added without a value read 0. */
+  private readonly ext: number[] = [];
+
+  constructor(private readonly extName = '', private readonly extSize = 4) {}
+
+  /** add() with one value of the extra attribute per vertex of `g`. */
+  addExt(g: THREE.BufferGeometry, color: Col, value: (i: number) => readonly number[]): this {
+    const base = this.pos.length / 3, n = g.getAttribute('position').count;
+    while (this.ext.length < base * this.extSize) this.ext.push(0);
+    for (let i = 0; i < n; i++) this.ext.push(...value(i));
+    return this.add(g, color);
+  }
 
   add(g: THREE.BufferGeometry, color: Col, m: THREE.Matrix4 = new THREE.Matrix4()): this {
     if (!g.getAttribute('normal')) g.computeVertexNormals();
@@ -49,6 +62,10 @@ class Geo {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
     const n = this.pos.length / 3;
+    if (this.extName) {
+      while (this.ext.length < n * this.extSize) this.ext.push(0);
+      g.setAttribute(this.extName, new THREE.Float32BufferAttribute(this.ext, this.extSize));
+    }
     g.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(this.idx, 1) : new THREE.Uint16BufferAttribute(this.idx, 1));
     g.computeBoundingSphere();
     g.computeBoundingBox();
@@ -64,79 +81,108 @@ const S = (x: number, y: number, z: number) => new THREE.Matrix4().makeScale(x, 
 
 /** Linear colour from sRGB hex. */
 const C = (hex: number) => new THREE.Color(hex);
-/** Gradient colour function along local y between y0 and y1. */
-const gradY = (a: number, b: number, y0: number, y1: number) => {
-  const ca = C(a), cb = C(b);
-  return (_x: number, y: number) => _c.copy(ca).lerp(cb, THREE.MathUtils.clamp((y - y0) / (y1 - y0), 0, 1));
-};
 
 /** Lathe around +Y from (radius, y) points ordered bottom → top (outward normals). */
 function lathe(pts: [number, number][], segments: number): THREE.BufferGeometry {
   return new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(Math.max(r, 0), y)), segments);
 }
 
-/** Tapered tube from a to b (radii ra at a, rb at b). */
-function tube(a: THREE.Vector3, b: THREE.Vector3, ra: number, rb: number, radial = 5, segs = 1, open = true): [THREE.BufferGeometry, THREE.Matrix4] {
-  const d = new THREE.Vector3().subVectors(b, a);
-  const len = d.length();
-  const g = new THREE.CylinderGeometry(rb, ra, len, radial, segs, open);
-  const q = new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), d.normalize());
-  const m = new THREE.Matrix4().compose(new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5), q, V(1, 1, 1));
-  return [g, m];
-}
+const rotZ = (a: number) => new THREE.Matrix4().makeRotationZ(a);
 
-/** Bend a +Y-oriented geometry along +X: x += k·y². */
-function bendX(g: THREE.BufferGeometry, k: number): THREE.BufferGeometry {
-  const p = g.getAttribute('position');
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i);
-    p.setX(i, p.getX(i) + k * Math.max(y, 0) * Math.max(y, 0));
+// ───────────────────────────── prototypes ─────────────────────────────
+
+/** Smooth value noise −1…1 (shapes that must differ from a sphere: folds of a white cell). */
+function vnoise(x: number, y: number, z: number, seed = 0): number {
+  const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z);
+  const f = (t: number) => t * t * (3 - 2 * t);
+  const u = f(x - X), v = f(y - Y), w = f(z - Z);
+  let r = 0;
+  for (let i = 0; i < 8; i++) {
+    const a = i & 1, b = (i >> 1) & 1, c = i >> 2;
+    r += (hash4(X + a, Y + b, Z + c, seed) / 4294967296) * (a ? u : 1 - u) * (b ? v : 1 - v) * (c ? w : 1 - w);
   }
-  g.deleteAttribute('normal');
-  g.computeVertexNormals();
-  return g;
+  return r * 2 - 1;
 }
 
-/** Open spherical cup (opening up), radius r, opening half-angle a0 (rad from +Y). */
-function cup(r: number, a0: number, segments: number, rings: number): THREE.BufferGeometry {
-  const pts: [number, number][] = [];
-  for (let i = 0; i <= rings; i++) {
-    const t = Math.PI - (Math.PI - a0) * (i / rings);
-    pts.push([r * Math.sin(t), r * Math.cos(t)]);
+/**
+ * Top of a cell in a continuous sheet: a dome y(r), the same for every cell and wider than the
+ * cell's share of the surface. Where two of them overlap the depth buffer keeps the higher one, and
+ * two equal domes are equally high exactly on the line halfway between their centres — so jittered
+ * instances turn into a gapless mosaic of irregular polygons with a crease at every border, whatever
+ * the neighbours are. The rim dives under the tissue surface.
+ */
+function sheet(radius: number, top: number, drop: number, power: number, segments: number, rings: number): THREE.BufferGeometry {
+  const pts: [number, number][] = [[radius * 1.04, top - drop - 0.12]];
+  for (let i = rings; i >= 0; i--) {
+    const t = i / rings;
+    pts.push([radius * t, top - drop * Math.pow(t, power)]);
   }
   return lathe(pts, segments);
 }
 
-const rotX = (a: number) => new THREE.Matrix4().makeRotationX(a);
-const rotZ = (a: number) => new THREE.Matrix4().makeRotationZ(a);
-const rotY = (a: number) => new THREE.Matrix4().makeRotationY(a);
-const mul = (...ms: THREE.Matrix4[]) => ms.reduce((acc, m) => acc.multiply(m), new THREE.Matrix4());
-
-// ───────────────────────────── prototypes ─────────────────────────────
-
-function villi(): THREE.BufferGeometry {
-  return new Geo().add(
-    lathe([[0, -0.15], [0.1, -0.15], [0.1, 0], [0.085, 0.3], [0.092, 0.6], [0.095, 0.78], [0.088, 0.88], [0.074, 0.945], [0.052, 0.985], [0.027, 1.005], [0, 1.012]], 12),
-    gradY(0xb8665c, 0xf3b9a4, 0, 1),
-  ).build();
+/**
+ * A villus on its share of the floor (mosaicGlsl.ts villi): places s along the way out — 0 the tip,
+ * 0.74 the foot of the finger, 1 the common border of the floors, above 1 the skirt.
+ */
+function villi(lod: number): THREE.BufferGeometry {
+  const rings = [
+    [0.03, 0.07, 0.11, 0.15, 0.19, 0.225, 0.26, 0.31, 0.37, 0.43, 0.49, 0.55, 0.6, 0.64, 0.68, 0.71, 0.74, 0.8, 0.88, 1, 1.12],
+    [0.05, 0.11, 0.17, 0.23, 0.29, 0.4, 0.51, 0.61, 0.68, 0.74, 0.86, 1, 1.12],
+    [0.08, 0.17, 0.27, 0.45, 0.63, 0.74, 1, 1.12],
+  ][lod];
+  return polar(rings, [28, 16, 9][lod], (s, th) => {
+    const q = Math.min(s / 0.74, 1), r = s > 0.74 ? 0.13 + (0.3 - 0.13) * Math.min((s - 0.74) / 0.26, 1) : 0.1 * Math.min(q * 3, 1);
+    return V(r * Math.cos(th), s > 1 ? -0.1 : 0.1 + 0.98 * (1 - q), r * Math.sin(th));
+  });
 }
 
-function cilia(): THREE.BufferGeometry {
-  const geo = new Geo();
-  // apical surface of the ciliated cell
-  geo.add(lathe([[0.6, -0.25], [0.6, -0.02], [0.5, 0.03], [0.3, 0.065], [0, 0.07]], 6), C(0xd98f8a));
-  const rng = new Rng(11);
-  const spots: [number, number][] = [[0, 0]];
-  for (let i = 0; i < 6; i++) spots.push([0.22 * Math.cos(i * Math.PI / 3), 0.22 * Math.sin(i * Math.PI / 3)]);
-  for (let i = 0; i < 12; i++) spots.push([0.43 * Math.cos(i * Math.PI / 6 + 0.26), 0.43 * Math.sin(i * Math.PI / 6 + 0.26)]);
-  for (const [x, z] of spots) {
-    const len = rng.range(0.85, 1.05);
-    const g = new THREE.CylinderGeometry(0.018, 0.026, len, 3, 3, true);
-    g.translate(0, len / 2, 0);
-    bendX(g, 0.22);
-    const m = mul(T(x, 0.05, z), rotY(rng.sym(0.25)), rotZ(rng.sym(0.08)), rotX(rng.sym(0.08)));
-    geo.add(g, gradY(0xe6c3ba, 0xfbf0ea, 0, 1), m);
+/**
+ * A ciliated cell (or, variant 1, a goblet cell) of the respiratory epithelium. The cell top is a
+ * sheet() dome. A cilium is a tapered ribbon the vertex shader turns to the lens and bends by the beat
+ * (attribute aCil: root x, root z, height along the cilium 0…1, length; position.x − root = half its
+ * width): round to look at for two triangles a step, so that a cell can have as many as it needs. Real
+ * proportions: 6–7 µm long, 0.25 µm thick; ≈ 200 per cell in life, 150 here. Farther off a dark soft
+ * sheet (aCil.w = −1) stands for the depth of the carpet between them.
+ */
+function cilia(lod: number, variant: number): THREE.BufferGeometry {
+  const geo = new Geo('aCil', 4);
+  const goblet = variant === 1;
+  const R = 1.02, top = goblet ? 0.62 : 0.36, drop = goblet ? 0.56 : 0.3, pw = goblet ? 2.2 : 2.4;
+  const height = (r: number) => top - drop * Math.pow(Math.min(r / R, 1), pw);
+  if (goblet || lod < 2) {
+    const rings = goblet ? [9, 6, 4][lod] : [7, 3][lod], around = goblet ? [32, 20, 12][lod] : [30, 14][lod];
+    geo.addExt(sheet(R, top, drop, pw, around, rings), 0xffffff, () => [goblet ? 1 : 0, 0, 0, 0]);
   }
+  if (goblet) return geo.build();
+  const rng = new Rng(11);
+  if (lod > 0) {
+    const h = [0, 0.34, 0.52][lod], n = [0, 12, 10][lod];
+    const ring = [0.55, 1.05].map((r, k) => Array.from({ length: n }, (_, j) => {
+      const a = ((j + 0.5 * k) / n) * Math.PI * 2;
+      return V(r * 0.74 * Math.cos(a), top + h - 0.3 * k, r * 0.74 * Math.sin(a));
+    }));
+    geo.addExt(ringGrid(ring, V(0, top + h, 0)), 0xffffff, () => [0, 0, h, -1]);
+  }
+  const N = [150, 92, 42][lod], seg = [6, 3, 2][lod], thick = [1, 1.1, 1.35][lod];
+  const pos: number[] = [], nor: number[] = [], idx: number[] = [], ext: number[][] = [];
+  for (let i = 0; i < N; i++) {
+    // sunflower spiral with a little disorder: even cover, no rows
+    const r = 0.66 * Math.sqrt((i + 0.5) / N), a = i * 2.399963 + rng.sym(0.3);
+    const x = r * Math.cos(a) + rng.sym(0.025), z = r * Math.sin(a) + rng.sym(0.025);
+    const len = rng.range(0.82, 1.1), y0 = height(Math.hypot(x, z)) - 0.02, b = pos.length / 3;
+    for (let k = 0; k <= seg; k++) {
+      const t = k / seg, w = 0.0225 * thick * (t > 0.99 ? 0.42 : 1 - 0.28 * t);
+      pos.push(x - w, y0 + t * len, z, x + w, y0 + t * len, z);
+      nor.push(-1, 0, 0, 1, 0, 0);
+      ext.push([x, z, t, len], [x, z, t, len]);
+      if (k < seg) idx.push(b + 2 * k, b + 2 * k + 1, b + 2 * k + 2, b + 2 * k + 1, b + 2 * k + 3, b + 2 * k + 2);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setIndex(idx);
+  geo.addExt(g, 0xffffff, (v) => ext[v]);
   return geo.build();
 }
 
@@ -165,471 +211,552 @@ function ringGrid(rings: THREE.Vector3[][], pole?: THREE.Vector3): THREE.BufferG
   return g;
 }
 
-/** Same grid, open along the strip (rings are polylines, not loops). */
-function stripGrid(rings: THREE.Vector3[][]): THREE.BufferGeometry {
-  const n = rings[0].length;
-  const pos: number[] = [];
-  const idx: number[] = [];
-  for (const r of rings) for (const p of r) pos.push(p.x, p.y, p.z);
-  for (let i = 0; i + 1 < rings.length; i++) {
-    for (let j = 0; j + 1 < n; j++) {
-      const a = i * n + j, b = a + 1, c = a + n, d = b + n;
-      idx.push(a, d, c, a, b, d);
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
+/**
+ * One alveolus: a cup standing in the wall, open to the air. Shape constants shared with the shader
+ * (microGlsl.ts alveolusGlsl), which draws the cup's outline from the walls it shares with the
+ * neighbours; the geometry built here is the lone cup (no neighbours). Units of size (0.36 mm).
+ *  cap     radius where there is no neighbour,
+ *  septum  half-thickness of the wall between two alveoli (7 µm between the two: real),
+ *  height  crest above the instance's origin, floor: bottom of the cup (the tissue is at y = embed),
+ *  mouth   polar angle where the wall ends: a little > π/2, the mouth is hardly narrower than the belly,
+ *  lip     height of the rounded entrance ring,
+ *  apron   width of the shoulder running out into the tissue where there is no neighbour,
+ *  low     how much lower the crest is on a side without a neighbour (the last alveoli are shallow
+ *          dimples of the duct's wall, not pots standing on it).
+ */
+export const ALVEOLUS = { cap: 0.62, septum: 0.01, height: 0.46, floor: 0.12, mouth: 1.74, lip: 0.012, apron: 0.22, low: 0.7 };
+
+/** Scale of the place along the way out stored in the normals of a polar grid. */
+export const POLAR_S = 1.25;
+
+/**
+ * Polar grid of a cell in a mosaic (mosaicGlsl.ts): `point(s, angle)` is the lone cell; the vertex
+ * shader computes the real positions and normals (all vertex attributes are taken), so `normal`
+ * carries the direction from the axis (x, z) and the place along the way out, s / POLAR_S (y).
+ */
+function polar(rings: readonly number[], n: number, point: (s: number, th: number) => THREE.Vector3, stretch: readonly [number, number] = [1, 1]): THREE.BufferGeometry {
+  // (an elongated cell needs more directions towards its ends)
+  const at = (j: number) => Math.atan2(stretch[1] * Math.sin((j / n) * Math.PI * 2), stretch[0] * Math.cos((j / n) * Math.PI * 2));
+  const g = ringGrid(rings.map((s) => Array.from({ length: n }, (_, j) => point(s, at(j)))), point(0, 0));
+  const nor = g.getAttribute('normal');
+  nor.setXYZ(0, 1, 0, 0);
+  rings.forEach((s, k) => {
+    const y = s / POLAR_S, c = Math.sqrt(1 - y * y);
+    for (let j = 0; j < n; j++) nor.setXYZ(1 + k * n + j, c * Math.cos(at(j)), y, c * Math.sin(at(j)));
+  });
+  return new Geo().add(g, 0xffffff).build();
 }
 
-function alveoli(): THREE.BufferGeometry {
-  // A patch of the alveolar sac wall seen from its lumen: seven alveoli as deep pits (bowls with a
-  // dark floor) whose rounded-hexagonal mouths share thin septa, a honeycomb. The tissue surface is
-  // opaque and nothing can be cut into it, so the honeycomb stands on it: the surface is at y = YS
-  // (catalog embed), the septal crests 0.2 above it, the pit floors just above it. A collar slopes
-  // from the outer septa down into the tissue, so the cluster's hollow underside (the outer faces of
-  // the pit walls, dark at the bottom) is closed from every side — no dark stripes on the outside.
-  // The septa of neighbouring pits meet on exactly the same vertices (rounded coordinates), so the
-  // honeycomb has no cracks to see into.
-  // (Before: spherical cups whose floors sat almost at rim height read as low drums with flat
-  // dark tops, and the coarser outer shell let the dark inner wall through as stripes.)
-  const geo = new Geo();
-  const YS = 0.03, YT = YS + 0.25, YB = YS + 0.075, CREST = YT + 0.01;
-  const D = 0.4; // pit pitch (centre to centre)
-  const AP = D / 2 - 0.017; // pit apothem: septa ≈ 0.034 at their thinnest, thicker at the junctions
-  const NA = 24; // samples around (4 per hexagon edge)
-  const STEP = (2 * Math.PI) / NA;
-  const q = (x: number) => Math.round(x * 1e6) / 1e6;
-  /** angle from the nearest edge normal (edge normals point to the neighbours: multiples of 60°) */
-  const phi = (th: number) => {
-    const s = Math.PI / 3;
-    return ((((th + s / 2) % s) + s) % s) - s / 2;
-  };
-  const hexR = (th: number) => (D / 2) / Math.cos(phi(th));
-  const pitR = (th: number) => AP / Math.pow(Math.cos(phi(th)), 0.4); // rounded hexagon
-  const centres: [number, number][] = [[0, 0]];
-  for (let k = 0; k < 6; k++) centres.push([D * Math.cos(k * Math.PI / 3), D * Math.sin(k * Math.PI / 3)]);
-  /** point j of a cell's septal boundary (shared bit-for-bit with the neighbour or the collar) */
-  const edgePt = (c: [number, number], j: number) => {
-    const th = j * STEP, h = hexR(th);
-    return V(q(c[0] + h * Math.cos(th)), CREST, q(c[1] + h * Math.sin(th)));
-  };
+/** Cell of a flat sheet: a disc with the radii of the lone cell, `h` high, and the skirt. */
+const cell = (key: MicroKey, h: number) => (lod: number): THREE.BufferGeometry => {
+  const mosaic = PROTOS.find((p) => p.key === key)!.mosaic;
+  const [rx, rz] = mosaicCap(mosaic);
+  const rings = [
+    [0.07, 0.15, 0.23, 0.31, 0.38, 0.42, 0.47, 0.54, 0.62, 0.7, 0.78, 0.85, 0.91, 0.96, 1, 1.12],
+    [0.16, 0.3, 0.42, 0.54, 0.7, 0.84, 0.94, 1, 1.12],
+    [0.25, 0.42, 0.7, 1, 1.12],
+  ][lod];
+  return polar(rings, [40, 24, 14][lod], (s, th) => {
+    const r = Math.min(s, 1) / Math.hypot(Math.cos(th) / rx, Math.sin(th) / rz);
+    return V(r * Math.cos(th), s > 1 ? 0 : h, r * Math.sin(th));
+  }, mosaic?.stretch);
+};
 
-  const floor = C(0x5c2826), deep = C(0x9a4c49), rim = C(0xf2c2bc), septum = C(0xebb0ac), tissue = C(0xeaa6a4);
-  const cap = C(0xd98a86);
-  const pitCol = (_x: number, y: number) => {
-    const t = THREE.MathUtils.clamp((y - YB) / (YT - YB), 0, 1);
-    if (y > YT + 1e-4) return _c.copy(rim).lerp(septum, THREE.MathUtils.clamp((y - YT) / (CREST - YT), 0, 1));
-    return t < 0.45 ? _c.copy(floor).lerp(deep, t / 0.45) : _c.copy(deep).lerp(rim, (t - 0.45) / 0.55);
+function alveoli(lod: number): THREE.BufferGeometry {
+  const A = ALVEOLUS;
+  const NA = [48, 28, 17][lod];
+  const S = [
+    [0.05, 0.12, 0.19, 0.26, 0.33, 0.4, 0.47, 0.54, 0.61, 0.68, 0.74, 0.8, 0.83, 0.86, 0.9, 0.95, 1, 1.04, 1.08, 1.12, 1.16, 1.2],
+    [0.09, 0.2, 0.31, 0.42, 0.53, 0.64, 0.73, 0.8, 0.85, 0.91, 1, 1.07, 1.14, 1.2],
+    [0.16, 0.34, 0.52, 0.67, 0.8, 0.89, 1, 1.1, 1.2],
+  ][lod];
+  const cup = (s: number, th: number) => {
+    const t = Math.min(s / 0.8, 1), psi = t * A.mouth, l = THREE.MathUtils.clamp((s - 0.8) / 0.2, 0, 1), o = Math.max(s - 1, 0) * 5;
+    const ri = (A.cap - A.septum) * Math.sin(psi), w = 0.5 * (l * l * (3 - 2 * l) + l);
+    const r = ri + (A.cap - ri) * w + A.apron * Math.sin(o * Math.PI / 2);
+    const h = A.floor + (A.height - A.lip - A.floor) * (1 - Math.cos(psi)) / (1 - Math.cos(A.mouth)) + A.lip * Math.sin(l * Math.PI / 2) - (A.height + 0.12) * (1 - Math.cos(o * Math.PI / 2));
+    return V(r * Math.cos(th), h, r * Math.sin(th));
   };
-
-  // pit profile (ρ / pit radius, height 0…1 from the floor to the rim): a flat floor, a rounded
-  // corner and steep walls — where two overlapping clusters cut each other, a neighbour's wall reads
-  // as one more septum and the floors lie level (not slanted bowl walls across the pit)
-  const PROFILE: [number, number][] = [[0.4, 0], [0.66, 0.025], [0.83, 0.09], [0.93, 0.21], [0.98, 0.4], [1, 0.68], [1, 1]];
-  // alveoli differ a little in size and depth (septa of uneven thickness; the crests stay shared)
-  const rng = new Rng(29);
-  let ks = 1, yb = YB;
-  const pitPt = (c: [number, number], th: number, k: number, inset = 0) => {
-    const [f, h] = PROFILE[k], r = pitR(th) * ks * f - inset;
-    return V(c[0] + r * Math.cos(th), yb + (YT - yb) * h, c[1] + r * Math.sin(th));
-  };
-  for (const c of centres) {
-    ks = rng.range(0.9, 1);
-    yb = YB + rng.range(-0.015, 0.02);
-    const rings: THREE.Vector3[][] = [];
-    for (let k = 0; k < PROFILE.length; k++) {
-      const ring: THREE.Vector3[] = [];
-      for (let j = 0; j < NA; j++) ring.push(pitPt(c, j * STEP, k));
-      rings.push(ring);
-    }
-    // the septum's top: rounded shoulder, then the crest on the hexagon (shared with the neighbour)
-    const mid: THREE.Vector3[] = [], top: THREE.Vector3[] = [];
-    for (let j = 0; j < NA; j++) {
-      const th = j * STEP, r = 0.5 * (pitR(th) * ks + hexR(th));
-      mid.push(V(c[0] + r * Math.cos(th), YT + 0.007, c[1] + r * Math.sin(th)));
-      top.push(edgePt(c, j));
-    }
-    rings.push(mid, top);
-    geo.add(ringGrid(rings, V(c[0], yb, c[1])), pitCol);
-    // capillaries in the pit wall: three running from the rim down into the shadow
-    for (let m = 0; m < 3; m++) {
-      const th = (m * 2 * Math.PI) / 3 + 0.5 + c[0] * 3;
-      const pts: THREE.Vector3[] = [];
-      for (let k = 2; k < PROFILE.length; k++) pts.push(pitPt(c, th, k, 0.004));
-      geo.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 5, 0.0065, 3, false), cap);
-    }
-  }
-
-  // outline of the cluster: the three outer edges of every outer cell, in angular order (star-shaped
-  // from the centre); the collar starts on exactly those crest points
-  const outline: THREE.Vector3[] = [];
-  for (let k = 0; k < 6; k++) {
-    const j0 = k * 4 - 6; // α_k − 90° … α_k + 90° (12 intervals; the end is the next cell's start)
-    for (let j = j0; j < j0 + 12; j++) outline.push(edgePt(centres[1 + k], ((j % NA) + NA) % NA));
-  }
-  outline.push(outline[0]);
-  const collar: THREE.Vector3[][] = [outline];
-  const steps: [number, number, number][] = [
-    // [outward offset, blend to a circle of that radius, height]
-    [0.01, 0, YT + 0.002],
-    [0.018, 0, YT - 0.03],
-    [0.022, 0, YS],
-    [0.024, 0, -0.22], // root, in the tissue (MicroSystem's thin-wall checks use this depth)
-  ];
-  for (const [off, w, y] of steps) {
-    const ring: THREE.Vector3[] = [];
-    for (const p of outline) {
-      const r = Math.hypot(p.x, p.z), ux = p.x / r, uz = p.z / r;
-      const rr = (1 - w) * (r + off) + w * (0.66 + off);
-      ring.push(V(ux * rr, y, uz * rr));
-    }
-    collar.push(ring);
-  }
-  geo.add(stripGrid(collar), (x, y, z) => {
-    if (y > YT - 0.01) return _c.copy(septum);
-    return _c.copy(septum).lerp(tissue, THREE.MathUtils.clamp((YT - y) / (YT - YS), 0, 1));
-  });
-
-  // capillaries along the septal crests between the pits (the 12 inner hexagon edges)
-  const seen = new Set<string>();
-  centres.forEach((c, ci) => {
-    for (let e = 0; e < 6; e++) {
-      const nx = c[0] + D * Math.cos(e * Math.PI / 3), nz = c[1] + D * Math.sin(e * Math.PI / 3);
-      const ni = centres.findIndex((o) => Math.hypot(o[0] - nx, o[1] - nz) < 1e-6);
-      if (ni < 0) continue;
-      const key = [ci, ni].sort().join('-');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const a = edgePt(c, (e * 4 + NA - 2) % NA), b = edgePt(c, e * 4 + 2);
-      const dir = b.clone().sub(a).normalize().multiplyScalar(0.008);
-      const [g, m] = tube(a.clone().sub(dir), b.clone().add(dir), 0.0085, 0.0085, 5, 1, true);
-      geo.add(g, cap, m);
-    }
-  });
-  return geo.build();
+  return polar(S, NA, cup);
 }
 
-function rbc(): THREE.BufferGeometry {
+function rbc(lod: number): THREE.BufferGeometry {
   // Evans–Fung biconcave profile, diameter 7.82 µm → 1 unit
   const half = (x: number) => (0.5 * Math.sqrt(Math.max(0, 1 - x * x)) * (0.81 + 7.83 * x * x - 4.39 * x ** 4)) / 7.82;
-  const xs = [0, 0.15, 0.3, 0.45, 0.58, 0.68, 0.76, 0.83, 0.89, 0.935, 0.97, 0.99, 1];
+  const n = [17, 10, 6][lod];
+  // samples denser towards the rim, where the profile turns
+  const xs = Array.from({ length: n + 1 }, (_, i) => Math.sin(Math.pow(i / n, 0.92) * Math.PI / 2));
   const pts: [number, number][] = [];
   for (const x of xs) pts.push([0.5 * x, -half(x)]);
   for (let i = xs.length - 2; i >= 0; i--) pts.push([0.5 * xs[i], half(xs[i])]);
-  const rim = C(0xb0242a), centre = C(0xc54a46);
-  return new Geo().add(lathe(pts, 16), (x, _y, z) => _c.copy(centre).lerp(rim, THREE.MathUtils.smoothstep(Math.hypot(x, z), 0.1, 0.35))).build();
+  return new Geo().add(lathe(pts, [64, 30, 14][lod]), 0xffffff).build();
 }
 
-function skinCells(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.5, 0.5, 0.035, 6, 1, false);
-  g.translate(0, 0.0175, 0);
-  // slightly curled rims (flakes)
+/** White cell (≈ 12 µm): a sphere covered with folds and short ruffles. */
+function leukocyte(lod: number): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(0.5, [72, 36, 18][lod], [46, 24, 12][lod]);
   const p = g.getAttribute('position');
+  const fold = new Map<string, number>();
+  const key = (x: number, y: number, z: number) => `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`;
   for (let i = 0; i < p.count; i++) {
-    const r2 = p.getX(i) ** 2 + p.getZ(i) ** 2;
-    p.setY(i, p.getY(i) + 0.05 * r2);
+    const x = p.getX(i) * 2, y = p.getY(i) * 2, z = p.getZ(i) * 2;
+    const w = vnoise(x * 2 + 5, y * 2, z * 2, 1) * 0.9;
+    const a = 1 - Math.abs(vnoise(x * 5 + w, y * 5 + w, z * 5, 2)) * 2.2, b = 1 - Math.abs(vnoise(x * 9 - w, y * 9, z * 9 + w, 3)) * 2.2;
+    const r = 0.5 * (0.93 + 0.05 * vnoise(x * 1.4, y * 1.4, z * 1.4, 4) + 0.085 * Math.max(a, 0) ** 2 + 0.035 * Math.max(b, 0) ** 2);
+    p.setXYZ(i, x * r, y * r, z * r);
+    fold.set(key(x * r, y * r, z * r), THREE.MathUtils.clamp((r / 0.5 - 0.9) / 0.13, 0, 1));
   }
   g.deleteAttribute('normal');
   g.computeVertexNormals();
-  const a = C(0xead2c0), b = C(0xcfa894);
-  return new Geo().add(g, (x, _y, z) => _c.copy(a).lerp(b, Math.min(1, Math.hypot(x, z) * 2))).build();
+  weld(g);
+  const low = C(0x8a6a80), high = C(0xdcc6c4);
+  return new Geo().add(g, (x, y, z) => _c.copy(low).lerp(high, fold.get(key(x, y, z)) ?? 0.5)).build();
 }
 
-function epithelium(): THREE.BufferGeometry {
-  return new Geo().add(
-    lathe([[0.5, -0.35], [0.5, 0.05], [0.43, 0.24], [0.3, 0.36], [0.15, 0.42], [0, 0.44]], 6),
-    gradY(0xcf7d77, 0xeeaba4, -0.1, 0.44),
-  ).build();
+/** Resting platelet (≈ 2.6 µm): a smooth lens with a rounded rim, a little oval and bent. */
+function platelet(lod: number): THREE.BufferGeometry {
+  const n = [12, 8, 5][lod], prof: [number, number][] = [];
+  for (let i = 0; i <= n; i++) {
+    const a = -Math.PI / 2 + (i / n) * Math.PI;
+    prof.push([0.5 * Math.pow(Math.max(Math.cos(a), 0), 0.8), 0.19 * Math.sin(a)]);
+  }
+  const g = lathe(prof, [40, 22, 12][lod]);
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i);
+    p.setXYZ(i, x * (1.06 + 0.1 * z), p.getY(i) + 0.16 * x * x - 0.08 * z * x, z * 0.94);
+  }
+  g.deleteAttribute('normal');
+  g.computeVertexNormals();
+  weld(g);
+  return new Geo().add(g, C(0xd9b09a)).build();
 }
 
-function endothelium(): THREE.BufferGeometry {
-  const geo = new Geo();
-  geo.add(new THREE.SphereGeometry(0.5, 12, 6), C(0xcf6f68), S(1, 0.07, 0.3));
-  geo.add(new THREE.SphereGeometry(0.5, 8, 6), C(0x9c4256), mul(T(0.06, 0.02, 0), S(0.24, 0.1, 0.13)));
-  return geo.build();
+/** Average the normals of vertices at the same place (the seam and the poles of a displaced sphere). */
+function weld(g: THREE.BufferGeometry): void {
+  const p = g.getAttribute('position'), n = g.getAttribute('normal');
+  const at = new Map<string, number[]>();
+  for (let i = 0; i < p.count; i++) {
+    const k = `${p.getX(i).toFixed(4)},${p.getY(i).toFixed(4)},${p.getZ(i).toFixed(4)}`;
+    const l = at.get(k);
+    if (l) l.push(i); else at.set(k, [i]);
+  }
+  for (const l of at.values()) {
+    if (l.length < 2) continue;
+    _n.set(0, 0, 0);
+    for (const i of l) _n.add(_v.fromBufferAttribute(n, i));
+    _n.normalize();
+    for (const i of l) n.setXYZ(i, _n.x, _n.y, _n.z);
+  }
 }
 
-function neurons(): THREE.BufferGeometry {
-  const geo = new Geo();
+/**
+ * Smooth tapered tube along a curve through `pts` (radii at the points), the ends closed by round
+ * caps. `radial` corners, `segs` steps.
+ */
+function strand(pts: readonly THREE.Vector3[], radii: readonly number[], radial: number, segs: number): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3([...pts], false, 'centripetal');
+  const n = V(0, 0, 0), b = V(0, 0, 0), t = V(0, 0, 0), t0 = V(0, 0, 0), p = V(0, 0, 0);
+  curve.getTangent(0, t0);
+  n.set(Math.abs(t0.y) < 0.9 ? 0 : 1, Math.abs(t0.y) < 0.9 ? 1 : 0, 0).addScaledVector(t0, -(Math.abs(t0.y) < 0.9 ? t0.y : t0.x)).normalize();
+  const rings: THREE.Vector3[][] = [];
+  const rad = (u: number) => {
+    const x = u * (radii.length - 1), i = Math.min(Math.floor(x), radii.length - 2);
+    return radii[i] + (radii[i + 1] - radii[i]) * (x - i);
+  };
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    curve.getPoint(u, p);
+    curve.getTangent(u, t);
+    n.addScaledVector(t, -n.dot(t)).normalize();
+    b.crossVectors(t, n);
+    const r = rad(u);
+    const ring = (at: THREE.Vector3, k: number) => Array.from({ length: radial }, (_, j) => {
+      const a = (j / radial) * Math.PI * 2;
+      return at.clone().addScaledVector(n, Math.cos(a) * k).addScaledVector(b, Math.sin(a) * k);
+    });
+    const cap = radial > 6 ? [[0.95, 0.03], [0.72, 0.66], [0.38, 0.92]] : radial > 4 ? [[0.95, 0.03], [0.6, 0.76]] : [[0.75, 0.02]];
+    if (i === 0) for (const [d, k] of cap) rings.push(ring(p.clone().addScaledVector(t, -r * d), r * k));
+    rings.push(ring(p, r));
+    if (i === segs) for (const [d, k] of [...cap].reverse()) rings.push(ring(p.clone().addScaledVector(t, r * d), r * k));
+  }
+  return ringGrid(rings);
+}
+
+/** Smooth ellipsoid. */
+const ellipsoid = (rx: number, ry: number, rz: number, w: number, h: number) => new THREE.SphereGeometry(1, w, h).applyMatrix4(S(rx, ry, rz));
+
+/**
+ * Pyramidal neuron: soma drawn out into the apical dendrite, branching dendrites, a thin axon.
+ * Attribute aCil.x = way along the cell from the soma (the shader runs the impulses along it),
+ * y = 1 on the axon.
+ */
+function neurons(lod: number): THREE.BufferGeometry {
+  const geo = new Geo('aCil', 4);
   const rng = new Rng(7);
-  const soma = C(0xd8a3c6), dend = C(0xc497cf), axon = C(0xe6d09c);
-  geo.add(new THREE.IcosahedronGeometry(0.09, 1), soma, mul(T(0, 0.07, 0), S(1, 1.3, 1)));
-  const branch = (a: THREE.Vector3, dir: THREE.Vector3, len: number, r: number, depth: number) => {
-    const b = a.clone().addScaledVector(dir, len);
-    const [g, m] = tube(a, b, r, r * 0.55, 5, 2);
-    geo.add(g, dend, m);
-    if (depth > 0) {
-      for (const s of [-1, 1]) {
-        const d2 = dir.clone().applyAxisAngle(V(0, 1, 0), s * rng.range(0.35, 0.6)).add(V(0, rng.sym(0.25), 0)).normalize();
-        branch(b, d2, len * rng.range(0.55, 0.75), r * 0.55, depth - 1);
-      }
+  const radial = [7, 5, 4][lod], step = [0.045, 0.09, 0.18][lod], depthMax = [2, 2, 1][lod];
+  const soma = C(0xd9a08c), dend = C(0xc98f86), axon = C(0xd8b27c);
+  // (way: distance of the root from the soma; the points of a strand are evenly spread along it)
+  const wire = (pts: THREE.Vector3[], radii: number[], col: THREE.Color, way: number, ax: number) => {
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += pts[i].distanceTo(pts[i - 1]);
+    const segs = Math.max(2, Math.round(len / step));
+    geo.addExt(strand(pts, radii, radial, segs), col, (i) => [way + len * Math.min(Math.max((Math.floor(i / radial) - (radial > 6 ? 3 : radial > 4 ? 2 : 1)) / segs, 0), 1), ax, 0, 0]);
+    return way + len;
+  };
+  const branch = (a: THREE.Vector3, dir: THREE.Vector3, len: number, r: number, depth: number, way: number, col: THREE.Color) => {
+    const side = V(-dir.z, rng.sym(0.6), dir.x).multiplyScalar(len * rng.sym(0.3));
+    const m = a.clone().addScaledVector(dir, len * 0.5).add(side), b = a.clone().addScaledVector(dir, len);
+    b.y = Math.max(b.y, 0.012);
+    const w = wire([a, m, b], [r, r * 0.72, r * 0.5], col, way, 0);
+    if (depth <= 0) return;
+    const d = b.clone().sub(m).normalize();
+    for (const s of [-1, 1]) {
+      const d2 = d.clone().applyAxisAngle(V(0, 1, 0), s * rng.range(0.35, 0.75)).add(V(0, rng.sym(0.3), 0)).normalize();
+      branch(b, d2, len * rng.range(0.55, 0.85), r * 0.55, depth - 1, w, col);
     }
   };
-  // apical dendrite (up, slightly tilted)
-  branch(V(0, 0.17, 0), V(0.08, 1, 0.05).normalize(), 0.3, 0.026, 1);
-  // basal dendrites spreading along the surface
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2 + rng.sym(0.3);
-    const dir = V(Math.cos(a), rng.range(-0.25, 0.05), Math.sin(a)).normalize();
-    branch(V(Math.cos(a) * 0.07, 0.05, Math.sin(a) * 0.07), dir, rng.range(0.18, 0.26), 0.02, 1);
+  // soma: a pyramid with rounded corners running into the apical dendrite
+  geo.addExt(lathe([[0, -0.03], [0.05, -0.02], [0.078, 0.02], [0.08, 0.06], [0.062, 0.11], [0.04, 0.16], [0.028, 0.21], [0.0235, 0.26]], [16, 10, 7][lod]), soma, () => [0, 0, 0, 0]);
+  const tip = V(0.03, 0.62, 0.02);
+  const w = wire([V(0, 0.25, 0), V(-0.015, 0.42, 0.012), tip], [0.0235, 0.017, 0.012], dend, 0.2, 0);
+  for (let i = 0; i < 4; i++) {
+    const a = i * 1.571 + rng.sym(0.4);
+    branch(tip, V(Math.cos(a) * 0.8, rng.range(0.1, 0.7), Math.sin(a) * 0.8).normalize(), rng.range(0.13, 0.2), 0.0085, depthMax - 1, w, dend);
   }
-  const [ga, ma] = tube(V(0, 0.0, 0), V(0.06, -0.45, 0.04), 0.013, 0.01, 4, 2);
-  geo.add(ga, axon, ma);
+  // side branches of the apical dendrite and the skirt of basal dendrites
+  for (let i = 0; i < 3; i++) {
+    const a = i * 2.1 + rng.sym(0.4), y = 0.32 + i * 0.09;
+    branch(V(0, y, 0), V(Math.cos(a), 0.35, Math.sin(a)).normalize(), rng.range(0.16, 0.24), 0.009, depthMax - 1, 0.3, dend);
+  }
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + rng.sym(0.3);
+    branch(V(Math.cos(a) * 0.055, 0.02, Math.sin(a) * 0.055), V(Math.cos(a), rng.range(-0.1, 0.12), Math.sin(a)).normalize(), rng.range(0.2, 0.3), 0.0165, depthMax - 1, 0.05, dend);
+  }
+  // axon: leaves along the surface to the neighbours
+  wire([V(0.02, -0.01, 0.01), V(0.2, 0.012, 0.13), V(0.5, 0.02, 0.06), V(0.85, 0.014, 0.22), V(1.25, 0.012, 0.12)], [0.012, 0.0075, 0.007, 0.007, 0.006], axon, 0, 1);
   return geo.build();
 }
 
-// ── retina (photoreceptors, cones, retina) ──
 /**
  * Retina pieces, dimensions in micrometres (scaled by `sizeUm` = the prototype's size). y = 0 is the
  * wall — the pigment epithelium on the choroid — and +Y points into the eye, towards the light. The
  * retina is "inverted": light crosses the nerve-fibre layer, the ganglion and bipolar cells and the
  * photoreceptor nuclei before it reaches the outer segments, which dip into the pigment epithelium.
  */
-function retinaKit(sizeUm: number) {
+function retinaKit(sizeUm: number, lod: number) {
   const geo = new Geo();
-  const k = 1 / sizeUm;
+  const k = 1 / sizeUm, q = [8, 6, 4][lod];
   const v = (x: number, y: number, z: number) => V(x * k, y * k, z * k);
   const col = {
-    rpe: C(0x3b2219), rodOut: C(0xb86a95), rodIn: C(0xe7cfc2), coneOut: C(0xd6a043), coneIn: C(0xf1dca6),
-    nucleus: C(0x6f63a8), fibre: C(0xdcc8c0), synapse: C(0xcfa7c4), bipolar: C(0xb69ad0), ganglion: C(0xf0d2b4),
-    nerve: C(0xcdbda3),
+    rpe: C(0x2c1610), rodOut: C(0xa23f52), rodIn: C(0xc99a86), coneOut: C(0xc4742f), coneIn: C(0xd9b27e),
+    nucleus: C(0x7c5a86), fibre: C(0xb98d84), synapse: C(0xb0707c), bipolar: C(0xb5798f), ganglion: C(0xbf8668),
+    nerve: C(0x8f6f60),
   };
-  const seg = (a: [number, number, number], b: [number, number, number], ra: number, rb: number, c: THREE.Color, radial = 5, open = true) => {
-    const [g, m] = tube(v(...a), v(...b), ra * k, rb * k, radial, 1, open);
-    geo.add(g, c, m);
+  /** Outline of a round nucleus (centre height, radius) between two thin fibres of radius `r0`. */
+  const ball = (y: number, r: number, r0: number): [number, number][] => {
+    const a0 = Math.acos(Math.min(r0 / r, 1)), n = [6, 3, 2][lod];
+    return Array.from({ length: n + 1 }, (_, i) => { const a = -a0 + (2 * a0 * i) / n; return [r * Math.cos(a), y + r * 1.15 * Math.sin(a)]; });
   };
-  const ell = (x: number, y: number, z: number, rx: number, ry: number, rz: number, c: THREE.Color, w = 6, h = 4) => {
-    geo.add(new THREE.SphereGeometry(1, w, h), c, mul(T(x * k, y * k, z * k), S(rx * k, ry * k, rz * k)));
-  };
-  return {
-    geo, seg, ell, col,
-    /** Pigment epithelium cell: dark hexagonal plate (y −1…3 µm) the outer segments dip into. */
+  const kit = {
+    geo, col, v, k, q,
+    line(pts: [number, number, number][], radii: number[], c: THREE.Color, segs: number, radial = q): void {
+      geo.add(strand(pts.map((p) => v(...p)), radii.map((r) => r * k), radial, segs), c);
+    },
+    ell(x: number, y: number, z: number, rx: number, ry: number, rz: number, c: THREE.Color, w = q + 2, h = Math.max(4, q - 1)): void {
+      geo.add(ellipsoid(rx * k, ry * k, rz * k, w, h), c, T(x * k, y * k, z * k));
+    },
+    /** One body of revolution around the vertical through (x, z): [radius, height] in µm, a colour per height. */
+    spin(x: number, z: number, prof: [number, number][], c: (y: number) => THREE.Color, n = q): void {
+      geo.add(lathe(prof.map(([r, y]) => [r * k, y * k]), n), (_x, y) => c(y / k), T(x * k, 0, z * k));
+    },
+    /** Pigment epithelium: a dark floor of cells the outer segments dip into. */
     rpe(r: number): void {
-      geo.add(new THREE.CylinderGeometry(r * k, r * k, 4 * k, 6, 1, false), col.rpe, T(0, k, 0));
+      geo.add(sheet(r * k, 4 * k, 5 * k, 2.4, [20, 14, 7][lod], [3, 3, 2][lod]), col.rpe);
     },
     /** Rod: outer segment (rhodopsin, at the wall) → inner segment → nucleus → synaptic spherule. */
     rod(x: number, z: number, dy: number): void {
-      seg([x, 1.5, z], [x, 26, z], 1.1, 1.1, col.rodOut);
-      seg([x, 26, z], [x, 38, z], 1.3, 1.2, col.rodIn);
-      seg([x, 38, z], [x, 41 + dy, z], 0.5, 0.5, col.fibre, 4);
-      ell(x, 43 + dy, z, 2.1, 2.7, 2.1, col.nucleus, 5, 3);
-      seg([x, 45 + dy, z], [x, 52, z], 0.45, 0.45, col.fibre, 4);
-      ell(x, 53, z, 1.1, 1.0, 1.1, col.synapse, 5, 3);
+      const prof: [number, number][] = [
+        ...([[[1.15, 1.5], [1.15, 25.4], [0.7, 26.2], [1.4, 27.4], [1.35, 37]], [[1.15, 1.5], [0.8, 26.2], [1.4, 28]], [[1.1, 6], [1.3, 28]]][lod] as [number, number][]),
+        ...ball(43.6 + dy, 2.35, 0.5),
+        ...([[[0.45, 51], [1.15, 52.4], [0.9, 53.8], [0, 54.2]], [[0.45, 51], [1.1, 53], [0, 54.2]], [[0, 52]]][lod] as [number, number][]),
+      ];
+      kit.spin(x, z, prof, (y) => (y < 26 ? col.rodOut : y < 38 ? col.rodIn : y > 41 + dy && y < 46.4 + dy ? col.nucleus : y > 51.5 ? col.synapse : col.fibre), [8, 6, 5][lod]);
     },
     /** Cone: tapered outer segment pointing at the wall → fat inner segment → nucleus → pedicle. */
     cone(x: number, z: number, slim = 1): void {
-      seg([x, 7, z], [x, 22, z], 0.35 * slim, 1.8 * slim, col.coneOut, 6);
-      ell(x, 29, z, 3.0 * slim, 7.2, 3.0 * slim, col.coneIn);
-      seg([x, 36, z], [x, 39, z], 0.8 * slim, 0.8 * slim, col.fibre, 4);
-      ell(x, 41, z, 2.5 * slim, 2.9, 2.5 * slim, col.nucleus, 5, 3);
-      seg([x, 44, z], [x, 51, z], 0.6 * slim, 0.6 * slim, col.fibre, 4);
-      ell(x, 52, z, 2.2 * slim, 1.2, 2.2 * slim, col.synapse, 6, 3);
+      const w = slim;
+      const prof: [number, number][] = [
+        ...([[[0, 6.5], [0.5 * w, 7], [1.2 * w, 14], [1.9 * w, 21.4], [1.2 * w, 22.4], [2.5 * w, 24.5], [3.1 * w, 28.5], [2.7 * w, 33], [1.2 * w, 36.4]], [[0, 6.5], [1.9 * w, 21.4], [1.2 * w, 22.4], [3.0 * w, 27], [2.7 * w, 33], [1.1 * w, 37]], [[0.6 * w, 8], [1.9 * w, 21.4], [3.0 * w, 28]]][lod] as [number, number][]),
+        ...ball(41.6, 2.7 * w, 0.8 * w),
+        ...([[[0.65 * w, 50], [2.2 * w, 51.6], [2.1 * w, 52.8], [0, 53.2]], [[0.65 * w, 50], [2.2 * w, 52], [0, 53.2]], [[0, 52.6]]][lod] as [number, number][]),
+      ];
+      kit.spin(x, z, prof, (y) => (y < 22 ? col.coneOut : y < 36 ? col.coneIn : y > 38.8 && y < 44.4 ? col.nucleus : y > 51 ? col.synapse : col.fibre), [12, 8, 5][lod]);
     },
   };
+  return kit;
 }
 
-/** Photoreceptor layer: one cone in a ring of six rods on the pigment epithelium (size 40 µm). */
-function photoreceptors(): THREE.BufferGeometry {
-  const r = retinaKit(40);
-  r.rpe(8);
+/** Places of n receptors around the middle one: rings with a little disorder. */
+function around(n: number, step: number, seed: number): [number, number][] {
+  const rng = new Rng(seed);
+  return Array.from({ length: n }, (_, i) => {
+    const r = step * Math.sqrt(i + 1.1), a = i * 2.399963;
+    return [r * Math.cos(a) + rng.sym(step * 0.12), r * Math.sin(a) + rng.sym(step * 0.12)];
+  });
+}
+
+/** Photoreceptor layer: one cone among rods on the pigment epithelium (size 40 µm). */
+function photoreceptors(lod: number): THREE.BufferGeometry {
+  const r = retinaKit(40, lod);
+  r.rpe(11);
   r.cone(0, 0);
-  for (let i = 0; i < 6; i++) r.rod(5 * Math.cos(i * Math.PI / 3), 5 * Math.sin(i * Math.PI / 3), (i % 3) * 3);
+  around(7, 3.5, 5).forEach(([x, z], i) => r.rod(x, z, (i % 3) * 3));
   return r.geo.build();
 }
 
 /** Fovea centralis: only slender cones, densely packed (size 50 µm). */
-function cones(): THREE.BufferGeometry {
-  const r = retinaKit(50);
-  r.rpe(7.5);
-  r.cone(0, 0, 0.55);
-  for (let i = 0; i < 6; i++) r.cone(3.6 * Math.cos(i * Math.PI / 3), 3.6 * Math.sin(i * Math.PI / 3), 0.55);
+function cones(lod: number): THREE.BufferGeometry {
+  const r = retinaKit(50, lod);
+  r.rpe(9.5);
+  r.cone(0, 0, 0.62);
+  for (const [x, z] of around(9, 2.35, 6)) r.cone(x, z, 0.62);
   return r.geo.build();
 }
 
 /**
- * The retina as seen from the vitreous (size 100 µm), all layers in their true order: on top a
- * bundle of the nerve-fibre layer (unmyelinated ganglion-cell axons running towards the optic disc),
- * under it a ganglion cell and a bipolar cell, then the photoreceptors — nuclei up, outer segments
- * down in the pigment epithelium. The clusters are spaced so the photoreceptors show between the
- * fibre bundles. Fibres run along local Z: on the spherical fundus the micro system's fibre direction
- * (local X) is world up projected on the wall, so local Z is horizontal at the back of the eye — the
- * direction of the papillomacular bundle — and meridional (towards the back of the eye) near the equator.
+ * The retina as seen from the vitreous (size 100 µm), all layers in their true order: on top the
+ * nerve-fibre layer (unmyelinated ganglion-cell axons gathered in bundles that run towards the optic
+ * disc), under it a ganglion cell and bipolar cells, then the photoreceptors — nuclei up, outer
+ * segments down in the pigment epithelium. The photoreceptors show between the fibre bundles.
+ * Fibres run along local Z: on the spherical fundus the micro system's fibre direction (local X) is
+ * world up projected on the wall, so local Z is horizontal at the back of the eye — the direction of
+ * the papillomacular bundle — and meridional (towards the back of the eye) near the equator.
  */
-function retina(): THREE.BufferGeometry {
-  const r = retinaKit(100);
-  const { seg, ell, col } = r;
-  r.rpe(15);
+function retina(lod: number, variant: number): THREE.BufferGeometry {
+  const r = retinaKit(100, lod);
+  const { col } = r, rng = new Rng(21);
+  r.rpe(27);
   r.cone(0, 0);
-  for (let i = 0; i < 6; i++) r.rod(5 * Math.cos(i * Math.PI / 3 + 0.3), 5 * Math.sin(i * Math.PI / 3 + 0.3), (i % 3) * 3);
-  // bipolar cell: dendrites from the cone pedicle and a rod spherule, axon up to the ganglion cell
-  ell(-2.5, 61, 3, 2.4, 3.4, 2.4, col.bipolar, 5, 3);
-  seg([0, 53, 0], [-2.3, 58, 2.6], 0.45, 0.45, col.bipolar, 4);
-  seg([-4.1, 53, 2.2], [-2.7, 58, 3.0], 0.4, 0.4, col.bipolar, 4);
-  seg([-2.5, 64, 3], [5.5, 70.5, -5.2], 0.55, 0.5, col.bipolar, 4);
-  // ganglion cell, its axon joining the bundle
-  ell(7, 73.5, -6, 4.2, 3.8, 4.2, col.ganglion, 7, 5);
-  seg([7.6, 77, -4.5], [9.4, 81, 2], 0.8, 0.8, col.ganglion);
-  // nerve-fibre bundle beside the cluster (the cone and rods stay visible from above), overlapping the
-  // neighbouring clusters' bundles along Z
-  for (const [x, y] of [[8.4, 81.6], [10.2, 81.9], [9.3, 83.4]]) seg([x, y, -27], [x, y, 27], 0.7, 0.7, col.nerve, 5, false);
+  around([15, 13, 8][lod], [4.0, 4.3, 5.4][lod], 8).forEach(([x, z], i) => r.rod(x, z, (i % 3) * 3));
+  // bipolar cells: dendrites from the receptor terminals, the axon up to the ganglion cell
+  for (const [x, z] of [[-3.5, 4], [6, 6.5], [-8, -5]].slice(0, 3 - lod)) {
+    r.ell(x, 62, z, 2.5, 3.4, 2.5, col.bipolar);
+    r.line([[x * 0.5, 53, z * 0.4], [x * 0.9, 56, z * 0.8], [x, 60, z]], [0.4, 0.5, 0.8], col.bipolar, 3, 4);
+    if (lod < 2) r.line([[x, 64.5, z], [x * 0.5 + 2, 68, z * 0.5 - 2], [4.5, 71.5, -4]], [0.7, 0.45, 0.5], col.bipolar, 4, 4);
+  }
+  // ganglion cell, its axon joining the bundle; variant 1: a capillary of the inner plexus instead
+  // (its ends dive between the nuclei below, a branch leaves it: the vessels of neighbours make a net)
+  if (variant === 1) {
+    const red = C(0x7a2220), rad = [12, 8, 5][lod];
+    r.line([[1, 38, -50], [3, 56, -41], [0, 69, -27], [5, 74.5, -11], [3, 75.5, 6], [7, 73, 22], [4, 61, 36], [6, 40, 47]], [2.1, 2.4, 2.6, 2.7, 2.7, 2.6, 2.3, 2.1], red, [30, 16, 8][lod], rad);
+    r.line([[4, 75, -4], [11, 75, 5], [20, 71, 12], [28, 58, 17], [33, 38, 20]], [2.2, 2.0, 1.9, 1.9, 1.8], red, [16, 9, 5][lod], rad);
+  } else r.ell(6, 74, -6, 5.2, 4.3, 5.2, col.ganglion, r.q + 5, r.q + 1);
+  if (variant === 0) r.line([[6.8, 77, -4], [8.6, 80.6, 1], [9.4, 82, 9], [9.6, 82.2, 20]], [1.3, 0.8, 0.7, 0.6], col.ganglion, [8, 5, 3][lod], Math.max(4, r.q - 2));
+  for (let i = 0; i < (variant ? 0 : [4, 3, 0][lod]); i++) {
+    const a = i * 1.6 + 0.6;
+    r.line([[6 + 4 * Math.cos(a), 73, -6 + 4 * Math.sin(a)], [6 + 9 * Math.cos(a + 0.3), 71 + rng.sym(1), -6 + 9 * Math.sin(a + 0.3)], [6 + 14 * Math.cos(a), 69, -6 + 14 * Math.sin(a)]], [1.0, 0.55, 0.3], col.ganglion, 5, 4);
+  }
+  // the bundle of nerve fibres: thin axons lying side by side, longer than the spacing, so the
+  // bundles of neighbouring instances run into each other
+  const n = [5, 4, 2][lod];
+  for (let i = 0; i < n; i++) {
+    const x = 9 + (i - (n - 1) / 2) * [1.5, 1.9, 3.4][lod], y = 82.5 + rng.sym(1.2), w = rng.sym(2.2);
+    r.line([[x + rng.sym(4), y - 20, -43], [x + w, y - 1.5, -22], [x - w, y + rng.sym(0.7), 2], [x + w * 0.6, y - 0.8, 22], [x + rng.sym(4), y - 20, 43]],
+      [0.4, 0.58, 0.62, 0.58, 0.4], col.nerve, [16, 9, 5][lod], Math.max(4, r.q - 2));
+  }
   return r.geo.build();
 }
 
-function hairCells(): THREE.BufferGeometry {
+/**
+ * Hair cell of the organ of Corti: the cuticular plate in the flat mosaic of the reticular lamina
+ * and the bundle of stereocilia — three rows, each taller than the one before, in a shallow V.
+ */
+function hairCells(lod: number): THREE.BufferGeometry {
   const geo = new Geo();
-  geo.add(new THREE.SphereGeometry(0.5, 10, 5), C(0xe4c8b2), S(0.44, 0.07, 0.32));
-  const heights = [0.26, 0.46, 0.7];
+  const rng = new Rng(4);
+  geo.add(sheet(0.86, 0.14, 0.13, 3, [30, 20, 12][lod], [6, 5, 3][lod]), (x, _y, z) => {
+    const r = Math.hypot(x, z);
+    return _c.copy(C(0xc98f7a)).lerp(C(0x7d4038), THREE.MathUtils.smoothstep(r, 0.34, 0.6));
+  });
+  const per = [15, 11, 7][lod], radial = [6, 5, 4][lod];
+  const heights = [0.24, 0.44, 0.7];
+  const foot = C(0xb98876), tip = C(0xe9cdb2);
   for (let r = 0; r < 3; r++) {
-    for (let t = -3; t <= 3; t++) {
-      const x = t * 0.055;
-      const z = -0.1 + r * 0.06 + Math.abs(t) * 0.04;
-      const h = heights[r] * (1 - Math.abs(t) * 0.03);
-      const [g, m] = tube(V(x, 0.02, z), V(x, h, z), 0.019, 0.015, 4, 1, false);
-      geo.add(g, gradY(0xf1e2cc, 0xfff8ea, 0, 0.7), m);
+    for (let i = 0; i < per; i++) {
+      const t = (i / (per - 1)) * 2 - 1;
+      const x = t * 0.36, z = -0.13 + r * 0.075 + (1 - Math.abs(t)) * -0.13 + Math.abs(t) * 0.12;
+      const h = heights[r] * (1 - 0.16 * t * t) * rng.range(0.97, 1.03), w = [0.021, 0.024, 0.032][lod] * (per === 15 ? 1 : 1.1);
+      // thin at the root (rootlet), round tip, leaning a little towards the taller row
+      geo.add(strand([V(x, 0.12, z), V(x, 0.12 + h * 0.5, z + 0.004), V(x * 1.02, 0.12 + h, z + 0.02)], [w * 0.6, w, w, w * 0.92], radial, [5, 3, 2][lod]),
+        (_x, y) => _c.copy(foot).lerp(tip, THREE.MathUtils.clamp((y - 0.12) / 0.5, 0, 1)));
     }
   }
   return geo.build();
 }
 
-function osteons(): THREE.BufferGeometry {
-  const geo = new Geo();
-  geo.add(new THREE.CylinderGeometry(0.5, 0.52, 0.08, 20, 1, false), C(0xd9c6a0), T(0, 0, 0));
-  const radii = [0.44, 0.35, 0.26, 0.17];
-  radii.forEach((R, i) => geo.add(new THREE.TorusGeometry(R, 0.032, 4, 28), C(i % 2 ? 0xd4bf96 : 0xefe2c4), mul(T(0, 0.04, 0), rotX(Math.PI / 2))));
-  geo.add(new THREE.CylinderGeometry(0.075, 0.075, 0.03, 12, 1, false), C(0x5a3224), T(0, 0.046, 0));
-  const rng = new Rng(3);
-  for (let i = 0; i < 12; i++) {
-    const R = [0.215, 0.305, 0.395][i % 3], a = rng.next() * Math.PI * 2;
-    geo.add(new THREE.IcosahedronGeometry(0.022, 0), C(0x7a5a40), mul(T(R * Math.cos(a), 0.045, R * Math.sin(a)), rotY(-a), S(0.7, 0.6, 1.8)));
+/**
+ * Segment of a fibre lying along local X (ProtoDef.lane): rings at the places `xs` with the radius
+ * `r(x)`, only the upper part of the round (± `arc`): the underside is never seen. Attribute aCil = axis
+ * height, axis z, kind, half-length; the shader (look `fibre`) bends the ends down into the next segment.
+ */
+function laneTube(geo: Geo, xs: readonly number[], r: (x: number) => number, y0: number, z0: number, kind: number, half: number, radial: number, arc = 2.2): void {
+  const pos: number[] = [], nor: number[] = [], idx: number[] = [], n = radial + 1;
+  for (const x of xs) {
+    const slope = (r(x + 0.02) - r(x - 0.02)) / 0.04, k = 1 / Math.hypot(1, slope);
+    for (let j = 0; j < n; j++) {
+      const a = -arc + (2 * arc * j) / radial;
+      pos.push(x, y0 + r(x) * Math.cos(a), z0 + r(x) * Math.sin(a));
+      nor.push(-slope * k, Math.cos(a) * k, Math.sin(a) * k);
+    }
   }
-  return geo.build();
-}
-
-function muscleFibers(): THREE.BufferGeometry {
-  const geo = new Geo();
-  const a = C(0xa8443d), b = C(0x8a342f);
-  const stripes = (x: number) => (Math.floor(x * 5 + 100) % 2 ? a : b);
-  const fibres: [number, number, number][] = [[-0.9, 0, -0.5], [0.7, 0, 0.5], [0.1, 0.83, 0]];
-  for (const [ox, oy, oz] of fibres) {
-    const g = new THREE.CylinderGeometry(0.47, 0.47, 8, 7, 40, false);
-    geo.add(g, (x) => _c.copy(stripes(x)), mul(T(ox, oy, oz), rotZ(-Math.PI / 2)));
+  for (let i = 0; i + 1 < xs.length; i++) for (let j = 0; j + 1 < n; j++) {
+    const a = i * n + j, b = a + 1, c = a + n, d = c + 1;
+    idx.push(a, b, c, b, d, c);
   }
-  return geo.build();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setIndex(idx);
+  geo.addExt(g, 0xffffff, () => [y0, z0, kind, half]);
 }
 
-function adipocytes(): THREE.BufferGeometry {
-  return new Geo().add(new THREE.SphereGeometry(0.5, 12, 8), gradY(0xe7c66a, 0xfae6a6, -0.5, 0.5)).build();
-}
-
-function hepatocytes(): THREE.BufferGeometry {
-  const geo = new Geo();
-  geo.add(new THREE.CylinderGeometry(0.5, 0.5, 0.9, 6, 1, false), gradY(0x86392d, 0xa5503f, -0.45, 0.45));
-  geo.add(new THREE.SphereGeometry(0.13, 8, 6), C(0x6c2a26), T(0.06, 0.43, 0.02));
-  return geo.build();
-}
-
-function tasteBuds(): THREE.BufferGeometry {
-  const geo = new Geo();
-  geo.add(lathe([[0.3, -0.3], [0.28, 0.1], [0.3, 0.3], [0.45, 0.45], [0.48, 0.55], [0.42, 0.66], [0.25, 0.72], [0.08, 0.745], [0, 0.75]], 10),
-    gradY(0xc25d6c, 0xe7909c, 0, 0.75));
-  geo.add(new THREE.CylinderGeometry(0.055, 0.055, 0.012, 8, 1, false), C(0x6a2638), T(0, 0.752, 0));
-  for (let i = 0; i < 5; i++) {
-    const a = i * Math.PI * 0.4;
-    const [g, m] = tube(V(0.02 * Math.cos(a), 0.75, 0.02 * Math.sin(a)), V(0.05 * Math.cos(a), 0.84, 0.05 * Math.sin(a)), 0.006, 0.004, 3, 1, true);
-    geo.add(g, C(0xf4d2da), m);
-  }
-  return geo.build();
-}
-
-function gastricPits(): THREE.BufferGeometry {
-  // a low cushion of surface mucous cells with a gastric pit opening in the middle
-  const rim = C(0xe2796f), hole = C(0x5e1a18);
-  return new Geo().add(
-    lathe([[0.62, -0.06], [0.58, 0.03], [0.48, 0.08], [0.32, 0.1], [0.2, 0.09], [0.14, 0.05], [0.11, 0.0], [0.09, -0.06], [0, -0.07]], 12),
-    (x, _y, z) => _c.copy(hole).lerp(rim, THREE.MathUtils.smoothstep(Math.hypot(x, z), 0.1, 0.22)),
-  ).build();
-}
-
-function crypts(): THREE.BufferGeometry {
-  const geo = new Geo();
-  const rim = C(0xdca78e), hole = C(0x6a3729);
-  geo.add(lathe([[0.6, -0.06], [0.55, 0.03], [0.44, 0.08], [0.28, 0.1], [0.17, 0.08], [0.12, 0.03], [0.1, -0.03], [0.08, -0.07], [0, -0.075]], 12),
-    (x, _y, z) => _c.copy(hole).lerp(rim, THREE.MathUtils.smoothstep(Math.hypot(x, z), 0.09, 0.19)));
-  // pale mucus-filled goblet cells around the crypt opening
-  for (let i = 0; i < 6; i++) {
-    const a = i * Math.PI / 3;
-    geo.add(new THREE.SphereGeometry(0.05, 6, 4), C(0xf2e5d8), mul(T(0.25 * Math.cos(a), 0.085, 0.25 * Math.sin(a)), S(1, 0.6, 1)));
-  }
-  return geo.build();
-}
-
-function cardiomyocytes(): THREE.BufferGeometry {
-  const geo = new Geo();
-  const a = C(0x9d3b34), b = C(0x7e2f29);
-  const stripes = (x: number, z: number) => (Math.floor((x + z * 0.3) * 25 + 100) % 2 ? a : b);
-  geo.add(new THREE.CylinderGeometry(0.075, 0.075, 0.75, 7, 24, false), (x, _y, z) => _c.copy(stripes(x, z)), rotZ(-Math.PI / 2));
-  const [g, m] = tube(V(0.12, 0, 0), V(0.46, 0, 0.2), 0.065, 0.06, 6, 10, false);
-  geo.add(g, (x, _y, z) => _c.copy(stripes(x, z)), m);
-  const disc = C(0xe3b4a6);
-  geo.add(new THREE.CylinderGeometry(0.079, 0.079, 0.012, 10, 1, false), disc, mul(T(-0.375, 0, 0), rotZ(Math.PI / 2)));
-  geo.add(new THREE.CylinderGeometry(0.079, 0.079, 0.012, 10, 1, false), disc, mul(T(0.375, 0, 0), rotZ(Math.PI / 2)));
-  return geo.build();
-}
-
-function nephrons(): THREE.BufferGeometry {
-  const geo = new Geo();
-  // Bowman's capsule: a cup open towards the viewer
-  geo.add(cup(0.3, 0.75, 14, 7), gradY(0xd2a493, 0xeccbbd, -0.3, 0.2), T(0, 0.02, 0));
-  // glomerulus: a tuft of capillary loops filling the capsule
-  const rng = new Rng(5);
-  const cap = (_x: number, y: number) => _c.copy(C(0x9e2a26)).lerp(C(0xc8453c), THREE.MathUtils.clamp((y + 0.1) / 0.3, 0, 1));
-  for (let i = 0; i < 16; i++) {
-    const R = rng.range(0.05, 0.08);
-    const d = V(rng.sym(1), rng.range(-0.2, 1), rng.sym(1)).normalize().multiplyScalar(rng.range(0.06, 0.15));
-    const m = new THREE.Matrix4().compose(
-      d.add(V(0, 0.03, 0)),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(rng.next() * 6.3, rng.next() * 6.3, rng.next() * 6.3)),
-      V(1, 1, 1),
-    );
-    geo.add(new THREE.TorusGeometry(R, 0.024, 4, 10), cap, m);
-  }
-  // afferent / efferent arterioles at the vascular pole, diving into the tissue
-  let [g, m] = tube(V(0.05, -0.05, 0.02), V(0.42, -0.3, 0.12), 0.035, 0.032, 6, 2);
-  geo.add(g, C(0xb8362c), m);
-  [g, m] = tube(V(-0.04, -0.05, -0.02), V(-0.38, -0.3, -0.16), 0.028, 0.026, 6, 2);
-  geo.add(g, C(0x93302a), m);
-  // proximal convoluted tubule coiling beside the corpuscle
-  const tub = C(0xdda08c);
-  geo.add(new THREE.TorusGeometry(0.44, 0.055, 5, 20, 3.6), tub, mul(T(0, -0.06, 0), rotX(Math.PI / 2), rotZ(0.6)));
-  geo.add(new THREE.TorusGeometry(0.2, 0.05, 5, 14, 4.2), tub, mul(T(0.5, -0.05, -0.32), rotX(Math.PI / 2), rotZ(2.2)));
-  return geo.build();
-}
-
-function chondrocytes(): THREE.BufferGeometry {
-  const geo = new Geo();
-  geo.add(cup(0.45, 1.25, 12, 5), C(0xd9e4ea), S(1, 0.55, 0.8));
-  geo.add(new THREE.SphereGeometry(0.17, 10, 7), C(0xa1afd6), T(0.15, -0.05, 0));
-  geo.add(new THREE.SphereGeometry(0.16, 10, 7), C(0x9aa6cf), T(-0.15, -0.06, 0.02));
-  return geo.build();
-}
-
-function axons(): THREE.BufferGeometry {
-  const myelin = C(0xe4d8c0), node = C(0xc09a6a);
-  const g = lathe([[0.26, -6], [0.45, -5.6], [0.5, -5.2], [0.5, -0.6], [0.42, -0.3], [0.26, -0.2], [0.26, 0.2], [0.42, 0.3], [0.5, 0.6], [0.5, 5.2], [0.45, 5.6], [0.26, 6]], 8);
-  return new Geo().add(g, (x) => (Math.abs(x) < 0.32 ? node : myelin), rotZ(-Math.PI / 2)).build();
-}
-
-const BUILDERS: Record<MicroKey, () => THREE.BufferGeometry> = {
-  villi, cilia, alveoli, rbc, skin_cells: skinCells, epithelium, endothelium, neurons, photoreceptors,
-  hair_cells: hairCells, osteons, muscle_fibers: muscleFibers, adipocytes, hepatocytes, taste_buds: tasteBuds,
-  gastric_pits: gastricPits, crypts, cardiomyocytes, nephrons, chondrocytes, axons, retina, cones,
+/** Places along a segment: `n` even steps over the raised part, denser where the ends dive. */
+const laneSteps = (half: number, n: number, ends: readonly number[], mid: readonly number[] = []): number[] => {
+  const a = new Set<number>([0]);
+  for (let i = 1; i <= n; i++) a.add((i / n) * half * 0.76);
+  for (const e of ends) a.add(half * e);
+  for (const m of mid) a.add(m);
+  const up = [...a].sort((x, y) => x - y);
+  return [...up.slice(1).reverse().map((x) => -x), ...up];
 };
 
-/** Build the unit geometry of a prototype. */
-export function buildMicroGeometry(key: MicroKey): THREE.BufferGeometry {
-  return BUILDERS[key]();
+/**
+ * Skeletal muscle fibre (50 µm thick, unit of size): endless, the segments of a lane overlap. Variant 1
+ * has a capillary in the groove beside it. The shader draws the striation, the nuclei and the endomysium.
+ */
+function muscleFibers(lod: number, variant: number): THREE.BufferGeometry {
+  const geo = new Geo('aCil', 4), half = 5.4;
+  const ends = [[0.8, 0.85, 0.9, 0.95, 1], [0.84, 0.92, 1], [0.88, 1]][lod];
+  laneTube(geo, laneSteps(half, [6, 4, 2][lod], ends), () => 0.5, 0.2, 0, 0, half, [24, 14, 8][lod]);
+  if (variant === 1) laneTube(geo, laneSteps(half, [16, 9, 4][lod], ends), () => 0.062, 0.44, 0.44, 1, half, [10, 6, 4][lod], 3.1416);
+  return geo.build();
 }
 
+/**
+ * Myelinated nerve fibre (size 10 µm; the shader narrows it to a node of Ranvier in the middle of some
+ * segments), thin unmyelinated fibres (kind 3) in the grooves beside it, and the loose tissue between
+ * the fibres (kind 4), which closes the gaps over the nerve's wall.
+ */
+function axons(lod: number): THREE.BufferGeometry {
+  const geo = new Geo('aCil', 4), half = 7.1;
+  const ends = [[0.85, 0.89, 0.915, 0.94, 0.97, 1], [0.88, 0.94, 1], [0.89, 1]][lod];
+  laneTube(geo, laneSteps(half, [6, 4, 2][lod], ends, [[0.06, 0.12, 0.2, 0.3, 0.42, 0.55], [0.1, 0.25, 0.5], [0.4]][lod]), () => 0.5, 0.24, 0, 2, half, [22, 13, 8][lod]);
+  const thin: [number, number, number][] = [[0.3, 0.47, 0.1], [0.44, 0.38, 0.055], [0.41, 0.56, 0.065], [0.17, 0.6, 0.085]];
+  for (const [y, z, w] of thin.slice(0, [4, 3, 1][lod])) laneTube(geo, laneSteps(half, [14, 8, 3][lod], ends), () => w, y, z, 3, half, [8, 5, 4][lod], 2.6);
+  laneTube(geo, laneSteps(half, 1, [1]), () => 0.62, -0.5, 0.49, 4, half, 4, 0.9);
+  return geo.build();
+}
+
+/**
+ * Lingual papillae. Variant 0: filiform — a core with a crown of horny threads bent towards the
+ * throat; variant 1: fungiform — a round smooth cap with the pores of its taste buds.
+ */
+function tasteBuds(lod: number, variant: number): THREE.BufferGeometry {
+  const geo = new Geo();
+  const n = [36, 20, 11][lod];
+  const low = C(0x7c2c30), mid = C(0xc26a68), top = C(0xe2b6a2);
+  if (variant === 1) {
+    const prof: [number, number][] = [[0.85, -0.12], [0.62, 0.02], [0.53, 0.12], [0.485, 0.24], [0.475, 0.36], [0.5, 0.48], [0.56, 0.6], [0.64, 0.7], [0.705, 0.8], [0.73, 0.9], [0.71, 0.99], [0.64, 1.07], [0.53, 1.14], [0.38, 1.19], [0.2, 1.215], [0, 1.222]];
+    geo.add(lathe(lod < 2 ? prof : prof.filter((_, i) => i % 2 === 0 || i === 15), n),
+      (_x, y) => _c.copy(C(0x842f34)).lerp(C(0xd4716c), THREE.MathUtils.smoothstep(y, 0.1, 0.95)));
+    return geo.build();
+  }
+  geo.add(lathe([[0.82, -0.14], [0.62, 0.0], [0.53, 0.08], [0.47, 0.16], [0.4, 0.36], [0.35, 0.56], [0.27, 0.74], [0.19, 0.83], [0.1, 0.88], [0, 0.9]], n),
+    (_x, y) => _c.copy(low).lerp(mid, THREE.MathUtils.smoothstep(y, 0, 0.8)));
+  const rng = new Rng(13), N = [10, 8, 5][lod];
+  for (let i = 0; i < N; i++) {
+    const a = (i / (N - 1)) * Math.PI * 2 + rng.sym(0.2), r = i === N - 1 ? 0 : 0.2, len = rng.range(0.45, 0.8) * (r ? 1 : 1.2);
+    const x = r * Math.cos(a), z = r * Math.sin(a), y = r ? 0.7 : 0.82, w = rng.range(0.85, 1.1), lean = rng.range(0.16, 0.34);
+    geo.add(strand([V(x, y - 0.12, z), V(x * 1.35 + 0.01, y + len * 0.3, z * 1.35), V(x * 1.6 + 0.3 * lean, y + len * 0.68, z * 1.55), V(x * 1.7 + lean, y + len, z * 1.6)],
+      [0.1 * w, 0.088 * w, 0.06 * w, 0.026 * w], [12, 8, 5][lod], [12, 7, 3][lod]),
+      (_x, yy) => _c.copy(mid).lerp(top, THREE.MathUtils.smoothstep(yy, 0.6, 1.3)));
+  }
+  return geo.build();
+}
+
+/**
+ * Renal corpuscle in the cortex (size 0.25 mm): the tuft of capillary loops hanging from the vascular
+ * pole inside Bowman's capsule, which is cut open; around it the convoluted tubules that fill the
+ * cortex between the corpuscles.
+ */
+function nephrons(lod: number): THREE.BufferGeometry {
+  const geo = new Geo();
+  const rng = new Rng(5);
+  const rad = [10, 7, 4][lod];
+  // tubules: coils wandering over the surface, wide enough to meet those of the neighbours
+  const pct = C(0xa3574a), dct = C(0xb97a62);
+  // a tubule winds around the corpuscle in hairpins. Its course is a sine-generated curve (the shape of
+  // a meandering river): the bend is spread evenly along the turn, nowhere tighter than the tube is wide
+  const W = 1.9, J0 = 0.2818;
+  const coil = (a0: number, a1: number, R: number, M: number, w: number, y: number, c: THREE.Color, ph: number) => {
+    const k = [20, 15, 8][lod], turns = Math.max(1, Math.round(((a1 - a0) * R) / (M * J0))), n = turns * k, ds = M / k;
+    const pts: THREE.Vector3[] = [];
+    let along = 0, out = 0;
+    for (let i = 0; i <= n; i++) {
+      const s = (i / k) * Math.PI * 2, a = a0 + along / R, r = R + out + 0.04 * Math.sin(s * 0.37 + ph);
+      pts.push(V(r * Math.cos(a), i === 0 || i === n ? -0.08 : y + 0.045 * Math.sin(s * 0.5 + ph), r * Math.sin(a)));
+      const th = W * (0.94 + 0.06 * Math.sin(s * 0.23 + ph)) * Math.sin(((i + 0.5) / k) * Math.PI * 2);
+      along += Math.cos(th) * ds; out += Math.sin(th) * ds;
+      if (i % k === k - 1) out *= 0.6;
+    }
+    geo.add(strand(pts, pts.map(() => w), rad, n), c);
+  };
+  coil(0.2, 3.4, 0.62, 1.2, 0.082, 0.12, pct, 0);
+  coil(3.5, 6.6, 0.64, 1.15, 0.078, 0.11, pct, 2.1);
+  coil(1.0, 5.4, 0.86, 0.95, 0.06, 0.24, dct, 4.0);
+  if (lod < 2) coil(4.6, 7.6, 0.98, 1.1, 0.075, 0.05, pct, 1.0);
+  // capsule: an open thin cup with a rounded rim
+  const cap: [number, number][] = [];
+  for (let i = 0; i <= 9; i++) { const t = Math.PI * (0.98 - 0.62 * (i / 9)); cap.push([0.43 * Math.sin(t), 0.27 + 0.4 * Math.cos(t)]); }
+  for (let i = 9; i >= 0; i--) { const t = Math.PI * (0.98 - 0.62 * (i / 9)); cap.push([0.405 * Math.sin(t), 0.275 + 0.375 * Math.cos(t)]); }
+  geo.add(lathe(cap, [44, 24, 13][lod]), (_x, y) => _c.copy(C(0x7a3a32)).lerp(C(0xb9786a), THREE.MathUtils.smoothstep(y, 0, 0.42)));
+  // glomerulus: loops out of the vascular pole
+  const deep = C(0x5c0d0d), high = C(0xa82622);
+  const L = [13, 9, 5][lod];
+  for (let i = 0; i < L; i++) {
+    const y = 1 - ((i + 0.5) / L) * 1.25, s = Math.sqrt(Math.max(1 - y * y, 0)), a = i * 2.399963;
+    const d = V(s * Math.cos(a), y, s * Math.sin(a)), t = V(-Math.sin(a), rng.sym(0.6), Math.cos(a)).normalize(), c = V(0, 0.27, 0);
+    const at = (k: number, m: number) => c.clone().addScaledVector(d, k).addScaledVector(t, m);
+    geo.add(strand([V(0.02 * i / L, 0.06, 0), at(0.13, 0.05), at(0.27, 0.1), at(0.315, 0.02), at(0.29, -0.07), at(0.2, -0.1), at(0.2, 0.0), at(0.08, -0.05)], [0.03, 0.036, 0.04, 0.042, 0.04, 0.038, 0.036, 0.03].map((v) => v * [1, 1.1, 1.35][lod]), rad, [22, 13, 7][lod]),
+      (x, yy, z) => _c.copy(deep).lerp(high, THREE.MathUtils.smoothstep(Math.hypot(x, yy - 0.27, z), 0.16, 0.34)));
+  }
+  // arterioles at the vascular pole
+  geo.add(strand([V(0.3, 0.1, 0.2), V(0.46, 0.2, 0.3), V(0.68, 0.14, 0.34), V(0.95, 0.05, 0.5)], [0.05, 0.05, 0.045, 0.04], rad, [14, 8, 4][lod]), C(0x9c211b));
+  return geo.build();
+}
+
+const BUILDERS: Record<MicroKey, (lod: number, variant: number) => THREE.BufferGeometry> = {
+  villi, cilia, alveoli, rbc, leukocyte, platelet, neurons, photoreceptors,
+  hair_cells: hairCells, muscle_fibers: muscleFibers, taste_buds: tasteBuds,
+  nephrons, axons, retina, cones,
+  skin_cells: cell('skin_cells', 0.13), epithelium: cell('epithelium', 0.2), endothelium: cell('endothelium', 0.08),
+  hepatocytes: cell('hepatocytes', 0.3), adipocytes: cell('adipocytes', 0.5), gastric_pits: cell('gastric_pits', 0.36),
+  crypts: cell('crypts', 0.32), osteons: cell('osteons', 0.13), chondrocytes: cell('chondrocytes', 0.33), cardiomyocytes: cell('cardiomyocytes', 0.13),
+};
+
+/** Prototypes with three levels of detail (the others have one geometry for all distances). */
+const LOD_KEYS: ReadonlySet<MicroKey> = new Set<MicroKey>([
+  'villi', 'cilia', 'rbc', 'leukocyte', 'platelet', 'neurons', 'photoreceptors', 'cones', 'retina', 'hair_cells',
+  'muscle_fibers', 'axons', 'taste_buds', 'nephrons', ...PROTOS.filter((p) => p.mosaic).map((p) => p.key),
+]);
+
+/** Number of levels of detail of a prototype. */
+export function microLods(key: MicroKey): number {
+  return LOD_KEYS.has(key) ? 3 : 1;
+}
+
+/** Build the unit geometry of a prototype: level of detail 0 (full) … 2 (far), variant 0 or 1. */
+export function buildMicroGeometry(key: MicroKey, lod = 0, variant = 0): THREE.BufferGeometry {
+  return BUILDERS[key](Math.min(lod, microLods(key) - 1), variant);
+}

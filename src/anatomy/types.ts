@@ -175,6 +175,11 @@ export interface TissueDef {
   pattern: number;
   /** Micro-structure prototype key shown at cell scale (see micro/). */
   micro?: string;
+  /**
+   * Blotches of a second colour (vertex colours, meshing/chunkMesher.ts): a living organ is never one flat
+   * colour. `to` sRGB hex, `size` of the blotches in metres, `amount` 0..1 of the way to it at most.
+   */
+  vary?: { to: string; size: number; amount: number };
 }
 
 export interface ModuleOutput {

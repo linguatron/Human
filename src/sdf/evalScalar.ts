@@ -111,7 +111,7 @@ function walkD(n: CNode, x: number, y: number, z: number): number {
       const d = walkD(n.ch, x, y, z);
       // far from the surface the displacement is irrelevant (same cut-off as the batch evaluators)
       if (Math.abs(d) > Math.abs(n.amp) * 4 + 1e-9) return d;
-      return d - n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed);
+      return d - n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed, d, n.amp);
     }
     case 'warp': {
       const m = warpMapOf(n);
@@ -283,7 +283,7 @@ function walkInfo(n: CNode, x: number, y: number, z: number, out: Info, keepInsi
     case 'disp': {
       walkInfo(n.ch, x, y, z, out, keepInside);
       if (Math.abs(out.d) > Math.abs(n.amp) * 4 + 1e-9) return out;
-      out.d -= n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed);
+      out.d -= n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed, out.d, n.amp);
       return out;
     }
     case 'warp': {
@@ -695,7 +695,7 @@ function ev(e: Ev, x: number, y: number, z: number): number {
       // far from the surface the displacement is irrelevant (same cut-off as the batch evaluators)
       if (Math.abs(d) > e.k) return d;
       const s = e.src as Extract<COp, { op: 'disp' }>;
-      return d - s.amp * dispValue(s.fn, x, y, z, s.freq, s.axis[0], s.axis[1], s.axis[2], s.seed);
+      return d - s.amp * dispValue(s.fn, x, y, z, s.freq, s.axis[0], s.axis[1], s.axis[2], s.seed, d, s.amp);
     }
     case WARP: {
       e.wm!.apply(x, y, z, WP, 0);
@@ -857,7 +857,7 @@ function info(e: Ev, x: number, y: number, z: number, out: Info, keepInside: boo
       info(ch[0] ?? kid(e, 0), x, y, z, out, keepInside);
       if (Math.abs(out.d) > e.k) return out;
       const s = e.src as Extract<COp, { op: 'disp' }>;
-      out.d -= s.amp * dispValue(s.fn, x, y, z, s.freq, s.axis[0], s.axis[1], s.axis[2], s.seed);
+      out.d -= s.amp * dispValue(s.fn, x, y, z, s.freq, s.axis[0], s.axis[1], s.axis[2], s.seed, out.d, s.amp);
       return out;
     }
     case WARP: {

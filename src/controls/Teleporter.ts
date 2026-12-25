@@ -3,14 +3,15 @@
  *
  * A new teleport/back while another transition is running supersedes it: the fade continues from
  * the current alpha (no flash), a superseded transition that has not jumped yet is dropped, and its
- * promise resolves together with the transition that replaced it. Rapid "back" presses accumulate
- * (two Backspaces = two steps back).
+ * promise resolves (with false) together with the transition that replaced it. Rapid "back" presses
+ * accumulate (two Backspaces = two steps back).
  *
  * Arrival (optional `arrival` hooks): `begin(target)` runs when a transition starts — the destination
  * can be prepared during the fade-out (App: the LOD meshes it) — and after the jump the screen stays
  * black until `progress()` reports 1 (the view there is complete), at least `holdMin` and at most
- * `holdMax` seconds; the fade function gets the progress as its second argument meanwhile (a cue for
- * longer waits).
+ * `holdMax` seconds — longer, up to `holdCoarse`, while the picture there is still far from complete
+ * (progress below HOLD_READY); the fade function gets the progress as its second argument meanwhile
+ * (a cue for longer waits).
  */
 
 /** Overlay alpha (0 = clear, 1 = black); `progress` in [0, 1] only while holding black for the arrival. */
@@ -56,6 +57,9 @@ interface Transition<P> {
   onJump?: () => void;
 }
 
+/** Arrival progress from which the view may be shown after holdMax. */
+export const HOLD_READY = 0.9;
+
 const smoothstep = (k: number) => k * k * (3 - 2 * k);
 
 export class Teleporter<P> {
@@ -63,8 +67,10 @@ export class Teleporter<P> {
   fadeOutTime = 0.2;
   fadeInTime = 0.25;
   maxHistory = 30;
-  /** Longest wait at full black for the arrival (s); then the view fades in anyway. */
+  /** Longest wait at full black for the last details of the arrival (s). */
   holdMax = 1.5;
+  /** Longest wait while the view is still coarse (progress < HOLD_READY; s); then it fades in anyway. 0: holdMax alone. */
+  holdCoarse = 0;
   /**
    * Shortest wait at full black with arrival hooks (s): the auto-exposure snaps at the jump and then
    * meters the new view from the rendered frames (render/exposureMeter.ts: a reading every 4 frames,
@@ -80,7 +86,7 @@ export class Teleporter<P> {
   private gen = 0;
   private alpha = 0;
   private cur: Transition<P> | null = null;
-  private latest: Promise<void> = Promise.resolve();
+  private latest: Promise<boolean> = Promise.resolve(true);
 
   constructor(private readonly host: TeleportHost<P>, private readonly sched: FrameScheduler = browserScheduler()) {}
 
@@ -97,28 +103,29 @@ export class Teleporter<P> {
   /**
    * Fade out, remember the current pose, jump to `p`, fade in. `onJump` runs right after the jump
    * while the screen is fully black (e.g. to switch layers unseen); not called if superseded.
+   * Resolves with true when this transition itself arrived, false when another one took its place.
    */
-  teleport(p: P, fade: FadeFn, onJump?: () => void): Promise<void> {
+  teleport(p: P, fade: FadeFn, onJump?: () => void): Promise<boolean> {
     return this.start({ id: 0, kind: 'teleport', target: p, backSteps: 0, jumped: false, onJump }, fade);
   }
 
   /** Return to the pose before the last teleport (no-op with an empty history). */
-  back(fade: FadeFn): Promise<void> {
+  back(fade: FadeFn): Promise<boolean> {
     const c = this.cur;
     const pending = c && c.kind === 'back' && !c.jumped ? c.backSteps : 0;
     const steps = Math.min(pending + 1, this.stack.length);
-    if (steps === 0) return Promise.resolve();
+    if (steps === 0) return Promise.resolve(false);
     if (steps === pending) return this.latest; // nothing more to go back to
     return this.start({ id: 0, kind: 'back', target: null, backSteps: steps, jumped: false }, fade);
   }
 
-  private start(tr: Transition<P>, fade: FadeFn): Promise<void> {
+  private start(tr: Transition<P>, fade: FadeFn): Promise<boolean> {
     const pr = this.run(tr, fade);
     this.latest = pr;
     return pr;
   }
 
-  private async run(tr: Transition<P>, fade: FadeFn): Promise<void> {
+  private async run(tr: Transition<P>, fade: FadeFn): Promise<boolean> {
     const id = (tr.id = ++this.gen);
     this.cur = tr;
     // the destination is known now: let the host prepare it during the fade-out
@@ -147,10 +154,12 @@ export class Teleporter<P> {
 
     if (!(await this.hold(id, fade))) return this.awaitLatest();
     if (!(await this.animate(0, this.fadeInTime, fade, id))) return this.awaitLatest();
-    if (this.cur === tr) this.cur = null;
+    if (this.cur !== tr) return false;
+    this.cur = null;
+    return true;
   }
 
-  /** Stay black until the arrival progress reaches 1 or holdMax passed; false if superseded. */
+  /** Stay black until the arrival progress reaches 1 or the wait is over (holdMax, holdCoarse); false if superseded. */
   private hold(id: number, fade: FadeFn): Promise<boolean> {
     const progress = this.arrival?.progress;
     this.lastHold = 0;
@@ -163,7 +172,8 @@ export class Teleporter<P> {
         try { p = progress(); } catch (e) { console.error('[controls] arrival.progress failed', e); }
         const t = (this.sched.now() - t0) / 1000;
         this.lastHold = t;
-        if ((!(p < 1) && t >= this.holdMin) || t >= this.holdMax) { resolve(true); return; }
+        const limit = p < HOLD_READY ? Math.max(this.holdMax, this.holdCoarse) : this.holdMax;
+        if ((!(p < 1) && t >= this.holdMin) || t >= limit) { resolve(true); return; }
         fade(1, Math.max(0, p));
         this.sched.raf(tick);
       };
@@ -172,9 +182,10 @@ export class Teleporter<P> {
   }
 
   /** Resolve when the transition(s) that superseded us have finished. */
-  private async awaitLatest(): Promise<void> {
-    let p: Promise<void>;
+  private async awaitLatest(): Promise<false> {
+    let p: Promise<boolean>;
     do { p = this.latest; await p; } while (p !== this.latest);
+    return false;
   }
 
   /** Animate the overlay toward `to`; resolves false if superseded. Speed is constant per unit alpha. */

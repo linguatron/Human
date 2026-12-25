@@ -29,7 +29,11 @@ export interface Sphere extends PrimBase { k: 'sphere'; c: V3; r: number }
 export interface Ellipsoid extends PrimBase { k: 'ellipsoid'; c: V3; r: V3; m?: M3 }
 export interface Capsule extends PrimBase { k: 'capsule'; a: V3; b: V3; r: number }
 /** Round cone: sphere ra at a, sphere rb at b, tangent cone between. */
-export interface Cone extends PrimBase { k: 'cone'; a: V3; b: V3; ra: number; rb: number }
+export interface Cone extends PrimBase {
+  k: 'cone'; a: V3; b: V3; ra: number; rb: number;
+  /** Radii (m) up to which coarse meshes may raise the ends of a strand (meshing/inflate.ts): below the gaps to its neighbours. */
+  room?: [number, number];
+}
 /** Box with half-extents h (LOCAL), optional edge rounding. */
 export interface BoxPrim extends PrimBase { k: 'box'; c: V3; h: V3; m?: M3; round?: number }
 /** Torus lying in LOCAL XZ plane (axis = local +Y). */
@@ -50,6 +54,8 @@ export interface Cylinder extends PrimBase { k: 'cylinder'; a: V3; b: V3; r: num
 export interface Tube extends PrimBase {
   k: 'tube'; pts: V3[]; r: number[];
   ringAmp?: number; ringPeriod?: number; s0?: number;
+  /** Coarsest cell (m) that still shows the tube: larger cells leave it out instead of swelling it (meshing/inflate.ts). */
+  fine?: number;
 }
 /** Half-space: d = dot(p, n) - o  (solid where dot(p,n) < o). n must be unit length. */
 export interface Plane extends PrimBase { k: 'plane'; n: V3; o: number }
@@ -86,10 +92,14 @@ export interface NegNode { op: 'neg'; ch: SdfNode }
  *  - 'ridged' : 1 - 2|noise|  (brain gyri / sulci look)
  *  - 'bumps'  : max(0, noise)  (warts, papillae, glandular bumps)
  *  - 'waves'  : sin along `axis` (folds / rugae); axis required
+ *  - 'gyri'   : the folding of a cerebral hemisphere (sdf/gyri.ts; seed 0 left, 1 right): sulci up to amp deep
+ *  - 'folia'  : the folia of the cerebellum (sdf/gyri.ts), up to amp deep
+ * `sink`: tissue the surface blends into with the depth it is displaced inwards, fully at 1 / freq
+ * metres (the floor of a groove; for 'gyri' and 'folia', which use freq for nothing else).
  */
 export interface DispNode {
-  op: 'disp'; ch: SdfNode; fn: 'noise' | 'ridged' | 'bumps' | 'waves';
-  amp: number; freq: number; axis?: V3; seed?: number;
+  op: 'disp'; ch: SdfNode; fn: 'noise' | 'ridged' | 'bumps' | 'waves' | 'gyri' | 'folia';
+  amp: number; freq: number; axis?: V3; seed?: number; sink?: string;
 }
 /**
  * Override tissue and/or label for EVERYTHING below this node (outermost tag wins).
@@ -241,7 +251,7 @@ export type COp = CullBound & LabelMark & Pick<FiberMark, 'fs'> & (
   | { op: 'shell'; ch: CNode; t: number; bb: Box }
   | { op: 'offset'; ch: CNode; r: number; bb: Box }
   | { op: 'neg'; ch: CNode; bb: Box }
-  | { op: 'disp'; ch: CNode; fn: DispNode['fn']; amp: number; freq: number; axis: V3; seed: number; bb: Box }
+  | { op: 'disp'; ch: CNode; fn: DispNode['fn']; amp: number; freq: number; axis: V3; seed: number; sid?: number; bb: Box }
   | CWarpFields);
 
 /**

@@ -89,7 +89,7 @@ export const TOUCH_KEYS: KeyHelp[] = [
 
 /** The short version for the start hint on touch screens. */
 export const TOUCH_HINT_KEYS: KeyHelp[] = [
-  { keys: ['Палец слева'], text: 'полёт (джойстик)' },
+  { keys: ['Палец слева'], text: 'полёт' },
   { keys: ['Палец справа'], text: 'обзор' },
   { keys: ['Два пальца'], text: 'меньше / больше' },
   { keys: ['▲', '▼'], text: 'вверх / вниз' },

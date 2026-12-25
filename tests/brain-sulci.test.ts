@@ -118,8 +118,9 @@ describe('brain sulci', () => {
       expect(lab(evalInfo(root, q[0], q[1], q[2], { d: 0, tid: 0, lid: 0 }, true).lid)).toBe(want);
       expect(lab(evalInfo(root, q[0], q[1], q[2], { d: 0, tid: 0, lid: 0 }).lid)).toBe(want);
     }
-    // groove walls: low in the channel of the central sulcus (below the rounding of the rims, which
-    // still belongs to the gyri), the wall answers with the sulcus
+    // groove walls: low between the banks of the central sulcus (below the rounded crowns, which belong
+    // to the gyri; the folds of the cortex are wider and deeper than the channel), the wall answers with
+    // the sulcus
     const cs = SULCI.find((s) => s.l === 'nerv_central_sulcus')!;
     const i = Math.floor(cs.P.length / 2);
     const p = cs.P[i], n = cs.IN[i];
@@ -127,7 +128,7 @@ describe('brain sulci', () => {
     const sd = norm([n[1] * tt[2] - n[2] * tt[1], n[2] * tt[0] - n[0] * tt[2], n[0] * tt[1] - n[1] * tt[0]]);
     // from the channel axis sideways to its wall
     let x = 0;
-    const at = (s: number) => add(add(p, mul(n, 0.8 * CHANNEL * cs.r)), mul(sd, s));
+    const at = (s: number) => add(add(p, mul(n, 1.8 * CHANNEL * cs.r)), mul(sd, s));
     while (d(at(x)) > 1e-6 && x < 0.004) x += Math.max(d(at(x)) * 0.9, 1e-6);
     const q = toS(at(x + 2e-5));
     expect(lab(evalInfo(root, q[0], q[1], q[2], { d: 0, tid: 0, lid: 0 }).lid)).toBe('nerv_central_sulcus');

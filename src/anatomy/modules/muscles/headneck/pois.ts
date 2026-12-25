@@ -10,7 +10,7 @@ export const HEADNECK_POIS: Poi[] = [
   {
     id: 'muscles_face', name: 'Мимические мышцы', group: 'muscles',
     // (the crosshair on the levator of the upper lip: straight ahead it passed the nose into the neck)
-    pos: [0.078, 1.618, 0.240], look: [0.0187, 1.5953, 0.0901], scale: 0.02, layers: { ...MUSCLES_ONLY },
+    pos: [0.078, 1.632, 0.232], look: [0.0200, 1.6090, 0.0880], scale: 0.02, layers: { ...MUSCLES_ONLY },
     desc: 'Лицо без кожи, вид спереди и слева: круговые мышцы глаза и рта, скуловые мышцы, мышцы, поднимающие и опускающие губы и угол рта, лобное брюшко надчерепной мышцы. Мимические мышцы начинаются на костях черепа и вплетаются в кожу, поэтому, сокращаясь, двигают её.',
   },
   {

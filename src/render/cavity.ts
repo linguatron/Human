@@ -502,7 +502,8 @@ float tsOpeningTerm( vec3 p, vec3 n ) {
     if ( t <= 0.0 ) continue;
     vec3 rq = q - t * uTsOpD[ i ].xyz;
     float rho = length( rq );
-    float w = 1.0 - smoothstep( 0.7 * c.w, c.w, rho );
+    // (the axis ends with the opening: the nostrils' axes come out at the crown, 15 cm further on)
+    float w = ( 1.0 - smoothstep( 0.7 * c.w, c.w, rho ) ) * ( 1.0 - smoothstep( 0.03, 0.05, t ) );
     if ( rho > 1e-6 ) w *= 1.0 - smoothstep( 0.2, 0.6, dot( n, rq ) / rho );
     if ( w <= 0.0 ) continue;
     k = min( k, mix( 1.0, tsCavityTerm( t, uTsCavity ), w * uTsOpD[ i ].w ) );

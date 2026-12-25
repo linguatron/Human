@@ -70,7 +70,7 @@ describe.skipIf(!SCAN)('scan: the ear canal at the scan\'s canal opening', () =>
     expect(bare).toEqual([]);
     expect(shared).toBe(0);
     expect(skin).toBeGreaterThan(W * H * 0.9);
-  });
+  }, 30_000); // seconds of ray marching: over the default 5 s when the whole suite runs in parallel
 
   it('keeps the layers under the skin SCAN_TRIM_DEPTH below the hull around both canal openings', () => {
     const hull = A.hullGeo ?? A.hull!;

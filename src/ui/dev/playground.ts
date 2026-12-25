@@ -82,6 +82,8 @@ const actions: UIActions = {
     }, 200);
   },
   back: () => { log('back'); ui.toast('Назад'); },
+  canGoBack: () => true,
+  mainMenu: () => log('mainMenu'),
   setQuality: (id) => { state.set('quality', QUALITY.find((x) => x.id === id)!); ui.toast(`Детализация: ${state.quality.name}`); },
   setLayer: (l, on) => state.setLayer(l, on),
   setXray: (on) => state.set('xray', on),

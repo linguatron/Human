@@ -24,7 +24,7 @@ export function eyeNavigation(): { pois: Poi[]; paths: PathDef[] } {
   const pois: Poi[] = [
     {
       id: 'eye_outside', name: 'Глазное яблоко снаружи', group: 'head',
-      pos: P(6, 2.5, 30), look: P(0, 0, 11.5), scale: 0.002,
+      pos: P(10.4, 0.6, 44), look: P(3, 0.9, 16.8), scale: 0.002,
       desc: 'Левый глаз вблизи: прозрачная роговица, за ней радужка с чёрным зрачком, по сторонам — белая склера в глазной щели между веками.',
     },
     {

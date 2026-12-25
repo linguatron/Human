@@ -142,4 +142,62 @@ describe('teleport arrival', () => {
     expect(tp.history.map((p) => p.name)).toEqual(['start', 'B']);
     expect(tp.fade).toBe(0);
   });
+
+  it('announces one arrival of two teleports in a row: the second', async () => {
+    const { frames, host, tp, fade } = setup();
+    tp.arrival = { progress: () => 1 };
+    const told: string[] = [];
+    // (what App.teleport does with the answer)
+    const go = (name: string) => tp.teleport({ name }, fade).then((own) => { if (own) told.push(name); });
+    // superseded during its hold, during its fade-out, and not at all
+    for (const wait of [20, 4]) {
+      const first = go('Трахея');
+      for (let i = 0; i < wait; i++) { frames.frame(16); await flush(); }
+      const second = go('Лицо');
+      await run(frames);
+      await Promise.all([first, second]);
+      expect(told).toEqual(['Лицо']);
+      expect(host.pose.name).toBe('Лицо');
+      told.length = 0;
+    }
+    // «back» takes over just the same
+    const trip = go('Трахея');
+    for (let i = 0; i < 20; i++) { frames.frame(16); await flush(); }
+    void tp.back(fade);
+    await run(frames);
+    await trip;
+    expect(told).toEqual([]);
+    const last = go('Трахея');
+    await run(frames);
+    await last;
+    expect(told).toEqual(['Трахея']);
+  });
+
+  it('waits longer than holdMax while the view is coarse, up to holdCoarse, and leaves as soon as it is not', async () => {
+    const { frames, tp, fade } = setup();
+    tp.holdCoarse = 10;
+    let progress = 0.4;
+    tp.arrival = { progress: () => progress };
+    let done = tp.teleport({ name: 'B' }, fade);
+    for (let i = 0; i < 250; i++) { frames.frame(16); await flush(); }
+    expect(tp.fade).toBe(1);
+    // nearly complete: no reason to stay dark for the last details
+    progress = 0.93;
+    await run(frames);
+    await done;
+    expect(tp.lastHold).toBeGreaterThan(3.5);
+    expect(tp.lastHold).toBeLessThan(4);
+    // nearly complete from the start: holdMax, as ever
+    done = tp.teleport({ name: 'C' }, fade);
+    await run(frames);
+    await done;
+    expect(tp.lastHold).toBeLessThan(tp.holdMax + 0.05);
+    // never: holdCoarse
+    progress = 0.2;
+    done = tp.teleport({ name: 'D' }, fade);
+    await run(frames);
+    await done;
+    expect(tp.lastHold).toBeGreaterThanOrEqual(10);
+    expect(tp.lastHold).toBeLessThan(10.05);
+  });
 });

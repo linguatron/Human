@@ -73,7 +73,7 @@ export const cylinder = (a: V3, b: V3, r: number, o?: Tags & { round?: number })
  */
 export const tube = (
   pts: V3[], r: number | number[],
-  o?: Tags & { smooth?: number; ringAmp?: number; ringPeriod?: number; s0?: number },
+  o?: Tags & { smooth?: number; ringAmp?: number; ringPeriod?: number; s0?: number; fine?: number },
 ): Tube => {
   let P = pts;
   let R = typeof r === 'number' ? pts.map(() => r) : r;
@@ -85,6 +85,7 @@ export const tube = (
   const n: Tube = { k: 'tube', pts: P, r: R, ...tags(o) };
   if (o?.ringAmp) { n.ringAmp = o.ringAmp; n.ringPeriod = o.ringPeriod ?? 0.004; }
   if (o?.s0) n.s0 = o.s0;
+  if (o?.fine) n.fine = o.fine;
   return n;
 };
 
@@ -154,11 +155,12 @@ export const shell = (ch: SdfNode, t: number): SdfNode => ({ op: 'shell', ch, t 
 export const offset = (ch: SdfNode, r: number): SdfNode => ({ op: 'offset', ch, r });
 export const neg = (ch: SdfNode): SdfNode => ({ op: 'neg', ch });
 export const disp = (
-  ch: SdfNode, fn: DispNode['fn'], amp: number, freq: number, o?: { axis?: V3; seed?: number },
+  ch: SdfNode, fn: DispNode['fn'], amp: number, freq: number, o?: { axis?: V3; seed?: number; sink?: string },
 ): SdfNode => {
   const n: DispNode = { op: 'disp', ch, fn, amp, freq };
   if (o?.axis) n.axis = norm(o.axis);
   if (o?.seed !== undefined) n.seed = o.seed;
+  if (o?.sink) n.sink = o.sink;
   return n;
 };
 /**
@@ -270,7 +272,7 @@ export function mapNode(
         return e;
       }
       case 'capsule': return { ...p, a: fp(n.a), b: fp(n.b), r: scale(n.r) } as Capsule;
-      case 'cone': return { ...p, a: fp(n.a), b: fp(n.b), ra: scale(n.ra), rb: scale(n.rb) } as Cone;
+      case 'cone': return { ...p, a: fp(n.a), b: fp(n.b), ra: scale(n.ra), rb: scale(n.rb), ...(n.room ? { room: n.room.map(scale) } : {}) } as Cone;
       case 'box': {
         const b = { ...p, c: fp(n.c), h: n.h.map(scale) as V3 } as BoxPrim;
         const m = fm(n.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1]);

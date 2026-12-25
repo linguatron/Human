@@ -17,7 +17,7 @@
   chan.port1.onmessage = () => { const w = wake.shift(); if (w) w(); };
   const tick = () => new Promise((r) => { wake.push(r); chan.port2.postMessage(0); });
   // timers of a hidden pane are throttled: wait on the server instead (also lets the browser collect garbage)
-  const idle = (ms) => fetch(`${S}/sleep?ms=${ms}&id=${V.job ?? ''}`, { method: 'POST', body: '' }).catch(() => {});
+  const idle = (ms) => fetch(`${S}/sleep?ms=${ms}&id=${V.job ?? ''}`, { method: 'POST', body: '' }).then((r) => r.arrayBuffer()).catch(() => {}); // (read: unread replies pile up until the page dies)
 
   async function main() {
     const t0 = performance.now();
@@ -126,8 +126,9 @@
           while (n < 1500 && performance.now() - t1 < 60000) {
             frame(); n++;
             await tick();
-            if (n % 10 === 0) await idle(40);
             const st = app.lod.stats();
+            // (a long queue — quality «high» — needs time for the workers, not frames)
+            if (n % (st.pending > 50 ? 2 : 10) === 0) await idle(40);
             if (st.pending === 0) { if (++calm >= 6 && n > 15) break; } else calm = 0;
           }
           frame();

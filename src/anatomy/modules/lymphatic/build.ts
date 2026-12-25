@@ -35,10 +35,10 @@ export const DUCT_WALL = 0.001;
 export const THYMUS_K = 0.004;
 
 export const LYMPH_TISSUES: TissueDef[] = [
-  { key: 'lymph_vessel', name: 'Стенка лимфатического сосуда', color: '#b9d58a', rough: 0.35, wet: 0.6, bump: 0.15, pattern: PATTERNS.smooth },
+  { key: 'lymph_vessel', name: 'Стенка лимфатического сосуда', color: '#a3b583', rough: 0.35, wet: 0.6, bump: 0.15, pattern: PATTERNS.smooth },
   { key: 'lymph_lining', name: 'Внутренняя оболочка лимфатического протока', color: '#efe8cf', rough: 0.22, wet: 0.9, bump: 0.2, pattern: PATTERNS.mucosa },
-  { key: 'lymph_node', name: 'Лимфатический узел', color: '#86ab62', rough: 0.4, wet: 0.55, bump: 0.35, pattern: PATTERNS.glandular },
-  { key: 'thymus', name: 'Вилочковая железа (тимус)', color: '#e6c58f', rough: 0.45, wet: 0.5, bump: 0.55, pattern: PATTERNS.glandular, micro: 'adipocytes' },
+  { key: 'lymph_node', name: 'Лимфатический узел', color: '#76895a', rough: 0.4, wet: 0.55, bump: 0.35, pattern: PATTERNS.glandular },
+  { key: 'thymus', name: 'Вилочковая железа (тимус)', color: '#d9b98a', rough: 0.45, wet: 0.5, bump: 0.55, pattern: PATTERNS.glandular, micro: 'adipocytes' },
 ];
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

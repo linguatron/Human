@@ -20,6 +20,12 @@ import type { LayerId } from '../anatomy/types';
 export const CULLABLE: readonly LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'muscles'];
 
 /**
+ * … but this one goes on drawing them: a sulcus of the brain is shallower in a coarser mesh by several of its cells, so
+ * where two levels meet the skirts do not reach its floor; there the back face (tinted as dark flesh) closes the hole.
+ */
+const KEEP_BACK: LayerId = 'nervous';
+
+/**
  * The camera keeps at least this many observer sizes of free space around it for culling: the near
  * plane (0.02 × size, App.frame) must not cut into a wall, whose inside would then show through.
  */
@@ -39,7 +45,7 @@ export function setBackfaceCulling(layers: Partial<Record<LayerId, THREE.Materia
   for (const id of CULLABLE) {
     const m = layers[id];
     if (!m) continue;
-    const side = sideFor(m, cull);
+    const side = sideFor(m, cull && id !== KEEP_BACK);
     if (m.side === side) continue;
     m.side = side;
     m.needsUpdate = true;

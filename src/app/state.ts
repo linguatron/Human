@@ -2,6 +2,7 @@
  * Global application state (settings + live observer info) with a tiny event emitter.
  * Owned by App; read by every subsystem.
  */
+import type { OpenAhead } from '../render/openAhead';
 import type { LayerId, LabelDef } from '../anatomy/types';
 import type { PhysioInfo } from '../physio';
 
@@ -73,6 +74,8 @@ export interface StateFields {
    * guided tour (Web Speech API). Off by default.
    */
   narration: boolean;
+  /** «Показатели»: the technical line of the HUD (frame rate, nodes, meshes, triangles, queue). Off by default. */
+  stats: boolean;
   /** Observer size chosen by the user (metres). */
   userScale: number;
   /** Observer size actually used (≤ userScale when auto-scale shrinks it). */
@@ -89,6 +92,8 @@ export interface StateFields {
    * flight model's collision query; large value when nothing is near). Used e.g. for exposure.
    */
   wallDist: number;
+  /** A larger cavity behind a narrowing ahead: how many times wider (1 = no wider), how far the narrowing (render/openAhead.ts). */
+  openAhead: OpenAhead;
   /** Pointer locked & flying. */
   flying: boolean;
   /** «Физиология»: heartbeat, breathing, peristalsis, pulsatile blood flow (src/physio). Off by default. */
@@ -109,6 +114,7 @@ export class AppState implements StateFields {
   autoScale = true;
   headlamp = true;
   narration = false;
+  stats = false;
   userScale = 0.25;
   effectiveScale = 0.25;
   speed = 0;
@@ -118,6 +124,7 @@ export class AppState implements StateFields {
   /** Distance (m) from the observer's rest point to the nearest glass surface (cornea, lens, eardrum); ∞ without the glass layer. */
   glassDist = Infinity;
   wallDist = 10;
+  openAhead: OpenAhead = { ratio: 1, at: 0 };
   flying = false;
   physio = false;
   physioSpeed = 1;
@@ -147,7 +154,7 @@ export class AppState implements StateFields {
     try {
       localStorage.setItem('hv-settings', JSON.stringify({
         quality: this.quality.id, xray: this.xray, collision: this.collision, autoScale: this.autoScale,
-        headlamp: this.headlamp, narration: this.narration, layers: this.layers,
+        headlamp: this.headlamp, narration: this.narration, stats: this.stats, layers: this.layers,
         physio: this.physio, physioSpeed: this.physioSpeed,
       }));
     } catch { /* ignore */ }
@@ -165,6 +172,7 @@ export class AppState implements StateFields {
       this.collision = typeof s.collision === 'boolean' ? s.collision : true;
       this.autoScale = typeof s.autoScale === 'boolean' ? s.autoScale : true;
       this.headlamp = typeof s.headlamp === 'boolean' ? s.headlamp : true;
+      this.stats = s.stats === true;
       this.physio = s.physio === true;
       this.physioSpeed = [0.25, 0.5, 1].includes(s.physioSpeed) ? s.physioSpeed : 1;
       if (s.layers && typeof s.layers === 'object') {

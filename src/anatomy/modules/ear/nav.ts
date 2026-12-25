@@ -89,17 +89,18 @@ export function earNavigation(): { pois: Poi[]; paths: PathDef[] } {
     },
     {
       id: 'ear_canal', name: 'Наружный слуховой проход', group: 'head',
-      pos: lerp3(CANAL.pts[1], CANAL.pts[2], 0.4), look: lerp3(CANAL.pts[4], DRUM.c, 0.6), scale: 0.0015,
+      pos: lerp3(CANAL.pts[1], CANAL.pts[2], 0.95), look: lerp3(CANAL.pts[4], DRUM.c, 0.6), scale: 0.0015,
       desc: 'Внутри слухового прохода. Впереди, в конце изогнутого канала, — барабанная перепонка. Летите вперёд, чтобы её рассмотреть.',
     },
     {
       id: 'ear_eardrum', name: 'Барабанная перепонка', group: 'head',
-      pos: off(DRUM.c, [n, 3.4], [DRUM.up, -0.4]), look: lookDrum, scale: 0.0006,
+      pos: off(DRUM.c, [n, 3.4], [DRUM.up, -0.4]), look: lookDrum, scale: 0.001,
       desc: 'Перед барабанной перепонкой. Сквозь неё просвечивает рукоятка молоточка, втягивающая центр перепонки (пупок). Перепонку можно пересечь — за ней барабанная полость.',
     },
     {
       id: 'ear_middle', name: 'Барабанная полость и слуховые косточки', group: 'head',
-      pos: rel(TYMP.meso, 0.4, -2.6, 2.6), look: lerp3(OSS.lenticular, OSS.incBody, 0.35), scale: 0.0004,
+      // (from the promontory: at the drum itself its bright inner face filled a third of the frame)
+      pos: promontoryFront, look: rel(OSS.lenticular, 0.6, 1.0, 0.2), scale: 0.0012,
       desc: 'Среднее ухо: молоточек, наковальня и стремя передают колебания барабанной перепонки на овальное окно внутреннего уха.',
     },
     {

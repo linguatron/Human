@@ -317,7 +317,7 @@ export class DistEvaluator {
         const lim = Math.abs(amp) * 4 + 1e-9;
         for (let i = 0; i < cnt; i++) {
           if (Math.abs(out[i]) > lim) continue;
-          out[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed);
+          out[i] -= amp * dispValue(fn, X[i], Y[i], Z[i], freq, axis[0], axis[1], axis[2], seed, out[i], amp);
         }
         return;
       }

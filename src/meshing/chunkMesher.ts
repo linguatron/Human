@@ -64,17 +64,20 @@
  * trees; the material pass uses materialTree() (only tissue-changing label copies kept). Meshes carry
  * no labels, so pure label copies (the brain's gyri and lobes) cost nothing here.
  */
-import type { Box, CNode, COp } from '../sdf/types';
-import { isCPrim } from '../sdf/types';
-import { BatchEvaluator, CH } from '../sdf/evalBatch';
+import type { Box, CFiber, CNode, COp } from '../sdf/types';
+import { FIBER_RING, isCPrim } from '../sdf/types';
+import { BatchEvaluator, CH, VARY } from '../sdf/evalBatch';
+import { vnoise } from '../sdf/prims';
 import { evalD } from '../sdf/evalScalar';
 import { cull, EMPTY, FULL, type XSub } from './cull';
 import { DistEvaluator } from './evalDist';
 import { thickenTree } from './thicken';
 import { inflateThin } from './inflate';
+import { coarseFolds } from './coarseFolds';
 import { geometryOnly, materialTree } from '../sdf/geometry';
 import { treeGridFinestCell, treeGridLipschitzIn } from '../sdf/grid';
-import { makeWarp, treeWarpLipschitz, warpMapOf } from '../sdf/restMap';
+import { makeWarp, treeWarpLipschitz, warpMapOf, type RestMap } from '../sdf/restMap';
+import { fiberCoords } from '../sdf/fiber';
 
 export { thickenTree, inflateThin };
 import { IntList, QuadList, extractQuads, massPoints, resetCellVerts } from './surfaceNets';
@@ -295,6 +298,47 @@ function fiberCandidates(root: CNode, box: Box): FiberSource[] {
     return !(b[0] > box[3] || b[3] < box[0] || b[1] > box[4] || b[4] < box[1] || b[2] > box[5] || b[5] < box[2]);
   });
 }
+
+/** The fibre records of a tree by id, with the rest maps above them (outermost first). */
+interface FiberRecord { f: CFiber; maps: RestMap[] }
+const FIBER_RECORDS = new WeakMap<CNode, Map<number, FiberRecord>>();
+function fiberRecords(root: CNode): Map<number, FiberRecord> {
+  let r = FIBER_RECORDS.get(root);
+  if (!r) {
+    const out = new Map<number, FiberRecord>(), maps: RestMap[] = [];
+    const walk = (n: CNode): void => {
+      if (isCPrim(n)) { if (n.fb && !out.has(n.fb[1])) out.set(n.fb[1], { f: n.fb, maps: maps.filter((m) => !m.identity) }); return; }
+      const o = n as COp;
+      switch (o.op) {
+        case 'union': case 'inter': for (const c of o.ch) walk(c); break;
+        case 'sub': walk(o.a); walk(o.b); break;
+        case 'warp': maps.push(warpMapOf(o)); walk(o.ch); maps.pop(); break;
+        default: walk(o.ch);
+      }
+    };
+    walk(root);
+    FIBER_RECORDS.set(root, (r = out));
+  }
+  return r;
+}
+/** The colour variation of a fibrous tissue runs along the fibres: scale along them / across them; share of the plain blotches in it. */
+const VARY_ALONG = 0.14, VARY_ACROSS = 1.9, VARY_PLAIN = 0.4;
+const FPOS = new Float64Array(3);
+const streaks = (c: readonly number[], f: number): number => vnoise(c[0] * f * VARY_ACROSS, c[1] * f * VARY_ACROSS, c[2] * f * VARY_ALONG, 5);
+/** Noise (−1 … 1) stretched along the fibres of a record at a point; f: 1 / size of the blotches. */
+function fiberNoise(r: FiberRecord, x: number, y: number, z: number, f: number): number {
+  FPOS[0] = x; FPOS[1] = y; FPOS[2] = z;
+  for (const m of r.maps) m.apply(FPOS[0], FPOS[1], FPOS[2], FPOS);
+  const p = [FPOS[0], FPOS[1], FPOS[2]], c = fiberCoords(r.f, p);
+  if (!c) return 0;
+  const v = streaks(c, f);
+  if (r.f[0] !== FIBER_RING) return v;
+  // rings: two charts, blended away from the seam of each
+  const th = Math.abs(r.f[9] * c[2] - r.f[10] * c[1]) / (Math.PI * r.f[8]);
+  if (!(th > 0.5)) return v;
+  const w = Math.min(1, (th - 0.5) * 2.5), c1 = fiberCoords(r.f, p, undefined, 1)!;
+  return v + (streaks(c1, f) - v) * w * w * (3 - 2 * w);
+}
 /** Vertex super-group edge (cells, multiple of VGROUP): their trees are culled from the chunk tree. */
 const SGROUP = 8;
 /** Super-group trees with at most this many leaves are not culled further per group. */
@@ -427,6 +471,7 @@ export class ChunkMesher {
   private readonly F = new Float32Array(3 * CAP);
   /** Fibre sources of the material tree near the current chunk (see fiberFallback). */
   private fcand: FiberSource[] = [];
+  private frec: Map<number, FiberRecord> = new Map();
   private readonly gcand: FiberSource[] = [];
   private gval = new Float64Array(4096);
   /** Vertex indices of a batch. */
@@ -468,8 +513,13 @@ export class ChunkMesher {
   /** Geometry-only occlusion fields. */
   private readonly occFields: readonly CNode[];
 
+  /** Colour variation per tissue (Anatomy.tissueVary); null: plain colours. */
+  vary: Float32Array | null = null;
+
   /** Rewritten trees per (root, cell size). */
   private readonly trees = new WeakMap<CNode, Map<number, MeshTrees>>();
+  /** Material trees per (root, cell size): the leaves of the cerebellum fade with the geometry (coarseFolds.ts). */
+  private readonly mats = new WeakMap<CNode, Map<number, CNode>>();
 
   /**
    * @param minThickness thinnest wall of the content (m); 0 disables thin-wall thickening
@@ -521,12 +571,23 @@ export class ChunkMesher {
     let t = m.get(key);
     if (!t) {
       const T = THICK_CELLS * cell;
-      const geo = this.minThickness > 0 && T > this.minThickness ? thickenTree(root, T, this.hull, growClip, inset) : root;
+      const thick = this.minThickness > 0 && T > this.minThickness ? thickenTree(root, T, this.hull, growClip, inset) : root;
+      const geo = coarseFolds(thick, cell);
       const sign = this.inflateCells > 0 ? inflateThin(geo, this.inflateCells * cell) : geo;
       t = { sign, geo };
       if (m.size > 64) m.clear();
       m.set(key, t);
     }
+    return t;
+  }
+
+  /** The material tree at this cell size. */
+  private matFor(root: CNode, cell: number): CNode {
+    let m = this.mats.get(root);
+    if (!m) this.mats.set(root, (m = new Map()));
+    const key = Math.fround(cell);
+    let t = m.get(key);
+    if (!t) { if (m.size > 64) m.clear(); m.set(key, (t = coarseFolds(root, cell, true))); }
     return t;
   }
 
@@ -564,6 +625,7 @@ export class ChunkMesher {
     this.mx = min[0]; this.my = min[1]; this.mz = min[2];
     this.cell = cell;
     this.ensureGrid(N);
+    matRoot = this.matFor(matRoot, cell);
 
     // 1. chunk-level cull over the whole sample grid (+ vertex padding)
     const box = this.rangeBox(0, 0, 0, N, N, N, VPAD);
@@ -646,6 +708,7 @@ export class ChunkMesher {
       if (p !== EMPTY && p !== FULL) matTop = p;
     }
     this.fcand = fiberCandidates(matRoot, box);
+    this.frec = fiberRecords(matRoot);
     if (this.gval.length < this.fcand.length) this.gval = new Float64Array(this.fcand.length * 2);
     const e0 = this.de.primEvals;
     this.refine(geoTop, matTop, nv, position, normal, color, mat, fiber);
@@ -909,10 +972,32 @@ export class ChunkMesher {
         X[j] = P[o]; Y[j] = P[o + 1]; Z[j] = P[o + 2];
       }
       be.mat(matTree, X, Y, Z, n, D, C, T, F);
+      const vary = this.vary;
       if (this.fcand.length) this.fiberFallback(n, gbox);
       for (let j = 0; j < n; j++) {
         const v = order[s + j], o = v * 3, q = j * CH;
-        color[o] = C[q]; color[o + 1] = C[q + 1]; color[o + 2] = C[q + 2];
+        let kr = 1, kg = 1, kb = 1;
+        if (vary) {
+          const y = (T[j] | 0) * VARY, amount = vary[y + 4];
+          if (amount > 0) {
+            // blotches with soft edges, two octaves; in a tissue with fibres streaks along them
+            const f = vary[y + 3], x0 = X[j] * f, y0 = Y[j] * f, z0 = Z[j] * f;
+            let b = 0.67 * vnoise(x0, y0, z0, 3) + 0.33 * vnoise(x0 * 2.7 + 5.2, y0 * 2.7, z0 * 2.7, 4);
+            const r1 = F[j] > 0 ? this.frec.get(F[j]) : undefined;
+            if (r1) {
+              let e = fiberNoise(r1, X[j], Y[j], Z[j], f);
+              // (across the border of two records as their fibres: encodeFiberPair)
+              const r2 = F[CAP + j] > 0 && F[CAP + j] !== F[j] && F[2 * CAP + j] < fblend ? this.frec.get(F[CAP + j]) : undefined;
+              if (r2) { const h = 1 - F[2 * CAP + j] / fblend; e += (fiberNoise(r2, X[j], Y[j], Z[j], f) - e) * 0.5 * h * h; }
+              b = VARY_PLAIN * b + (1 - VARY_PLAIN) * e;
+            }
+            let t = 0.35 + 0.95 * b;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            t *= t * (3 - 2 * t) * amount;
+            kr += (vary[y] - 1) * t; kg += (vary[y + 1] - 1) * t; kb += (vary[y + 2] - 1) * t;
+          }
+        }
+        color[o] = C[q] * kr; color[o + 1] = C[q + 1] * kg; color[o + 2] = C[q + 2] * kb;
         const m4 = v * 4;
         mat[m4] = C[q + 3]; mat[m4 + 1] = C[q + 4]; mat[m4 + 2] = C[q + 5];
         mat[m4 + 3] = pat[T[j] | 0] ?? 0;

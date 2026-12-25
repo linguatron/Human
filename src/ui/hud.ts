@@ -1,16 +1,25 @@
 /**
- * Heads-up display (top-left): where am I, observer size & speed, mode badges, tech stats.
+ * Heads-up display (top-left): where am I (with the colour of the body system), observer size & speed, quick
+ * switches, and — with «Показатели» on — the technical line.
  */
 import type { AppState } from '../app/state';
 import { MAX_SCALE, MIN_SCALE } from '../app/state';
 import type { LodStats } from '../meshing/LodManager';
-import { h, setFlag, setText } from './dom';
+import { h, setFlag, setText, tip } from './dom';
 import {
   describeRegion, formatCount, formatScale, formatSpeed, fpsLevel, isAutoShrunk, logPosition,
   sizeComparison, systemColor, systemName, LAYER_NAMES,
 } from './format';
+import { icon, type IconName } from './icons';
 
-type BadgeId = 'collision' | 'autoScale' | 'xray' | 'headlamp';
+/** Quick switches under the size scale: an icon with its key each (in flight there is no pointer to hover with), the name on hover / focus. */
+export type HudSwitch = 'ghost' | 'autoScale' | 'xray' | 'headlamp';
+const SWITCHES: readonly { id: HudSwitch; icon: IconName; name: string; key: string }[] = [
+  { id: 'headlamp', icon: 'lamp', name: 'Фонарик', key: 'F' },
+  { id: 'autoScale', icon: 'autosize', name: 'Автомасштаб', key: 'M' },
+  { id: 'xray', icon: 'xray', name: 'Рентген', key: 'X' },
+  { id: 'ghost', icon: 'ghost', name: 'Сквозь стены', key: 'N' },
+];
 
 const RULER_TICKS: [number, string][] = [[1e-5, '10 мкм'], [1e-3, '1 мм'], [1e-2, '1 см'], [1, '1 м']];
 
@@ -18,16 +27,15 @@ export class Hud {
   readonly el: HTMLElement;
   private kicker = h('div', { class: 'hv-hud-kicker' });
   private title = h('div', { class: 'hv-hud-title' });
-  private sysDot = h('span', { class: 'hv-sys-dot', 'aria-hidden': 'true' });
   private sysName = h('span');
-  private system = h('div', { class: 'hv-hud-system' }, this.sysDot, this.sysName);
+  private system = h('div', { class: 'hv-hud-system' }, this.sysName);
   private sizeV = h('span', { class: 'hv-hud-v' });
   private sizeCmp = h('span', { class: 'hv-hud-cmp' });
   private sizeAuto = h('span', { class: 'hv-hud-auto', title: 'Автомасштаб уменьшил наблюдателя' }, 'авто');
-  private speedV = h('span', { class: 'hv-hud-v' });
+  private speedV = h('span', { class: 'hv-hud-speed', 'aria-label': 'Скорость' });
   private rulerMark = h('span', { class: 'hv-ruler-mark', 'aria-hidden': 'true' });
   private rulerGhost = h('span', { class: 'hv-ruler-ghost', 'aria-hidden': 'true' });
-  private badges = {} as Record<BadgeId, HTMLElement>;
+  private switches = {} as Record<HudSwitch, HTMLButtonElement>;
   private tech = h('div', { class: 'hv-hud-tech' });
   private tour = h('div', { class: 'hv-hud-tour', hidden: true });
   private fpsEl = h('span', { class: 'hv-fps' });
@@ -42,7 +50,7 @@ export class Hud {
     h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Дыхание'), this.physBreathDot, this.physBreath),
   );
 
-  constructor(private readonly state: AppState) {
+  constructor(private readonly state: AppState, toggle: (id: HudSwitch) => void) {
     const ruler = h('div', { class: 'hv-ruler', 'aria-hidden': 'true' },
       ...RULER_TICKS.map(([v, t]) => {
         const tick = h('span', { class: 'hv-ruler-tick' }, h('span', null, t));
@@ -52,10 +60,11 @@ export class Hud {
       this.rulerGhost,
       this.rulerMark,
     );
-    const badgeRow = h('div', { class: 'hv-hud-badges' });
-    for (const id of ['collision', 'autoScale', 'xray', 'headlamp'] as BadgeId[]) {
-      const b = h('span', { class: 'hv-badge' });
-      this.badges[id] = b;
+    const badgeRow = h('div', { class: 'hv-hud-badges', role: 'group', 'aria-label': 'Режимы' });
+    for (const s of SWITCHES) {
+      const b = h('button', { class: 'hv-badge', type: 'button', 'aria-label': `${s.name} (${s.key})`, onclick: () => toggle(s.id) },
+        icon(s.icon, 19), h('span', { class: 'hv-badge-key', 'aria-hidden': 'true' }, s.key), tip(s.name, s.key));
+      this.switches[s.id] = b;
       badgeRow.appendChild(b);
     }
     this.tech.append(this.fpsEl, this.techRest);
@@ -64,10 +73,9 @@ export class Hud {
       this.kicker,
       this.title,
       this.system,
-      h('div', { class: 'hv-hud-metrics' },
-        h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Размер'), this.sizeV, this.sizeAuto, this.sizeCmp),
+      h('div', { class: 'hv-hud-metrics hv-hud-size' },
+        h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-sr' }, 'Размер наблюдателя'), this.sizeV, this.sizeAuto, this.sizeCmp, this.speedV),
         ruler,
-        h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Скорость'), this.speedV),
       ),
       this.phys,
       badgeRow,
@@ -103,6 +111,7 @@ export class Hud {
       setText(this.title, '?');
       this.el.dataset.where = r.where;
       delete this.el.dataset.aim;
+      this.el.classList.remove('has-sys');
       setFlag(this.system, 'hidden', true);
       return;
     }
@@ -114,7 +123,8 @@ export class Hud {
     const sys = w.label?.system;
     const name = systemName(sys) || (r.where === 'solid' && r.layer ? `Слой: ${LAYER_NAMES[r.layer]}` : '');
     setText(this.sysName, name);
-    this.sysDot.style.background = systemColor(sys);
+    this.el.style.setProperty('--hv-sys', systemColor(sys));
+    this.el.classList.toggle('has-sys', !!sys);
     setFlag(this.system, 'hidden', !name);
   }
 
@@ -126,16 +136,9 @@ export class Hud {
 
   renderModes(): void {
     const s = this.state;
-    const set = (id: BadgeId, text: string, on: boolean, warn = false) => {
-      const b = this.badges[id];
-      setText(b, text);
-      b.dataset.on = on ? '1' : '0';
-      b.classList.toggle('is-warn', warn);
-    };
-    set('collision', s.collision ? 'Столкновения' : 'Сквозь стены', true, !s.collision);
-    set('autoScale', 'Автомасштаб', s.autoScale);
-    set('xray', 'Рентген', s.xray);
-    set('headlamp', 'Фонарик', s.headlamp);
+    const on: Record<HudSwitch, boolean> = { ghost: !s.collision, autoScale: s.autoScale, xray: s.xray, headlamp: s.headlamp };
+    for (const { id } of SWITCHES) this.switches[id].setAttribute('aria-pressed', String(on[id]));
+    setFlag(this.tech, 'hidden', !s.stats);
   }
 
   /** «Физиология»: phase of the cardiac cycle and of breathing, rates (10 Hz, while the animation runs). */
@@ -169,7 +172,7 @@ export class Hud {
     setFlag(this.rulerGhost, 'hidden', !shrunk);
     setText(this.speedV, formatSpeed(s.speed));
     this.renderPhysio();
-    if (!info) return;
+    if (!info || !s.stats) return;
     const fps = Math.round(info.fps);
     setText(this.fpsEl, `${fps} FPS`);
     this.fpsEl.dataset.level = fpsLevel(info.fps);

@@ -173,7 +173,7 @@ export function evalFar(n: CNode, x: number, y: number, z: number): number {
     case 'disp': {
       const d = evalFar(n.ch, x, y, z);
       if (Math.abs(d) > Math.abs(n.amp) * 4 + 1e-9) return d;
-      return d - n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed);
+      return d - n.amp * dispValue(n.fn, x, y, z, n.freq, n.axis[0], n.axis[1], n.axis[2], n.seed, d, n.amp);
     }
     case 'warp': {
       // σ·child(M(x)), as evalD (src/sdf/restMap.ts)

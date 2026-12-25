@@ -545,9 +545,12 @@ function chordFan(tip: V3, edge: (dir: V3) => V3, axis: V3, dir: V3, spread: num
   // the secondaries emerge thin from inside the end of the primary and thicken a little towards the
   // cusp, so the bundle right after the fork is no wider than the primary cord (no waist and knot)
   const b0 = lerp(head, b, 0.9);
+  // coarse meshes thicken thin cords (meshing/inflate.ts): at most to a third of the way to the next one, so none at
+  // the fork, where the cords of the fan leave together, and at the papillary tip, where the fans do
+  const gap = Math.min(len(sub(ends[1], ends[0])), len(sub(ends[2], ends[1])));
   out.push(S.smooth(0.0003,
-    S.cone(head, b, 0.0004, 0.00034, T),
-    S.union(...ends.map((e) => S.cone(b0, e, 0.00021, 0.00027, T))),
+    { ...S.cone(head, b, 0.0004, 0.00034, T), room: [0.0004, 0.0009] },
+    S.union(...ends.map((e): SdfNode => ({ ...S.cone(b0, e, 0.00021, 0.00027, T), room: [0.00021, 0.35 * gap] }))),
   ));
 }
 

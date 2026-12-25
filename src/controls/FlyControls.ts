@@ -137,7 +137,7 @@ export class FlyControls {
     readonly state: AppState,
   ) {
     this.model = new FlightModel(runtime);
-    this.teleporter = new Teleporter<Pose>({ getPose: () => this.getPose(), setPose: (p) => this.setPose(p) });
+    this.teleporter = new Teleporter<Pose>({ getPose: () => ({ ...this.getPose(), ...this.homePose }), setPose: (p) => this.setPose(p) });
     this.baseFov = this.lastFov = camera.fov;
     camera.rotation.order = 'YXZ';
     // adopt whatever pose the camera has now
@@ -205,6 +205,12 @@ export class FlyControls {
   /** Flying without real pointer lock (it was refused): look around by dragging with the mouse. */
   get dragLook(): boolean { return this.pseudo; }
 
+  /** What back() returns to instead of the camera's place, while that is no place to fly from (the title's camera). */
+  homePose: Pose | null = null;
+
+  /** Black between two places (up to 10 s, Teleporter.holdCoarse): what the player does now must not move the arrival. */
+  private get dark(): boolean { return this.teleporter.busy && this.teleporter.fade >= 1; }
+
   /** Pose history for back() exists. */
   get canGoBack(): boolean { return this.teleporter.canGoBack; }
 
@@ -219,7 +225,7 @@ export class FlyControls {
       this.wasLocked = locked;
     }
     const steps = this.input.tick(dt);
-    if (steps !== 0 && locked) this.stepScale(steps);
+    if (steps !== 0 && locked && !this.dark) this.stepScale(steps);
     this.applyTouch();
 
     const s = this.state;
@@ -247,10 +253,10 @@ export class FlyControls {
       s.userScale = cap;
       inp = this.guided;
     } else {
-      inp = locked ? this.input.move(this.move) : NO_INPUT;
+      inp = locked && !this.dark ? this.input.move(this.move) : NO_INPUT;
       // the stick and the up / down buttons add to the keys (a tablet with a keyboard uses both)
       const t = this.touch.gestures.axes(this.touchAxes);
-      if (t.forward !== 0 || t.right !== 0 || t.up !== 0) {
+      if (!this.dark && (t.forward !== 0 || t.right !== 0 || t.up !== 0)) {
         const m = this.mixed;
         m.forward = THREE.MathUtils.clamp(inp.forward + t.forward, -1, 1);
         m.right = THREE.MathUtils.clamp(inp.right + t.right, -1, 1);
@@ -331,7 +337,7 @@ export class FlyControls {
    * Optional `onJump` runs right after the jump while the screen is black.
    * The promise resolves after the fade-in (or with the transition that superseded this one).
    */
-  teleport(p: Pose, fade: FadeFn, onJump?: () => void): Promise<void> {
+  teleport(p: Pose, fade: FadeFn, onJump?: () => void): Promise<boolean> {
     const copy: Pose = { pos: [p.pos[0], p.pos[1], p.pos[2]], look: [p.look[0], p.look[1], p.look[2]], scale: p.scale };
     if (p.layers) copy.layers = { ...p.layers };
     if (p.xray !== undefined) copy.xray = p.xray;
@@ -339,7 +345,7 @@ export class FlyControls {
   }
 
   /** Return to the pose before the last teleport. */
-  back(fade: FadeFn): Promise<void> {
+  back(fade: FadeFn): Promise<boolean> {
     return this.teleporter.back(fade);
   }
 
@@ -387,6 +393,7 @@ export class FlyControls {
       else if (dx !== 0 || dy !== 0) this.onTakeOver?.('look');
       else if (pinch !== 0) this.onTakeOver?.('wheel');
     }
+    if (this.dark) { this.touch.flush(); return; }
     if (dx !== 0 || dy !== 0) {
       const k = this.touchSensitivity * this.touch.lookSpeed;
       this.model.look(-dx * k, (this.invertY ? dy : -dy) * k);
@@ -531,6 +538,7 @@ export class FlyControls {
       const mx = e.movementX, my = e.movementY;
       if (!this.input.acceptLook(mx, my, now())) return;
       if (this.pilot && (mx !== 0 || my !== 0)) this.onTakeOver?.('look');
+      if (this.dark) return;
       const k = this.sensitivity;
       this.model.look(-mx * k, (this.invertY ? my : -my) * k);
     });
@@ -559,7 +567,7 @@ export class FlyControls {
       // Blocks Space scrolling/activating buttons and Ctrl+S/D/A/E dialogs while sprinting.
       // (Ctrl+W cannot be cancelled by a page — see the beforeunload guard below.)
       e.preventDefault();
-      if (r.scale) this.stepScale(r.scale);
+      if (r.scale && !this.dark) this.stepScale(r.scale);
     });
 
     this.on(window, 'keyup', (e) => {
@@ -586,7 +594,7 @@ export class FlyControls {
       if (this.pilot) this.onTakeOver?.('wheel');
       const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
       const step = this.input.wheel(px, now());
-      if (step) this.stepScale(step);
+      if (step && !this.dark) this.stepScale(step);
     }, { passive: false });
   }
 }

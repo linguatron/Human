@@ -88,6 +88,53 @@ describe('thin solids: primitive inflation', () => {
   });
 });
 
+describe('strands left free in a cavity (carved twice)', () => {
+  // the tendinous cords of the heart: wall − (cavity − cord), cords thinner than a cell
+  const a: V3 = [-0.0115, -0.0051, 0.0026], b: V3 = [0.0108, 0.0066, -0.0038];
+  const heart = (strand: SdfNode) => S.subtract(S.sphere([0, 0, 0], 0.016), S.subtract(S.sphere([0, 0, 0], 0.012), strand));
+
+  it('inflates slender cones, not the ridges and grooves of the walls', () => {
+    const cord = S.cone(a, b, 0.00021, 0.00027), R = 0.00065;
+    const root = C(heart(cord)) as Extract<COp, { op: 'sub' }>, out = inflateThin(root, R) as Extract<COp, { op: 'sub' }>;
+    const off: V3 = [0, 0, 0.0005]; // beside the cord: free before, inside the raised cord after
+    const m: V3 = [(a[0] + b[0]) / 2 + off[0], (a[1] + b[1]) / 2 + off[1], (a[2] + b[2]) / 2 + off[2]];
+    expect(evalD(root, ...m)).toBeGreaterThan(0);
+    expect(evalD(out, ...m)).toBeLessThan(0);
+    expect(out.a).toBe(root.a);
+    expect(out.bb).toEqual(root.bb);
+    for (const wall of [S.capsule(a, b, 0.00025), S.tube([a, [0, 0, 0], b], 0.00025), S.cone(a, [-0.0095, -0.0044, 0.0022], 0.00021, 0.00027)]) {
+      const r = C(heart(wall));
+      expect(inflateThin(r, R)).toBe(r);
+    }
+  });
+
+  it('raises the cords of a fan only as far as their neighbours leave room', () => {
+    // three cords from one fork, 2.2 mm apart at their ends: raised to 0.65 mm in full, they met half-way along
+    const ends = [-0.0022, 0, 0.0022].map((z): V3 => [b[0], b[1], z]), fork: V3 = [a[0], a[1], 0], R = 0.00065;
+    const fan = (room?: [number, number]) => C(heart(S.union(...ends.map((e) => ({ ...S.cone(fork, e, 0.00021, 0.00027), ...(room ? { room } : {}) })))));
+    const between = (t: number): V3 => [fork[0] + t * (b[0] - fork[0]), fork[1] + t * (b[1] - fork[1]), t * 0.0011];
+    const full = inflateThin(fan(), R), room = inflateThin(fan([0.00021, 0.35 * 0.0022]), R);
+    expect(evalD(full, ...between(0.5))).toBeLessThan(0);
+    for (const t of [0.5, 0.6, 0.8, 0.95]) expect(evalD(room, ...between(t))).toBeGreaterThan(0);
+    // still thicker than the cord itself away from the fork
+    const beside = (t: number): V3 => [fork[0] + t * (b[0] - fork[0]), fork[1] + t * (b[1] - fork[1]), 0.0004];
+    expect(evalD(fan(), ...beside(0.8))).toBeGreaterThan(0);
+    expect(evalD(room, ...beside(0.8))).toBeLessThan(0);
+  });
+
+  it('a cord thinner than a cell is meshed in one piece', () => {
+    const root = C(heart(S.cone(a, b, 0.00021, 0.00027)));
+    const res = 56, size = 0.0364, mesher = (cells: number) => new ChunkMesher(channels, patterns, 0, null, cells);
+    const pieces = (cells: number) => {
+      const r = mesher(cells).meshLayer(root, [-size / 2, -size / 2, -size / 2], size, res);
+      return components(r.mesh!).filter((c) => c > 0).length;
+    };
+    // the outside of the wall, and the cavity with the cord across it
+    expect(pieces(0)).toBeGreaterThan(5);
+    expect(pieces(1)).toBe(2);
+  });
+});
+
 describe('thin solids: meshing', () => {
   // a 1.2 mm thick "nerve" crossing a 25 cm chunk diagonally at 10.4 mm cells
   const a: V3 = [-0.11, -0.07, -0.09], b: V3 = [0.115, 0.08, 0.1];

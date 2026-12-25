@@ -508,7 +508,8 @@ describe('physio: the chordae follow the leaflets they hold', { timeout: 60_000 
     const tendons = An.tissues.filter((_, i) => sig([An.tissueChannels[i * CHN + 3], An.tissueChannels[i * CHN + 4], An.tissueChannels[i * CHN + 5], An.tissuePatterns[i]], 0));
     expect(tendons.map((t) => t.key)).toEqual(['tendon']);
     // the drawn organs (1 mm cells; the diaphragm's central tendon is tendon too) where the chordae move:
-    // every tendon vertex there is on a chord (within a cell: thin solids are inflated at this level)
+    // every tendon vertex there is on a chord (within a cell's diagonal: thin solids are inflated at this level, and
+    // between two cords leaving one fork a few vertices span the gap)
     const chords = [...chordCones(part('LV')), ...chordCones(part('RV'))];
     let wall = 0.004;
     for (const sy of An.lumenSystems) if (sy.wall > 0) wall = Math.min(wall, sy.wall);
@@ -523,7 +524,7 @@ describe('physio: the chordae follow the leaflets they hold', { timeout: 60_000 
         const p: V3 = [x + m.position[3 * i], y + m.position[3 * i + 1], z + m.position[3 * i + 2]];
         if (!(chordClosure(0, p[0], p[1], p[2]) > 0 || chordClosure(1, p[0], p[1], p[2]) > 0)) continue;
         tendon++;
-        if (chordsD(chords, p) > 0.001) off++;
+        if (chordsD(chords, p) > 0.00174) off++;
       }
     }
     expect(tendon).toBeGreaterThan(300);
