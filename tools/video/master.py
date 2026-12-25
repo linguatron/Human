@@ -88,10 +88,17 @@ def add_music(voice, music, E, P, fade_out, out):
     return out, rep
 
 
-def normalise(src, P, workdir):
+def normalise(src, P, workdir, voice_i=None):
     """Pre-gain under a −4 dBFS limiter, then linear two-pass loudnorm to the profile's target. Retries with a
-    louder pre-gain while loudnorm would fall back to dynamic mode."""
-    gain = P['lufs'] - float(loudnorm_stats(src, P)['input_i']) + 0.35
+    louder pre-gain while loudnorm would fall back to dynamic mode. voice_i (LUFS): the loudness of the narration
+    alone in src. It is raised to P['voiceOver'] LU above the target at most: where most of a tour is flight without
+    a voice («Кишечник»), the music pulls the loudness of the whole down, and a master at −14 LUFS lifted the music
+    to −16 and pressed the voice 6 dB into the limiter. Such a tour ends up quieter as a whole (rep['lufs']), its
+    voice as loud as in the other tours with music (a tour without music has its voice at the target itself)."""
+    mix_i = float(loudnorm_stats(src, P)['input_i'])
+    if voice_i is not None and P['lufs'] - mix_i > P['lufs'] + P['voiceOver'] - voice_i:
+        P = {**P, 'lufs': round(mix_i + P['lufs'] + P['voiceOver'] - voice_i, 2)}
+    gain = P['lufs'] - mix_i + 0.35
     pre, norm = os.path.join(workdir, 'pre.wav'), os.path.join(workdir, 'audio_norm.wav')
     for attempt in range(4):
         run(['ffmpeg', '-y', '-v', 'error', '-i', src, '-af',
@@ -104,7 +111,7 @@ def normalise(src, P, workdir):
                  ':linear=true:print_format=summary', '-c:a', 'pcm_s24le', '-ar', '48000', norm])
         kind = re.search(r'Normalization Type:\s*(\w+)', r.stderr)
         if kind and kind.group(1) == 'Linear':
-            return norm, {'gain_db': round(gain, 2), 'pre': m, 'type': 'Linear', 'attempts': attempt + 1}
+            return norm, {'lufs': P['lufs'], 'gain_db': round(gain, 2), 'pre': m, 'type': 'Linear', 'attempts': attempt + 1}
         gain += P['lufs'] - float(m['input_i'])
     raise RuntimeError('loudnorm stays dynamic')
 
@@ -116,7 +123,7 @@ def master_audio(events, clips, E, P, workdir, music=None):
     rep = {}
     if music:
         stem, rep = add_music(stem, music, E, P, P['fadeOutS'], os.path.join(workdir, 'mix.wav'))
-    norm, st = normalise(stem, P, workdir)
+    norm, st = normalise(stem, P, workdir, rep.get('voice_i'))
     rep.update(st)
     return norm, rep
 

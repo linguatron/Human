@@ -13,11 +13,13 @@
 //            compose.py plays it slowly under the opening line and speeds up when that line ends.
 //
 // How each tour is recorded (cinema, speed, hookSpeed, dolly …) is written in tools/video/tours.json («rec»).
-// In a FRESH tab of the dev page (http://localhost:5173), once the app has loaded:
+// In a FRESH tab of the dev page (http://localhost:5173/?devtool: without the title screen, which holds the camera),
+// once the app has loaded:
 //   (new Function(await (await fetch('http://127.0.0.1:5810/plate.js')).text()))();
 //   __rec.run(['breath']);                       // not awaited; or __rec.run('all')
 //   __rec.run([['breath', { stops: [7, 8] }]]);  // only the ways to stops 7–8 and these stops, put into the plate
 //   __rec.run(['eye'], { profile: 'plate-720p30', key: 't' });  // a quick test plate «eye_t»
+//   __rec.run([['intestine', { stops: [4, 4], last: 6, key: 't' }]], …);  // cinema: the last 6 s before stop 4, a test
 //   __rec.thumb('breath', 8);                    // a clean 3840×2160 picture of stop 8 for the thumbnail
 // Progress: __rec.status / __rec.running / __rec.error / __rec.done; the server's GET /status.
 // The page is taken over for good (own frame loop, narrator replaced): reload it to use the app again.
@@ -355,10 +357,12 @@
     // (quality «high» at 1440p queues ≈ 3000 chunks: 400 rounds left 1900 of them, with ragged holes in the first second)
     for (let i = 0; i < 2000; i++) { await frame(); await settle(60); if (R.abort) throw new Error('aborted'); if (i > 15 && app.lod.stats().pending < 3) break; }
     log(`warm-up done, pending ${app.lod.stats().pending}`);
-    await post(`/begin?plate=${R.id}&profile=${R.prof.name}${opts.stops ? '&patch=1' : ''}`, '');
+    await post(`/begin?plate=${R.id}&profile=${R.prof.name}${opts.stops && !opts.key ? '&patch=1' : ''}`, '');
     // the tour runs from the first frame; a stop the tour starts at is read again (pausing cancelled it)
     P.togglePause();
     if (P.view()?.phase === 'stop') P.setVoice(true);
+    // a look at the end of a long flight (a test: opts.key): only its last opts.last seconds
+    let skip = opts.last && opts.key && opts.cinema ? opts.last : 0;
     R.v0 = R.simNow + DT;
     if (R.dolly) R.dolly.t0 = R.v0;
     const segs = [];
@@ -371,9 +375,21 @@
       // the size of the step is chosen before the frame: high-speed only while flying to the first stop
       const open = !cur || cur.kind === 'open';
       R.dt = over > 1 && recording && open && R.simNow - R.v0 < slowMs ? DT / over : DT;
+      const mv = skip && P.view()?.stopNumber === a && P.cine?.move;
+      if (mv) {
+        skip = 0;
+        const c = P.cine, to = mv.T - opts.last * (opts.speed ?? 1);
+        // flown, not jumped over: the roll at the arrival is planned for the whole flight (CinemaPilot.arrivalRoll)
+        c.paused = false; // still set from the warm-up when the first flight is the one looked at
+        while (c.move === mv && c.tau < to) c.update(1 / 60);
+        // the frames that mesh the place would level the picture further: the pilot's state is put back after them
+        const keep = { ...c };
+        for (let i = 0; i < 400; i++) { c.rate = 0; await frame(); await settle(60); if (i > 30 && app.lod.stats().pending < 3) break; }
+        Object.assign(c, keep); R.lastScale = 0;
+      }
       await frame(); await settleFrame();
       const s = segment();
-      if (!recording && s.stop === a && s.kind === 'fly') recording = true;
+      if (!recording && s.stop === a && s.kind === 'fly' && !skip) recording = true;
       // the black of a teleport is shown for BLACK_S at most: the new place is ready by then, but the app may wait for
       // it up to 1.5 s more
       black = s.kind === 'fly' && fadeNow() > 0.999 ? black + 1 : 0;

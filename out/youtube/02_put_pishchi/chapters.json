@@ -21,84 +21,84 @@
   ]
  },
  {
-  "start": 54,
+  "start": 53,
   "title": "Зев",
   "stops": [
    3
   ]
  },
  {
-  "start": 80,
+  "start": 79,
   "title": "Ротоглотка",
   "stops": [
    4
   ]
  },
  {
-  "start": 101,
+  "start": 100,
   "title": "Гортаноглотка",
   "stops": [
    5
   ]
  },
  {
-  "start": 125,
+  "start": 124,
   "title": "Пищевод",
   "stops": [
    6
   ]
  },
  {
-  "start": 149,
+  "start": 148,
   "title": "Левое предсердие",
   "stops": [
    7
   ]
  },
  {
-  "start": 184,
+  "start": 183,
   "title": "Кардиальная часть желудка",
   "stops": [
    8
   ]
  },
  {
-  "start": 216,
+  "start": 215,
   "title": "Тело желудка",
   "stops": [
    9
   ]
  },
  {
-  "start": 240,
+  "start": 238,
   "title": "Пилорическая (привратниковая) часть желудка",
   "stops": [
    10
   ]
  },
  {
-  "start": 263,
+  "start": 262,
   "title": "Привратник",
   "stops": [
    11
   ]
  },
  {
-  "start": 284,
+  "start": 283,
   "title": "Двенадцатиперстная кишка",
   "stops": [
    12
   ]
  },
  {
-  "start": 320,
+  "start": 319,
   "title": "Тощая кишка",
   "stops": [
    13
   ]
  },
  {
-  "start": 367,
+  "start": 366,
   "title": "Итог",
   "stops": [
    14

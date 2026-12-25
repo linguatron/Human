@@ -8,8 +8,9 @@ Russian: out/youtube/<NN_name>/).
 For every tour: the narration is exactly the current texts of the language in order (opening line, every stop, closing
 line), no clip overlaps the next or is cut by the end of the video; the profile's size and frame rate, H.264 High with
 2 B-frames, BT.709 limited range with all four colour tags, keyframes at least every keyint frames, AAC-LC 48 kHz
-stereo, moov before mdat and no edit lists; audio and video lengths agree, integrated loudness and true peak within the
-profile's limits; nothing freezes in the first 30 s; the texts stay in the safe area; a tail of tailS…tailS+2.5 s after
+stereo, moov before mdat and no edit lists; audio and video lengths agree, integrated loudness within the profile's
+lufsRange (moved down with the target of a tour that master.py made quieter: lufs in master.json) and true peak within
+the profile's limit; nothing freezes in the first 30 s; the texts stay in the safe area; a tail of tailS…tailS+2.5 s after
 the last narration (YouTube's end screen); chapters.txt and the .srt subtitles against YouTube's and the subtitle rules,
 title and description lengths, the thumbnail. Warnings (not failures): long silence without music, no thumbnail, draft
 sources.
@@ -216,6 +217,10 @@ for tour in only:
         probs.append(f'audio/video lengths differ {vd:.2f}/{ad:.2f}')
     I, tp, lra = loud(f)
     lo, hi = P['lufsRange']
+    rep_f = os.path.join(WORK, tour, 'yt', 'master.json')
+    if os.path.exists(rep_f):       # a tour with long flights without a voice is mastered quieter (master.py normalise())
+        off = json.load(open(rep_f)).get('lufs', P['lufs']) - P['lufs']
+        lo, hi = round(lo + off, 2), round(hi + off, 2)
     if I is None or not (lo <= I <= hi):
         probs.append(f'loudness {I} LUFS (want {lo}…{hi})')
     if tp is not None and tp > P['tp']:

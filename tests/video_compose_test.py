@@ -79,4 +79,35 @@ def graphs(durs):
     return {(e['kind'], e['stop']): (e['n'], C.filters(e, t, {**P, 'fadeOutS': 1}, L, pic, False)) for e in S}
 one, two = graphs([10, 12.34, 9]), graphs([10, 15.077, 9])
 assert [k for k in one if one[k] != two[k]] == [('hold', 2), ('fly', 3)]
+
+# the sound: a voice for most of the time gives a master at the target; where the music alone fills most of it, the
+# voice keeps to voiceOver LU above the target and the music in the pauses stays 11 LU under it
+import re, subprocess, tempfile
+import master as M
+AP = M.PROFILES['yt-v3-1440p60']
+
+
+def noise(f, seconds, db, colour):
+    subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i', f'anoisesrc=d={seconds}:c={colour}:r=48000:a=0.3:s=7',
+                    '-af', f'highpass=f=200,lowpass=f=3500,volume={db}dB', '-ac', '2', f], check=True)
+    return f
+
+
+def loudness(f, *span):
+    part = ['-ss', str(span[0]), '-t', str(span[1] - span[0])] if span else []
+    r = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', *part, '-i', f, '-af', 'ebur128', '-f', 'null', '-'],
+                       capture_output=True, text=True, check=True)
+    return float(re.findall(r'I:\s+(-?[\d.]+) LUFS', r.stderr)[-1])
+
+
+with tempfile.TemporaryDirectory() as d:
+    voice, music = noise(f'{d}/v.wav', 5, -6, 'pink'), noise(f'{d}/m.wav', 30, -12, 'brown')
+    for starts in ((2, 8, 14), (2,)):
+        w, E = f'{d}/{len(starts)}', 30
+        out, rep = M.master_audio([{'t': t * 1000} for t in starts], [voice] * len(starts), E, AP, w, music)
+        said, alone = loudness(out, 2.5, 6.5), loudness(out, E - 9, E - 3)
+        assert said <= AP['lufs'] + AP['voiceOver'] + 0.7, (starts, said)
+        assert -13 <= alone - said <= -9, (starts, said, alone)
+        whole = loudness(out)
+        assert abs(whole - rep['lufs']) < 0.6 and (rep['lufs'] == AP['lufs']) == (len(starts) == 3), (starts, whole, rep['lufs'])
 print('ok')

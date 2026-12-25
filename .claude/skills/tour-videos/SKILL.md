@@ -17,7 +17,7 @@ description: Сделать, поправить или переснять вид
    - Сервер съёмки: Bash с `run_in_background: true`, команда `python3 tools/video/plateserver.py`.
    - Dev-сервер: `preview_start` с `name: "dev"` из `.claude/launch.json`.
    - Озвучка VoxCPM2 в это время не должна работать: памяти на двоих не хватает.
-2. **Вкладка.** Откройте **новую**: `preview_start` с `url: "http://localhost:5173/"`; остальные вкладки
+2. **Вкладка.** Откройте **новую**: `preview_start` с `url: "http://localhost:5173/?devtool"`; остальные вкладки
    localhost:5173 закройте. Перезагрузка той же вкладки оставляет раздутый процесс.
 3. **Запуск.** `javascript_tool` (`javascript_exec`, `tabId` новой вкладки) с текстом:
    ```js

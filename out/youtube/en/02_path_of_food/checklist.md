@@ -1,6 +1,6 @@
 # The Path of Food: Mouth, Stomach and Intestine | 3D Anatomy Tour 2
 
-Файл `02_path_of_food.mp4`: 2560×1440, 60 к/с, 6:22. Все тексты — в этой папке.
+Файл `02_path_of_food.mp4`: 2560×1440, 60 к/с, 6:21. Все тексты — в этой папке.
 
 ## Загрузка (YouTube Studio)
 - [ ] Доступ «Открытый»; плейлист серии (`youtube.json`, `playlistUrl`).

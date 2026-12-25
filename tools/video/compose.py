@@ -337,7 +337,7 @@ def join(S, fps, wdir):
 def sound(tour, clips, E, P, wdir, music):
     """The mastered sound, made again only when a clip, its time or the music has changed."""
     key = hashlib.sha1(json.dumps([[round(c['t'], 4), hashlib.md5(open(c['wav'], 'rb').read()).hexdigest()] for c in clips]
-                                  + [E, music, {k: P[k] for k in ('lufs', 'tp', 'lra', 'limiter', 'fadeOutS')}]).encode()).hexdigest()
+                                  + [E, music, {k: P[k] for k in ('lufs', 'voiceOver', 'tp', 'lra', 'limiter', 'fadeOutS')}]).encode()).hexdigest()
     d = os.path.join(wdir, 'yt')
     mark, wav = os.path.join(d, 'key'), os.path.join(d, 'audio_norm.wav')
     if os.path.exists(mark) and open(mark).read() == key and os.path.exists(wav):

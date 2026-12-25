@@ -1,15 +1,15 @@
 00:00 Introduction
 00:10 Oral fissure
 00:24 Tongue
-00:53 Fauces
-01:19 Oropharynx
-01:39 Laryngopharynx
-02:04 Esophagus
-02:29 Left atrium
-03:04 Cardia of the stomach
-03:38 Body of the stomach
-03:59 Pyloric part of the stomach
-04:20 Pylorus
-04:40 Duodenum
-05:13 Jejunum
-05:57 Summary
+00:52 Fauces
+01:18 Oropharynx
+01:38 Laryngopharynx
+02:02 Esophagus
+02:28 Left atrium
+03:03 Cardia of the stomach
+03:37 Body of the stomach
+03:58 Pyloric part of the stomach
+04:19 Pylorus
+04:39 Duodenum
+05:12 Jejunum
+05:56 Summary

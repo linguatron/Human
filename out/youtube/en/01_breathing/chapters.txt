@@ -7,7 +7,7 @@
 02:16 Vocal folds
 02:48 Trachea
 03:19 Tracheal bifurcation
-03:49 Lobar bronchus
+03:48 Lobar bronchus
 04:17 Bronchioles
-04:51 Alveoli (acinus)
-05:17 Summary
+04:50 Alveoli (acinus)
+05:16 Summary

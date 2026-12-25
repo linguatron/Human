@@ -21,84 +21,84 @@
   ]
  },
  {
-  "start": 53,
+  "start": 52,
   "title": "Fauces",
   "stops": [
    3
   ]
  },
  {
-  "start": 79,
+  "start": 78,
   "title": "Oropharynx",
   "stops": [
    4
   ]
  },
  {
-  "start": 99,
+  "start": 98,
   "title": "Laryngopharynx",
   "stops": [
    5
   ]
  },
  {
-  "start": 124,
+  "start": 122,
   "title": "Esophagus",
   "stops": [
    6
   ]
  },
  {
-  "start": 149,
+  "start": 148,
   "title": "Left atrium",
   "stops": [
    7
   ]
  },
  {
-  "start": 184,
+  "start": 183,
   "title": "Cardia of the stomach",
   "stops": [
    8
   ]
  },
  {
-  "start": 218,
+  "start": 217,
   "title": "Body of the stomach",
   "stops": [
    9
   ]
  },
  {
-  "start": 239,
+  "start": 238,
   "title": "Pyloric part of the stomach",
   "stops": [
    10
   ]
  },
  {
-  "start": 260,
+  "start": 259,
   "title": "Pylorus",
   "stops": [
    11
   ]
  },
  {
-  "start": 280,
+  "start": 279,
   "title": "Duodenum",
   "stops": [
    12
   ]
  },
  {
-  "start": 313,
+  "start": 312,
   "title": "Jejunum",
   "stops": [
    13
   ]
  },
  {
-  "start": 357,
+  "start": 356,
   "title": "Summary",
   "stops": [
    14

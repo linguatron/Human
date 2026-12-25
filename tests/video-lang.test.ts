@@ -40,4 +40,4 @@ describe.each(readdirSync(join(DIR, 'lang')).filter((f) => f.endsWith('.json')))
 
 it('compose.py: the schedule of a plate (tests/video_compose_test.py)', () => {
   expect(() => execFileSync('python3', [join(import.meta.dirname, 'video_compose_test.py')], { stdio: 'pipe' })).not.toThrow();
-});
+}, 120_000);

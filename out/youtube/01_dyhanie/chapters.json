@@ -28,63 +28,63 @@
   ]
  },
  {
-  "start": 86,
+  "start": 85,
   "title": "Ротоглотка",
   "stops": [
    4
   ]
  },
  {
-  "start": 116,
+  "start": 115,
   "title": "Надгортанник",
   "stops": [
    5
   ]
  },
  {
-  "start": 139,
+  "start": 137,
   "title": "Голосовые складки",
   "stops": [
    6
   ]
  },
  {
-  "start": 170,
+  "start": 167,
   "title": "Трахея",
   "stops": [
    7
   ]
  },
  {
-  "start": 202,
+  "start": 199,
   "title": "Бифуркация трахеи",
   "stops": [
    8
   ]
  },
  {
-  "start": 234,
+  "start": 228,
   "title": "Долевой бронх",
   "stops": [
    9
   ]
  },
  {
-  "start": 259,
+  "start": 253,
   "title": "Бронхиолы",
   "stops": [
    10
   ]
  },
  {
-  "start": 290,
+  "start": 285,
   "title": "Альвеолы (ацинус)",
   "stops": [
    11
   ]
  },
  {
-  "start": 315,
+  "start": 309,
   "title": "Итог",
   "stops": [
    12

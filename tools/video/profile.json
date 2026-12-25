@@ -13,7 +13,7 @@
   "about": "v3: compose.py puts the plate, the texts and the narration of one language together (out/videos-<lang>)",
   "width": 2560, "height": 1440, "fps": 60,
   "keyint": 30, "crf": 16, "preset": "medium",
-  "lufs": -14, "lufsRange": [-15, -13], "tp": -1.5, "lra": 15, "limiter": 0.63,
+  "lufs": -14, "lufsRange": [-15, -13], "voiceOver": 3, "tp": -1.5, "lra": 15, "limiter": 0.63,
   "audioBitrate": "384k", "tailS": 12, "endDim": 0.45, "fadeOutS": 1.5, "titleOverlay": [1.0, 4.0],
   "youtube": true
  }

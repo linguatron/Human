@@ -1,6 +1,6 @@
 # The Path of Air: from the Nose to the Alveoli | 3D Anatomy Tour 1
 
-Файл `01_breathing.mp4`: 2560×1440, 60 к/с, 5:42. Все тексты — в этой папке.
+Файл `01_breathing.mp4`: 2560×1440, 60 к/с, 5:41. Все тексты — в этой папке.
 
 ## Загрузка (YouTube Studio)
 - [ ] Доступ «Открытый»; плейлист серии (`youtube.json`, `playlistUrl`).

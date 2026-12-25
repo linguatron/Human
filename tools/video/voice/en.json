@@ -960,13 +960,13 @@
   "text": "This is the end of our route. Below the knee, the artery divides into the anterior and posterior tibial arteries. In one day, the heart pumps about 7,000 liters of blood around the systemic circuit."
  },
  "systemic_99": {
-  "dur": 12.403,
-  "hash": "87d7dc7a5449",
+  "dur": 11.363,
+  "hash": "f31746720c10",
   "seed": 100,
   "wer": 0.0,
-  "pace": 14.7,
+  "pace": 15.1,
   "diff": "",
   "title": "",
-  "text": "That's the whole journey: the left ventricle pushes blood into the aorta, its branches supply the organs, and the iliac and femoral arteries lead to the leg. Next tour: the ventricles of the brain."
+  "text": "That's the whole journey: the left ventricle pushes blood into the aorta, its branches supply the organs, and the femoral artery leads to the leg. Next tour: the ventricles of the brain."
  }
 }
