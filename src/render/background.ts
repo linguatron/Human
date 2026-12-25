@@ -24,6 +24,7 @@ uniform vec3 uBottom;
 uniform float uVignette;
 uniform vec4 uGlow;   // direction to the middle of the body, strength
 uniform vec2 uGlowK;  // width of the glow
+uniform vec4 uSide;   // horizontal direction to the right of the picture, strength of the spill
 varying vec3 vDir;
 varying vec2 vNdc;
 void main() {
@@ -35,6 +36,11 @@ void main() {
   // the lit backdrop behind the body: its outline stands out from any side
   float c = max( 1.0 - dot( d, uGlow.xyz ), 0.0 );
   col += vec3( 0.026, 0.034, 0.048 ) * uGlow.w * ( exp( - c * uGlowK.x ) + 0.45 * exp( - c * uGlowK.y ) );
+  // the key light spills warm over the backdrop on its own side, the other one falls off into a deeper blue
+  float x = dot( d, uSide.xyz );
+  float spill = exp( - 5.0 * ( x + 0.42 ) * ( x + 0.42 ) - 3.0 * ( h - 0.1 ) * ( h - 0.1 ) );
+  col += vec3( 0.0210, 0.0125, 0.0050 ) * uSide.w * spill;
+  col *= mix( vec3( 1.0 ), vec3( 0.66, 0.76, 0.86 ), uSide.w * smoothstep( 0.0, 0.75, x ) );
   float r = length( vNdc * vec2( 0.85, 1.0 ) );
   col *= 1.0 - uVignette * smoothstep( 0.45, 1.45, r );
   gl_FragColor = linearToOutputTexel( vec4( max( col, vec3( 0.0 ) ), 1.0 ) );
@@ -55,6 +61,7 @@ export class StudioBackground {
     uVignette: { value: 0.35 },
     uGlow: { value: new THREE.Vector4(0, 0, -1, 0) },
     uGlowK: { value: new THREE.Vector2(8, 2) },
+    uSide: { value: new THREE.Vector4(1, 0, 0, 0) },
   };
 
   constructor() {
@@ -90,10 +97,11 @@ export class StudioBackground {
     this.uniforms.uBottom.value.copy(bottom);
     this.uniforms.uVignette.value = vignette;
     // the glow is as wide as the body looks from here
-    const e = camera.matrixWorld.elements, x = -e[12], y = 1.05 - e[13], z = -e[14], d = Math.hypot(x, y, z) || 1;
+    const e = camera.matrixWorld.elements, x = -e[12], y = 1.2 - e[13], z = -e[14], d = Math.hypot(x, y, z) || 1;
     const half = Math.atan2(1.15, d), k = 1 / Math.max(1 - Math.cos(half), 0.05);
     this.uniforms.uGlow.value.set(x / d, y / d, z / d, glow);
     this.uniforms.uGlowK.value.set(k * 1.1, k * 0.28);
+    this.uniforms.uSide.value.set(e[0], e[1], e[2], Math.min(1, glow));
   }
 
   dispose(): void {

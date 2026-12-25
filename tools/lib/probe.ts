@@ -82,7 +82,7 @@ export class ProbeAnatomy {
     if (!p) throw new Error(`no footprint '${id}' (modules built: ${this.A.footprints.map((f) => f.id).join(', ')})`);
     return p;
   }
-  /** A layer (body, skeleton, organs, vessels, nervous, glass, muscles). */
+  /** A layer (body, skeleton, organs, vessels, nervous, glass, muscles, gut). */
   layer(id: LayerId): Part {
     const L = this.A.layers[id];
     const p = this.part('layer:' + id, L.root, L.geo);

@@ -7,7 +7,7 @@ import * as S from '../../../sdf/build';
 import type { SdfNode, V3 } from '../../../sdf/types';
 import { catmullRom, frameZ } from '../../../sdf/math';
 import { LIMBS, TORSO, URINARY } from '../../landmarks';
-import { BONE, CART, add, sub, mul, norm, lerp, polyAt, slabBox, halfBox, cross } from './util';
+import { BONE, CART, add, sub, mul, norm, lerp, polyAt, loftPlate, halfBox } from './util';
 import { FEMORAL_HEAD_R } from './limbs';
 
 /** Direction the acetabulum opens (left): lateral, down, forward. */
@@ -31,11 +31,12 @@ function hipBone(): SdfNode {
   const wing: SdfNode[] = [];
   const Il = { t: BONE, l: 'skel_ilium' }, Is = { t: BONE, l: 'skel_ischium' }, Pu = { t: BONE, l: 'skel_pubis' };
   // ── iliac wing: loft crest → lower line, the middle bulging laterally (iliac fossa is concave inside)
-  const NC = 14, NR = 4;
+  const NC = 32, NR = 14;
+  const crestLine = catmullRom(ILIAC_CREST, 6), lowLine = catmullRom(WING_LOW, 6);
   const grid: V3[][] = [];
   for (let i = 0; i <= NC; i++) {
     const t = i / NC;
-    const top = polyAt(ILIAC_CREST, t), bot = polyAt(WING_LOW, t);
+    const top = polyAt(crestLine, t), bot = polyAt(lowLine, t);
     const row: V3[] = [];
     for (let j = 0; j <= NR; j++) {
       const s = j / NR;
@@ -46,14 +47,8 @@ function hipBone(): SdfNode {
     grid.push(row);
   }
   for (let i = 0; i < NC; i++) for (let j = 0; j < NR; j++) {
-    const a = grid[i][j], b = grid[i + 1][j], c = grid[i][j + 1], d = grid[i + 1][j + 1];
-    const ctr = mul(add(add(a, b), add(c, d)), 0.25);
-    const u = norm(sub(add(b, d), add(a, c)));
-    const vr = sub(add(c, d), add(a, b));
-    const v = norm(sub(vr, mul(u, vr[0] * u[0] + vr[1] * u[1] + vr[2] * u[2])));
-    const hu = 0.25 * (Math.hypot(...sub(b, a)) + Math.hypot(...sub(d, c))) + 0.0010;
-    const hv = 0.25 * (Math.hypot(...sub(c, a)) + Math.hypot(...sub(d, b))) + 0.0010;
-    wing.push(slabBox(ctr, norm(cross(u, v)), v, hv, hu, 0.0022 + 0.0012 * (j / (NR - 1)), 0.0008, Il));
+    const c = (di: number, dj: number) => grid[i + di][j + dj];
+    wing.push(loftPlate(c(0, 0), c(1, 0), c(0, 1), c(1, 1), 0.0027, Il));
   }
   // hard union: a smooth union of overlapping coplanar plates would raise ridges along every seam
   parts.push(S.union(...wing));
@@ -91,11 +86,12 @@ function hipBone(): SdfNode {
   parts.push(S.tube([[0.0130, 0.8650, 0.0690], [0.0200, 0.8560, 0.0600], [0.0250, 0.8560, 0.0550]], 0.0058, Pu)); // inferior ramus
   const bone = S.smooth(0.0045, ...parts);
   // ── carve the acetabular socket (opening laterally-down-forward)
+  // (the plane of its mouth trims the rim only: the anterior inferior spine and the ischium reach past it)
   const socket = S.union(
     S.sphere(H, FEMORAL_HEAD_R + 0.0022),
-    halfBox(add(H, mul(ACETABULUM_DIR, 0.0080)), ACETABULUM_DIR, 0.05),
+    S.inter(halfBox(add(H, mul(ACETABULUM_DIR, 0.0080)), ACETABULUM_DIR, 0.05), S.sphere(H, 0.0350)),
   );
-  return S.subtract(bone, S.tag(socket, BONE, 'skel_acetabulum'));
+  return S.subtract(bone, S.tag(socket, BONE, 'skel_acetabulum'), 0.0016);
 }
 
 export function pelvis(): SdfNode {

@@ -10,7 +10,7 @@
  *  - albedo from vertex colours, roughness from aMat.x, wetness → lower roughness + clearcoat film,
  *  - distance-adaptive procedural relief by pattern id (pores, mucosal folds, bone pits, fibres, …),
  *  - backfaces flipped and tinted like cut flesh,
- *  - body layer: X-ray (transparent, Fresnel rim), glass layer: transparent with Fresnel/specular,
+ *  - body layer: X-ray (transparent, Fresnel rim; the gut layer only seen from inside it), glass layer: transparent with Fresnel/specular,
  *  - cavity occlusion seen from outside (deep surfaces behind openings go dark; cavity.ts),
  *  - logarithmic depth written per vertex (keeps the GPU early depth test; see shaderUtil.ts).
  *
@@ -202,7 +202,10 @@ export class TissueMaterials {
     // the body layer's underlay under the scan skin (setBodyUnderlay; 0 = off)
     uTsUnderlay: { value: 0 },
   };
+  /** The gut layer's own X-ray blend: solid from outside like the other organs, translucent around an observer in it. */
+  private readonly gutXrayU = { ...this.xrayU, uTsXray: { value: 0 }, uTsUnderlay: { value: 0 } };
   private xrayTarget = 0;
+  private gutTarget = 0;
   private bodyTransparent = false;
   private bands = 3;
   /** Light set compiled into the programs (TS_LIGHTS, see shaderUtil.ts LIGHT_SETS). */
@@ -286,7 +289,7 @@ export class TissueMaterials {
     this.layers = layers;
     this.glassDepth = this.make('glass', true);
     layers.glass.onBeforeRender = (renderer, scene, camera) => this.glassPrepass(renderer, scene, camera);
-    layers.body.onBeforeRender = (renderer, scene, camera) => this.bodyPrepass(renderer, scene, camera, layers.body);
+    for (const id of ['body', 'gut'] as const) layers[id].onBeforeRender = (renderer, scene, camera) => this.bodyPrepass(renderer, scene, camera, layers[id]);
     this.applyLightSet(LIGHT_SET.value);
     LIGHT_SET.listeners.add(this.onLightSet);
   }
@@ -321,8 +324,8 @@ export class TissueMaterials {
    * from inside the stomach, the far walls came in at 45 % opacity).
    */
   private bodyPrepass(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, m: THREE.Material): void {
-    const u = this.xrayU.uTsXray.value, frame = renderer.info.render.frame;
-    if (!this.bodyTransparent || u <= 0 || u >= (m === this.skin ? XRAY_SKIN : 1) || this.bodyPrepassFrame.get(m) === frame) return;
+    const u = (m === this.layers.gut ? this.gutXrayU : this.xrayU).uTsXray.value, frame = renderer.info.render.frame;
+    if (!m.transparent || u <= 0 || u >= (m === this.skin ? XRAY_SKIN : 1) || this.bodyPrepassFrame.get(m) === frame) return;
     this.bodyPrepassFrame.set(m, frame);
     // the material itself, colour off, its sides one after the other as three.js draws a translucent two-sided
     // material: the same programs, so the colour pass meets bit-identical depths
@@ -359,7 +362,7 @@ export class TissueMaterials {
 
   private make(id: LayerId, depthOnly = false, fibers = false): THREE.MeshPhysicalMaterial {
     const glass = id === 'glass';
-    const xray = id === 'body';
+    const xray = id === 'body' || id === 'gut';
     const m = new THREE.MeshPhysicalMaterial({
       name: `tissue:${id}`,
       vertexColors: true,
@@ -392,7 +395,7 @@ export class TissueMaterials {
     if (xray) m.defines.TISSUE_XRAY = '';
     if (fibers) { m.defines.TS_FIBERS = ''; m.name += '+fibers'; }
     const uniforms: Record<string, { value: unknown }> = { ...this.shared };
-    if (xray) Object.assign(uniforms, this.xrayU);
+    if (xray) Object.assign(uniforms, id === 'gut' ? this.gutXrayU : this.xrayU);
     // per material (the program is shared): the vessels lie in front of the heart they share a surface with
     uniforms.uTsPull = { value: id === 'vessels' && this.root ? DEPTH_PULL_VESSELS : 0 };
     uniforms.uTsPullAll = { value: id === 'muscles' ? DEPTH_PULL_MUSCLES : 0 };
@@ -552,6 +555,11 @@ export class TissueMaterials {
     if (on) this.setBodyTransparent(true);
   }
 
+  /** The observer looks at the gut layer through X-ray from inside the stomach or the bowels (same fade as the body). */
+  setGutXray(on: boolean): void {
+    this.gutTarget = on ? 1 : 0;
+  }
+
   /** Current X-ray blend (0…1); exposed for tests/UI. */
   get xray(): number {
     return this.xrayU.uTsXray.value;
@@ -597,11 +605,14 @@ export class TissueMaterials {
     this.applyLightSet(LIGHT_SET.value);
 
     // X-ray fade
-    const u = this.xrayU.uTsXray;
+    const u = this.xrayU.uTsXray, g = this.gutXrayU.uTsXray;
     const step = dt / XRAY_FADE;
-    if (u.value < this.xrayTarget) u.value = Math.min(this.xrayTarget, u.value + step);
-    else if (u.value > this.xrayTarget) u.value = Math.max(this.xrayTarget, u.value - step);
+    const fade = (v: number, to: number) => (v < to ? Math.min(to, v + step) : Math.max(to, v - step));
+    u.value = fade(u.value, this.xrayTarget);
+    g.value = fade(g.value, this.gutTarget);
     if (this.xrayTarget === 0 && u.value <= 0) this.setBodyTransparent(false);
+    const gut = this.layers.gut, t = this.gutTarget > 0 || g.value > 0;
+    if (gut.transparent !== t) { gut.transparent = t; gut.depthWrite = !t; gut.needsUpdate = true; }
 
     // cavity occlusion seen from outside (gated by insideness, skin layer, X-ray blend)
     updateCavity(camera, state, u.value);

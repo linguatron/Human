@@ -2,7 +2,7 @@
  * Pure formatting / filtering helpers for the overlay UI (no DOM access — unit-tested in node).
  */
 import type { LabelDef, LayerId, Poi, PoiGroup, SystemId } from '../anatomy/types';
-import { POI_GROUP_NAMES, SYSTEM_NAMES } from '../anatomy/types';
+import { POI_GROUP_NAMES, SYSTEM_NAMES, UNLISTED } from '../anatomy/types';
 import type { AimTarget, QualityId, Region } from '../app/state';
 
 /** Russian layer names (UI + toasts). */
@@ -14,6 +14,8 @@ export const LAYER_NAMES: Record<LayerId, string> = {
   nervous: 'Нервная система',
   glass: 'Прозрачные структуры',
   muscles: 'Мышцы',
+  // (never named apart: types.ts UNLISTED)
+  gut: 'Органы',
 };
 
 /** One-line explanation of what each layer contains. */
@@ -25,6 +27,7 @@ export const LAYER_HINTS: Record<LayerId, string> = {
   nervous: 'Головной и спинной мозг, нервы',
   glass: 'Роговица, хрусталик, перепонки, клапаны',
   muscles: 'Скелетные мышцы, сухожилия, апоневрозы',
+  gut: 'Сердце, лёгкие, печень, почки, глаза…',
 };
 
 /** Short captions for the quality presets. */
@@ -336,7 +339,7 @@ export function highlightRange(text: string, query: string): [number, number] | 
 }
 
 /** Current view settings a teleport may change. */
-export interface ViewSettings { layers: Record<LayerId, boolean>; xray: boolean }
+export interface ViewSettings { layers: Partial<Record<LayerId, boolean>>; xray: boolean }
 
 /**
  * Human description of what a POI changes on arrival («Включит рентген», «Скроет: Кожа и полости»).
@@ -349,7 +352,7 @@ export function poiEffects(poi: Poi, now?: ViewSettings): string[] {
     const on: string[] = [], off: string[] = [];
     for (const [k, v] of Object.entries(poi.layers)) {
       const n = LAYER_NAMES[k as LayerId];
-      if (!n || (now && !!now.layers[k as LayerId] === !!v)) continue;
+      if (!n || UNLISTED.includes(k as LayerId) || (now && !!now.layers[k as LayerId] === !!v)) continue;
       (v ? on : off).push(n);
     }
     if (on.length) out.push(`Покажет: ${on.join(', ')}`);

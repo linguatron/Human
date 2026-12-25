@@ -117,27 +117,56 @@ export function cartilagePath(n: number, s: number): V3[] {
   return s > 0 ? pts : pts.map(mxp);
 }
 
+/** Samples per control segment of the meshed rib centrelines (denser than the polylines the other modules use: no facets). */
+const FINE = 8;
+/**
+ * The meshed centrelines of rib n and of its cartilage: the splines of ribPath() and cartilagePath(), which
+ * meet at an angle at the junction J, with that corner rounded off (at most 2.2 mm off J) so that the bone
+ * runs on into the cartilage. The other modules keep to the plain splines.
+ */
+function ribAndCartilage(n: number, s: number): { rib: V3[]; cart: V3[] } {
+  const R = catmullRom(ribPath(n, s), FINE), c = cartilagePath(n, s), C = c.length >= 3 ? catmullRom(c, FINE) : c;
+  const J = C[0], d0 = norm(sub(J, R[R.length - 2])), d1 = norm(sub(C[1], J));
+  const half = Math.sqrt(Math.max(0, (1 - (d0[0] * d1[0] + d0[1] * d1[1] + d0[2] * d1[2])) / 2)); // sin of half the turn
+  const L = Math.hypot(...sub(C[C.length - 1], J));
+  const reach = Math.min(0.018, L * 0.45, 0.0044 / Math.max(half, 0.05));
+  // the points `reach` before and after J, and the parabola between them
+  const cutAt = (p: V3[]): { rest: V3[]; at: V3 } => {
+    // (p starts at J)
+    let i = 1;
+    while (i < p.length - 1 && Math.hypot(...sub(p[i], J)) < reach) i++;
+    const a = Math.hypot(...sub(p[i - 1], J)), b = Math.hypot(...sub(p[i], J));
+    return { rest: p.slice(i), at: lerp(p[i - 1], p[i], Math.min(1, (reach - a) / (b - a))) };
+  };
+  const A = cutAt([...R].reverse()), B = cutAt(C);
+  const bez = (t: number) => lerp(lerp(A.at, J, t), lerp(J, B.at, t), t);
+  const arc = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((k) => bez(k / 8));
+  return { rib: [...A.rest.reverse(), ...arc.slice(0, 5)], cart: [...arc.slice(4), ...B.rest] };
+}
+
 function rib(n: number, s: number): SdfNode {
   const R = RIBS[n - 1];
-  const P = catmullRom(ribPath(n, s), 4);
+  const P = ribAndCartilage(n, s).rib;
   const lab = `skel_rib_${n}`;
+  const tAt = (i: number) => i / (P.length - 1);
   // radius: neck thinner, shaft full, tapering at the anterior end
   const rr = P.map((_, i) => {
-    const t = i / (P.length - 1);
+    const t = tAt(i);
     return R.r * (t < 0.12 ? 0.78 + 1.8 * t : 1 - 0.1 * Math.max(0, t - 0.8));
   });
   // flattened cross-section: two tubes stacked along the local vertical — the 1st rib from its tubercle
   // on is broad and flat instead, its surfaces facing up and down (the tubes side by side across it:
-  // ≈ 12 mm wide, 7 mm thick), the subclavian artery and vein crossing its upper surface
-  const up: V3 = [0, 0.0021, 0];
-  const flat = (i: number) => (n === 1 ? Math.min(1, Math.max(0, (i - 8) / 6)) : 0);
+  // ≈ 12 mm wide, 7 mm thick), the subclavian artery and vein crossing its upper surface; towards the
+  // cartilage the section becomes as round as it
+  const flat = (i: number) => (n === 1 ? Math.min(1, Math.max(0, (i / FINE - 2) / 1.5)) : 0);
+  const round = (i: number) => (n === 1 ? 0 : Math.max(0, (tAt(i) - 0.88) / 0.12));
   const off = P.map((p, i): V3 => {
-    const w = flat(i);
+    const w = flat(i), up: V3 = [0, 0.0021 * (1 - 0.5 * round(i)), 0];
     if (!w) return up;
     const t = norm(sub(P[Math.min(P.length - 1, i + 1)], P[Math.max(0, i - 1)]));
     return add(mul(up, 1 - w), mul(norm([t[2], 0, -t[0]]), 0.0026 * w));
   });
-  const rk = rr.map((r, i) => r * (0.82 - 0.14 * flat(i)));
+  const rk = rr.map((r, i) => r * (0.82 - 0.14 * flat(i) + 0.05 * round(i)));
   const a = S.tube(P.map((p, i) => add(p, off[i])), rk, { t: BONE, l: lab });
   const b = S.tube(P.map((p, i) => sub(p, off[i])), rk, { t: BONE, l: lab });
   // the head is a small knob
@@ -147,10 +176,11 @@ function rib(n: number, s: number): SdfNode {
 
 function cartilage(n: number, s: number): SdfNode {
   const R = RIBS[n - 1];
-  const P = cartilagePath(n, s);
-  const pts = P.length >= 3 ? catmullRom(P, 4) : P;
-  const r0 = R.r * 0.92, r1 = n <= 7 ? R.r * 0.9 : R.r * 0.75;
-  return S.tube(pts, pts.map((_, i) => r0 + (r1 - r0) * (i / Math.max(1, pts.length - 1))), { t: CART, l: 'skel_costal_cartilage' });
+  const pts = ribAndCartilage(n, s).cart;
+  const r0 = R.r * 1.00, r1 = n <= 7 ? R.r * 0.9 : R.r * 0.75;
+  // (a small flare where a true rib's cartilage meets the sternum)
+  const flare = (i: number) => (n <= 7 ? 0.12 * Math.max(0, 1 - Math.hypot(...sub(pts[i], pts[pts.length - 1])) / 0.008) : 0);
+  return S.tube(pts, pts.map((_, i) => (r0 + (r1 - r0) * (i / Math.max(1, pts.length - 1))) * (1 + flare(i))), { t: CART, l: 'skel_costal_cartilage' });
 }
 
 /** Manubriosternal joint (sternal angle): T4/T5 disc, level with the carina; the 2nd cartilages join here. */

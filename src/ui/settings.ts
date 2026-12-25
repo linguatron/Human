@@ -2,7 +2,7 @@
  * Settings panel: quality preset, layer visibility, mode switches.
  */
 import type { LayerId } from '../anatomy/types';
-import { LAYERS } from '../anatomy/types';
+import { LAYERS, UNLISTED } from '../anatomy/types';
 import type { AppState, QualityId } from '../app/state';
 import { QUALITY } from '../app/state';
 import type { UIActions } from './UI';
@@ -50,6 +50,7 @@ export class SettingsPanel {
 
     const layers = h('div', { class: 'hv-checks' });
     LAYERS.forEach((l, i) => {
+      if (UNLISTED.includes(l)) return;
       const input = h('input', { type: 'checkbox', class: 'hv-check-input' });
       input.addEventListener('change', () => o.actions.setLayer(l, input.checked));
       this.layerInputs.set(l, input);

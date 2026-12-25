@@ -61,8 +61,22 @@ export const LIGHT_REACH: { value: THREE.Vector3 } = { value: new THREE.Vector3(
  */
 export const LIGHT_OPEN: { value: THREE.Vector3 } = { value: new THREE.Vector3(0, 0, 0) };
 
+/**
+ * Glow of the lumen ahead, set by Lighting each frame (1 / m; 0: none): the fog's colour is added to what is seen
+ * through it over this shorter length, while the fog itself hides things only farther on. In a blood vessel the wall
+ * past the lamp's light sinks into the red instead of a black ring, and the valve at its end is still there.
+ */
+export const LUMEN_HAZE: { value: number } = { value: 0 };
+/** … after three's fog_fragment. */
+export const HAZE_FRAG = /* glsl */ `
+#if defined( USE_FOG ) && defined( FOG_EXP2 )
+  gl_FragColor.rgb += fogColor * max( 1.0 - fogFactor - exp( - uTsHaze * uTsHaze * vFogDepth * vFogDepth ), 0.0 );
+#endif
+`;
+
 const REACH_PARS = /* glsl */ `
 uniform float uTsLightSoft;
+uniform float uTsHaze;
 uniform vec3 uTsReach;
 uniform vec3 uTsAhead;
 float tsReachGain( const in float d ) {
@@ -95,6 +109,7 @@ export const LIGHTS_PARS_SCALE_FREE: string = THREE.ShaderChunk.lights_pars_begi
 export function bindLightUniforms(uniforms: Record<string, { value: unknown }>): void {
   uniforms.uTsLightSoft = LIGHT_SOFT;
   uniforms.uTsReach = LIGHT_REACH;
+  uniforms.uTsHaze = LUMEN_HAZE;
   uniforms.uTsAhead = LIGHT_OPEN;
 }
 

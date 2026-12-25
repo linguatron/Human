@@ -6,7 +6,7 @@
  */
 import type { Anatomy } from '../anatomy/registry';
 import type { LabelDef, LayerId, Poi } from '../anatomy/types';
-import { LAYERS } from '../anatomy/types';
+import { LAYERS, UNLISTED } from '../anatomy/types';
 import type { AppState } from '../app/state';
 import { QUIZ_TOPICS, type QuizTopicDef, type QuizTopicId } from '../data/quiz';
 import { storage } from '../ui/dom';
@@ -506,7 +506,7 @@ export class QuizSession {
       const on = layers[l] !== false;
       if (!!s.layers[l] === on) continue;
       s.setLayer(l, on);
-      (on ? shown : hidden).push(LAYER_NAMES[l]);
+      if (!UNLISTED.includes(l)) (on ? shown : hidden).push(LAYER_NAMES[l]);
     }
     const parts: string[] = [];
     if (s.xray !== xray) { s.set('xray', xray); parts.push(xray ? 'включён рентген' : 'рентген выключен'); }

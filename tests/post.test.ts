@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import * as POST_MODULE from '../src/render/post';
 import { LOOK, POST, PostFx } from '../src/render/post';
 import { Motes, MOTES } from '../src/render/motes';
-import { Lighting } from '../src/render/lighting';
+import { LIGHT, Lighting } from '../src/render/lighting';
+import { LUMEN_HAZE } from '../src/render/shaderUtil';
 import { AppState } from '../src/app/state';
 
 function balanced(src: string): boolean {
@@ -65,10 +66,44 @@ describe('finishing passes', () => {
     LOOK.ready = false;
   });
 
+  it('in a blood vessel the walls sink into a brighter red a few radii ahead, the fog hides them only farther on', () => {
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, 1.6, 1e-5, 60), state = new AppState();
+    scene.add(camera);
+    const L = new Lighting(scene), was = { ...LOOK };
+    camera.position.set(0, 1.2, 0);
+    camera.updateMatrixWorld();
+    state.insideness = 1;
+    state.effectiveScale = 1e-3;
+    try {
+      Object.assign(LOOK, { blood: 0, vessel: 0, bore: 0 });
+      L.update(camera, state, 1 / 30, 0);
+      const plain = L.fog.density, red = LOOK.depth.r;
+      expect(plain).toBeCloseTo(1 / (1e-3 * LIGHT.fogK), 6);
+      expect(LUMEN_HAZE.value).toBe(0);
+      // in a blood vessel: a few radii ahead, in a brighter red; in a chamber as far as anywhere
+      Object.assign(LOOK, { blood: 1, vessel: 1, bore: 0.003 });
+      L.update(camera, state, 1 / 30, 0);
+      expect(1 / L.fog.density).toBeCloseTo(LIGHT.fogBore * 0.003, 6);
+      expect(1 / LUMEN_HAZE.value).toBeCloseTo(LIGHT.hazeBore * 0.003, 6);
+      expect(LIGHT.hazeBore).toBeLessThan(LIGHT.fogBore / 2);
+      expect(LOOK.depth.r).toBeGreaterThan(red);
+      LOOK.vessel = 0;
+      L.update(camera, state, 1 / 30, 0);
+      expect(L.fog.density).toBeCloseTo(plain, 6);
+      expect(LUMEN_HAZE.value).toBe(0);
+      // a vessel far wider than the observer sees changes nothing
+      Object.assign(LOOK, { vessel: 1, bore: 0.05 });
+      L.update(camera, state, 1 / 30, 0);
+      expect(L.fog.density).toBeCloseTo(plain, 6);
+    } finally {
+      Object.assign(LOOK, { blood: was.blood, vessel: was.vessel, bore: was.bore, ready: was.ready });
+    }
+  });
+
   it('the floor lies under the soles, the shares are shares', () => {
     expect(POST.floorY).toBeLessThanOrEqual(0);
     expect(POST.floorY).toBeGreaterThan(-0.02);
-    for (const k of ['shadow', 'floorMirror', 'vignette', 'vignetteInside', 'contrast', 'bloomFrom'] as const) {
+    for (const k of ['shadow', 'floorMirror', 'contact', 'vignette', 'vignetteInside', 'contrast', 'bloomFrom'] as const) {
       expect(POST[k], k).toBeGreaterThanOrEqual(0);
       expect(POST[k], k).toBeLessThanOrEqual(1);
     }

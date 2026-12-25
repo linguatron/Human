@@ -62,26 +62,27 @@ function upperLimb(): SdfNode {
     nerve([E('T1'), [0.0390, 1.4490, -0.0380], lowerTrunk], 0.0019, 'nerv_brachial_plexus'),
     nerve([upperTrunk, [0.0610, 1.4720, -0.0200], cord0], 0.0028, 'nerv_brachial_plexus'),
     nerve([lowerTrunk, [0.0620, 1.4560, -0.0220], cord0], 0.0028, 'nerv_brachial_plexus'),
-    nerve(bundle, [0.0040, 0.0040, 0.0038, 0.0036], 'nerv_brachial_plexus'),
+    nerve(bundle, [0.0040, 0.0040, 0.0036, 0.0012], 'nerv_brachial_plexus'),
   );
-  const ax = bundle[bundle.length - 1];
+  // the arm nerves begin inside the bundle and part from it little by little, while it runs out between them
+  const ax = bundle.slice(1, 3);
   // median: lateral → in front of the elbow (medial to the brachial artery) → flexor side of the
   // forearm between the radial and ulnar arteries → carpal tunnel
-  const median = nerve([ax, up(0.10, 0.0300, -0.0120), up(0.25, 0.0220, -0.0090), up(0.45, 0.0200, -0.0070), up(0.65, 0.0190, -0.0030),
+  const median = nerve([...ax, up(0.10, 0.0300, -0.0120), up(0.25, 0.0220, -0.0090), up(0.45, 0.0200, -0.0070), up(0.65, 0.0190, -0.0030),
     up(0.85, 0.0190, 0.0080), up(0.98, 0.0180, 0.0165), fo(0.08, 0.0180, 0.0100), fo(0.20, 0.0185, 0.0050), fo(0.35, 0.0180, 0.0030),
-    fo(0.60, 0.0175, 0.0030), fo(0.85, 0.0165, 0.0035), fo(0.97, 0.0140, 0.0035), at(0.012, 0.0020, 0.0080), at(0.040, 0.0040, 0.0066)], [...taper(13, 0.0019, 0.0017), 0.0015, 0.0013], 'nerv_median');
+    fo(0.60, 0.0175, 0.0030), fo(0.85, 0.0165, 0.0035), fo(0.97, 0.0140, 0.0035), at(0.012, 0.0020, 0.0080), at(0.040, 0.0040, 0.0066)], [...taper(14, 0.0019, 0.0017), 0.0015, 0.0013], 'nerv_median');
   const medDigits = S.union(
     nerve([at(0.040, 0.0040, 0.0066), at(0.062, 0.0150, 0.0060), at(0.080, 0.0240, 0.0055)], 0.0010, 'nerv_median', 3),
     nerve([at(0.040, 0.0040, 0.0066), at(0.070, 0.0080, 0.0062)], 0.0010, 'nerv_median', 1),
   );
   // ulnar: behind the medial epicondyle ("funny bone"), then along the ulnar (medial) side of the forearm
-  const ulnar = nerve([ax, up(0.10, 0.0360, -0.0160), up(0.25, 0.0300, -0.0190), up(0.45, 0.0260, -0.0200), up(0.70, 0.0240, -0.0170),
+  const ulnar = nerve([...ax, [0.1420, 1.3930, -0.0235], up(0.10, 0.0360, -0.0160), up(0.25, 0.0300, -0.0190), up(0.45, 0.0260, -0.0200), up(0.70, 0.0240, -0.0170),
     up(0.90, 0.0230, -0.0140), up(0.98, 0.0235, -0.0125), fo(0.06, 0.0220, -0.0125), fo(0.15, 0.0200, -0.0140), fo(0.40, 0.0160, -0.0165),
     fo(0.70, 0.0105, -0.0160), fo(0.98, 0.0095, -0.0155), at(0.012, -0.0070, 0.0078), at(0.025, -0.0060, 0.0075), at(0.048, -0.0150, 0.0065)],
-  [...taper(12, 0.0017, 0.0015), 0.0013, 0.0012, 0.0011], 'nerv_ulnar');
-  const radial = nerve([ax, up(0.10, 0.0220, -0.0200), up(0.22, 0.0160, -0.0210), up(0.35, 0.0060, -0.0200), up(0.48, -0.0050, -0.0190),
+  [...taper(14, 0.0017, 0.0015), 0.0013, 0.0012, 0.0011], 'nerv_ulnar');
+  const radial = nerve([...ax, [0.1440, 1.3950, -0.0260], [0.1630, 1.3835, -0.0365], up(0.22, 0.0160, -0.0210), up(0.35, 0.0060, -0.0200), up(0.48, -0.0050, -0.0190),
     up(0.62, -0.0140, -0.0120), up(0.80, -0.0200, 0.0000), up(0.95, -0.0220, 0.0130), fo(0.10, -0.0020, 0.0170),
-    fo(0.40, 0.0020, 0.0185), fo(0.70, 0.0020, 0.0170), fo(0.90, 0.0000, 0.0165)], [0.0019, 0.0019, 0.0019, 0.0019, 0.0019, 0.0018, 0.0018, 0.0017, 0.0015, 0.0013, 0.0012, 0.0011], 'nerv_radial');
+    fo(0.40, 0.0020, 0.0185), fo(0.70, 0.0020, 0.0170), fo(0.90, 0.0000, 0.0165)], [0.0019, 0.0019, 0.0019, 0.0019, 0.0019, 0.0019, 0.0019, 0.0018, 0.0018, 0.0017, 0.0015, 0.0013, 0.0012, 0.0011], 'nerv_radial');
   return S.union(plexus, median, medDigits, ulnar, radial);
 }
 
@@ -134,16 +135,18 @@ function intercostals(): SdfNode {
   for (let n = 1; n <= 12; n++) {
     const e = ex.find((x) => x.name === `T${n}`)!.end;
     const P = ribPath(n, 1);
-    const pts: V3[] = [e];
+    // out of the ganglion in one bend, under the artery (cardio/vessels.ts), into the groove halfway between the
+    // tubercle and the angle of the rib (by way of the tubercle, medial to the end of the root, it made a hook)
+    const g = catmullRom(P, 4)[10];
+    const pts: V3[] = [add(e, [-0.0145, 0, -0.0010]), [e[0], e[1] + 0.0007, e[2] + (g[2] - e[2]) * (n === 11 ? 0.62 : 0.40)],
+      add(g, n === 11 ? [0.0010, -0.0100, -0.0025] : [0, -0.0090, 0])];
     // T1 is tiny (it mostly joins the brachial plexus); the costal-cartilage end of ribs 7–10 curves
     // up towards the costal margin and T12 stops at the free tip of its rib: end before those parts
     const last = n === 1 ? P.length - 5 : n >= 7 && n <= 10 ? P.length - 2 : n === 12 ? P.length - 2 : P.length - 1;
-    // from the spinal nerve along the rib (starting at the tubercle, so it stays in the chest wall
-    // behind the pleura), in the costal groove at the lower border of the rib
+    // along the rib in the chest wall behind the pleura, in the costal groove at the lower border of the rib
     const drop = n >= 11 ? -0.0072 : -0.0075;
     const outward = n >= 11 ? 0.0030 : n >= 10 ? 0.0015 : 0.0005;
-    for (let i = 2; i <= last; i++) {
-      const p = P[i];
+    for (const p of P.slice(3, last + 1)) {
       const inward = norm([-p[0], 0, -(p[2] + 0.012)]);
       pts.push(add(add(p, [0, drop, 0]), mul(inward, -outward)));
     }

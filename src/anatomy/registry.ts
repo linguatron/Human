@@ -3,7 +3,7 @@
  *
  *   body     = (skinShell ∪ walls[body]) − bodyLumens,  skinShell = hull − inset(hull, SKIN_T)
  *              (bodyLumens: allLumens with LumenSystem.bodyNode in place of node where given)
- *   L        = (solids[L] ∪ walls[L]) − allLumens        for skeleton / organs / vessels / nervous / muscles
+ *   L        = (solids[L] ∪ walls[L]) − allLumens        for skeleton / organs / vessels / nervous / muscles / gut
  *              ∪ solids that keep clear of the lumens (SolidPart.outsideLumens: not carved)
  *   glass    = ∪ membranes                                (not carved, not solid)
  *   wall(s)  = tag(offset(s.node, s.wall), s.wallTissue) [∩ hull if clipToHull]
@@ -27,6 +27,8 @@ export const SKIN_T = 0.004;
 export const HULL_K = 0.003;
 /** Depth below the scanned hull to which the layers under the skin are trimmed in ScanSpace.trims (m). */
 export const SCAN_TRIM_DEPTH = 0.0003;
+/** … and the depth at which the wall of the bowel ends under the scanned skin (the anus), inside its 4 mm shell (m). */
+export const SCAN_GUT_DEPTH = 0.001;
 
 /** Smoothing of the face openings carved into the scanned hull (as body/head.ts SCAN_CARVE_K). */
 export const SCAN_CARVE_K = 0.0008;
@@ -67,7 +69,7 @@ export interface Anatomy {
   hullGeo?: CNode | null;
   /** All lumens together (negative inside any cavity). */
   lumens: CNode | null;
-  lumenSystems: { id: string; name: string; module: string; wall: number; root: CNode }[];
+  lumenSystems: { id: string; name: string; module: string; wall: number; wallLayer?: LayerId; root: CNode }[];
   tissues: TissueDef[];
   /** Per tissue CH floats: linear r,g,b, rough, wet, bump. */
   tissueChannels: Float32Array;
@@ -242,9 +244,9 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   const hullParts: SdfNode[] = [];
   const carveParts: SdfNode[] = [];
   const systems: (LumenSystem & { module: string })[] = [];
-  const solids: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [], muscles: [] };
+  const solids: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [], muscles: [], gut: [] };
   /** Solids that keep clear of every lumen (SolidPart.outsideLumens): not carved by allLumens. */
-  const lumenFree: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [], muscles: [] };
+  const lumenFree: Record<LayerId, SdfNode[]> = { body: [], skeleton: [], organs: [], vessels: [], nervous: [], glass: [], muscles: [], gut: [] };
   const pois: Poi[] = [];
   const paths: (PathDef & { module: string })[] = [];
   for (const { mod, out } of outputs) {
@@ -264,13 +266,17 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   /** The lumens as carved from the other layers (LumenSystem.solidNode). */
   const lumenSolid: SdfNode | null = systems.some((s) => s.solidNode) ? S.union(...systems.map((s) => s.solidNode ?? s.node)) : lumenAll;
 
-  const wallOf = (s: LumenSystem): SdfNode => {
-    const w = S.tag(S.offset(s.node, s.wall), s.wallTissue);
-    return s.clipToHull && hull ? S.inter(w, hull) : w;
-  };
+  /** The lumens as carved from the skeleton (LumenSystem.boneNode). */
+  const lumenBone: SdfNode | null = systems.some((s) => s.boneNode) ? S.union(...systems.map((s) => s.boneNode ?? s.solidNode ?? s.node)) : lumenSolid;
 
   // ── the scan space (ScanSpace; null: P = S) ──
   const scan = opts.scan === undefined ? defaultScan : opts.scan;
+  /** The scanned skin lies outside the procedural hull at the anus: there the bowel's wall reaches for the scan. */
+  const clipsToScan = (id: LayerId) => !!scan && id === 'gut';
+  const wallOf = (s: LumenSystem): SdfNode => {
+    const w = S.tag(S.offset(s.node, s.wall), s.wallTissue);
+    return s.clipToHull && hull && !clipsToScan(s.wallLayer) ? S.inter(w, hull) : w;
+  };
   const map = scan ? getRestMap(scan.map) : null;
   /** A P-space subtree in S. */
   const W = (n: SdfNode): SdfNode => (scan ? S.warp(n, scan.map) : n);
@@ -285,7 +291,8 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
   /**
    * A layer in S. The body layer is built around the scanned hull: its 4 mm shell, the lumen walls of the
    * body layer warped and clipped to the scanned hull, everything carved by the warped lumens. Every other
-   * layer is the P-space layer (lumen walls clipped to the procedural hull, carved in P) through one warp.
+   * layer is the P-space layer (lumen walls clipped to the procedural hull, carved in P) through one warp;
+   * the gut is carved in S (below).
    */
   const layerNodeS = (id: LayerId): SdfNode | null => {
     if (id !== 'body') {
@@ -294,7 +301,15 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
       // within the trim balls nothing under the skin comes closer than SCAN_TRIM_DEPTH to the scanned hull
       // (the root stays the warp: meshing/thicken.ts passes a top-level intersection's root mode to it)
       const balls = scan?.trims?.length && hullS ? scan.trims.map((t) => S.sphere([t.c[0], t.c[1], t.c[2]], t.r)) : null;
-      return balls ? S.inter(W(n), S.union(S.offset(hullS!, -SCAN_TRIM_DEPTH), S.neg(S.union(...balls)))) : W(n);
+      const clip: SdfNode[] = balls ? [S.union(S.offset(hullS!, -SCAN_TRIM_DEPTH), S.neg(S.union(...balls)))] : [];
+      if (clipsToScan(id) && hullS) {
+        // carved in S like the body layer's walls: meshing/thicken.ts then measures the wall as it is there, and
+        // coarse cells keep both faces (carved in P, the squeezed wall of the stomach fell under two cells and
+        // its lining came through the outside in rows of dots)
+        const wall = W(solidOf(id)!);
+        return S.inter(lumenSolid ? S.subtract(wall, W(lumenSolid)) : wall, ...clip, S.offset(hullS, -SCAN_GUT_DEPTH));
+      }
+      return clip.length ? S.inter(W(n), ...clip) : W(n);
     }
     const parts: SdfNode[] = [];
     if (hullS) parts.push(S.subtract(hullS, S.tag(S.offset(hullS, -SKIN_T), 'subcutis')));
@@ -314,15 +329,20 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     return free.length ? S.union(...(carved ? [carved] : []), W(U(free))) : carved;
   };
 
-  const layerNode = (id: LayerId): SdfNode | null => {
+  /** The solids and lumen walls of a layer, not carved. */
+  const solidOf = (id: LayerId): SdfNode | null => {
     const parts: SdfNode[] = [...solids[id]];
-    if (id === 'glass') return parts.length ? S.union(...parts) : null;
     if (id === 'body' && hull) parts.push(S.subtract(hull, S.tag(S.offset(hull, -SKIN_T), 'subcutis')));
     for (const s of systems) if (s.wallLayer === id) parts.push(wallOf(s));
-    const free = lumenFree[id];
-    if (!parts.length && !free.length) return null;
-    const u = parts.length === 1 ? parts[0] : parts.length ? S.union(...parts) : null;
-    const lum = id === 'body' ? lumenBody : lumenSolid;
+    return parts.length === 1 ? parts[0] : parts.length ? S.union(...parts) : null;
+  };
+
+  const layerNode = (id: LayerId): SdfNode | null => {
+    const parts = solids[id];
+    if (id === 'glass') return parts.length ? S.union(...parts) : null;
+    const u = solidOf(id), free = lumenFree[id];
+    if (!u && !free.length) return null;
+    const lum = id === 'body' ? lumenBody : id === 'skeleton' ? lumenBone : lumenSolid;
     const carved = u && lum ? S.subtract(u, lum) : u;
     return free.length ? S.union(...(carved ? [carved] : []), ...free) : carved;
   };
@@ -377,7 +397,7 @@ export function buildAnatomy(modules: AnatomyModule[], opts: BuildOptions = {}):
     hull: hullC,
     hullGeo: hullC ? geometryOnly(hullC) : null,
     lumens: comp(lumenS),
-    lumenSystems: systems.map((s) => ({ id: s.id, name: s.name, module: s.module, wall: s.wall, root: comp(W(s.node))! })),
+    lumenSystems: systems.map((s) => ({ id: s.id, name: s.name, module: s.module, wall: s.wall, wallLayer: s.wallLayer, root: comp(W(s.node))! })),
     tissues,
     tissueChannels,
     tissuePatterns,

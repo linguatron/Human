@@ -2,8 +2,9 @@
  * Skull (cranial vault + base, facial skeleton), mandible and hyoid.
  *
  * Construction:
- *   vault   = offset(brainEnvelope(), 8.5 mm) split into labelled regions (frontal, parietal,
- *             temporal, occipital, sphenoid) by box partitions (hard union → no seams);
+ *   vault   = offset(brainEnvelope(), 8.5 mm), one solid; its bones (frontal, parietal, temporal,
+ *             occipital, sphenoid) are label-only regions of it (pieces cut by a shared plane drew cracks),
+ *             parted by the coronal, sagittal, lambdoid and squamous sutures;
  *   face    = brow ridges, orbital rims, zygomatic bones/arches, maxilla, nasal bones, palate,
  *             ethmoid block, temporal bone (tympanic part, petrous pyramid, mastoid), condyles;
  *   cavity  = offset(brainEnvelope(), 2 mm) minus the "skull-base keep-out" (orbit roofs, nasal roof,
@@ -15,7 +16,9 @@ import * as S from '../../../sdf/build';
 import type { SdfNode, V3 } from '../../../sdf/types';
 import { frameX, catmullRom, catmullRomRadii, lerp } from '../../../sdf/math';
 import { brainEnvelope, HEAD, FORAMEN_MAGNUM, CORRIDORS, CLEARANCE, mx } from '../../landmarks';
-import { BONE, halfBox, plate, corridorKeepout, add, norm, polyAt } from './util';
+import { BONE, halfBox, plate, corridorKeepout, add, norm, polyAt, prng } from './util';
+import { compile } from '../../../sdf/compile';
+import { evalD } from '../../../sdf/evalScalar';
 import { lowerVestibule, upperVestibule } from '../digestive/mouth';
 import { MOUTH, UPPER_ALVEOLAR_LINE, UPPER_ALVEOLAR_RS, LOWER_CREST_LINE, LOWER_CREST_RS } from '../digestive/layout';
 import { frontalSinusShape } from '../respiratory/frontalSinus';
@@ -138,26 +141,91 @@ export function skullBaseKeepout(): SdfNode {
 
 // ───────────────────────── vault ─────────────────────────
 
+/** Bregma and lambda with the planes of the coronal and lambdoid sutures through them (normals out of the parietal bones). */
+const BREGMA: V3 = [0, 1.739, 0.012], CORONAL_N: V3 = norm([0, 0.236, 0.972]);
+const LAMBDA: V3 = [0, 1.716, -0.072], LAMBDOID_N: V3 = norm([0, -0.282, -0.959]);
+/** Arch of the squamous suture seen from the side: centre and radius. */
+const SQUAMA = { y: 1.613, z: -0.013, r: 0.059 };
+const outerTable = () => S.offset(brainEnvelope(), 0.0085);
+
 function vault(): SdfNode {
-  const outer = () => S.offset(brainEnvelope(), 0.0085);
+  // the outer table and, blended into it, the squamous part of the temporal bone: the lateral wall below the
+  // temporal lobe, down to the ear canal
+  const solid = () => S.smooth(0.009,
+    S.tag(outerTable(), BONE, 'skel_parietal'),
+    S.bilateral(S.ellipsoid([0.0530, 1.6300, -0.0140], [0.0135, 0.0185, 0.0250], { t: BONE, l: 'skel_temporal' })),
+    // the occipital squama runs over the notch between the cerebrum and the cerebellum in one curve
+    S.ellipsoid([0, 1.6480, -0.0600], [0.0460, 0.0340, 0.0365], { t: BONE, l: 'skel_occipital' }),
+  );
   // region boundaries (box half-spaces so pruning can cull them)
-  const bregma: V3 = [0, 1.739, 0.012];
-  const lambda: V3 = [0, 1.716, -0.072];
-  const front = halfBox(bregma, [0, 0.236, 0.972], 0.3);
-  const back = halfBox(lambda, [0, -0.282, -0.959], 0.3);
-  const tempL = S.box([0.142, 1.585, -0.010], [0.1, 0.082, 0.052]);
-  const tempR = S.box([-0.142, 1.585, -0.010], [0.1, 0.082, 0.052]);
+  const front = halfBox(BREGMA, CORONAL_N, 0.3);
+  const back = halfBox(LAMBDA, LAMBDOID_N, 0.3);
+  // (the temporal squama ends above in the arch of its suture)
+  const { r: sR, y: sY, z: sZ } = SQUAMA;
+  const tempL = S.inter(S.box([0.142, 1.585, -0.010], [0.1, 0.087, 0.052]),
+    S.union(S.box([0.142, 1.505, -0.010], [0.1, sY - 1.505, 0.06]), S.cylinder([0.042, sY, sZ], [0.242, sY, sZ], sR)));
+  const tempR = S.mirrorX(tempL);
   // the sphenoid occupies the middle of the cranial base (body, greater wings, sella)
   const sph = S.box([0, 1.613, 0.019], [0.046, 0.017, 0.019], { round: 0.004 });
   const notT = S.union(tempL, tempR, sph);
+  const name = (region: SdfNode, l: string) => S.labelOnly(S.tag(S.inter(region, S.offset(solid(), 0.00005)), BONE, l));
   return S.union(
-    S.tag(S.inter(outer(), tempL), BONE, 'skel_temporal'),
-    S.tag(S.inter(outer(), tempR), BONE, 'skel_temporal'),
-    S.tag(S.inter(outer(), sph), BONE, 'skel_sphenoid'),
-    S.tag(S.subtract(S.inter(outer(), front), notT), BONE, 'skel_frontal'),
-    S.tag(S.subtract(S.inter(outer(), back), notT), BONE, 'skel_occipital'),
-    S.tag(S.subtract(outer(), S.union(front, back, notT)), BONE, 'skel_parietal'),
+    solid(),
+    name(tempL, 'skel_temporal'), name(tempR, 'skel_temporal'), name(sph, 'skel_sphenoid'),
+    name(S.subtract(front, notT), 'skel_frontal'), name(S.subtract(back, notT), 'skel_occipital'),
   );
+}
+
+/**
+ * The sutures of the vault: shallow zigzag grooves along the borders of its bones — coronal and lambdoid
+ * in their planes down to the temporal bones, sagittal between bregma and lambda, squamous above the temporal bones.
+ */
+function sutures(): SdfNode {
+  const env = compile(brainEnvelope(), { tissue: () => 0, label: () => 0 });
+  const C: V3 = [0, 1.680, -0.010];
+  // the point of the outer table on the ray from the middle of the brain through q, raised by `up`
+  const onVault = (q: V3, up: number): V3 => {
+    const d = norm([q[0] - C[0], q[1] - C[1], q[2] - C[2]]);
+    let lo = 0.03, hi = 0.13;
+    for (let k = 0; k < 40; k++) {
+      const m = (lo + hi) / 2;
+      if (evalD(env, C[0] + d[0] * m, C[1] + d[1] * m, C[2] + d[2] * m) < 0.0085 + up) lo = m; else hi = m;
+    }
+    return [C[0] + d[0] * lo, C[1] + d[1] * lo, C[2] + d[2] * lo];
+  };
+  const TOOTH = 0.0042, AMP = 0.0019, R = 0.0020, UP = 0.0013;
+  const rnd = prng(11);
+  // along the line f(t), t ∈ [0, 1], teeth to both sides in the direction `across`
+  const groove = (f: (t: number) => V3, across: V3, k = 1): SdfNode => {
+    const base = Array.from({ length: 41 }, (_, i) => onVault(f(i / 40), UP));
+    let L = 0;
+    for (let i = 1; i < base.length; i++) L += Math.hypot(base[i][0] - base[i - 1][0], base[i][1] - base[i - 1][1], base[i][2] - base[i - 1][2]);
+    const n = Math.round(L / TOOTH), pts: V3[] = [];
+    for (let i = 0; i <= n; i++) {
+      const a = i === 0 || i === n ? 0 : (i % 2 ? 1 : -1) * AMP * k * (0.55 + 0.9 * rnd());
+      const p = polyAt(base, (i + (i && i < n ? 0.5 * (rnd() - 0.5) : 0)) / n);
+      pts.push(onVault([p[0] + across[0] * a, p[1] + across[1] * a, p[2] + across[2] * a], UP));
+    }
+    return S.tube(pts, R);
+  };
+  // half of a suture in the plane (q0, n) from the midline down the left side to the angle `end` from upright
+  const half = (q0: V3, n: V3, end: number) => {
+    // the middle of the brain moved into the plane, and the upward direction in it
+    const h = (C[0] - q0[0]) * n[0] + (C[1] - q0[1]) * n[1] + (C[2] - q0[2]) * n[2];
+    const o: V3 = [C[0] - n[0] * h, C[1] - n[1] * h, C[2] - n[2] * h];
+    const up = norm([0, n[2] * Math.sign(n[2]), -n[1] * Math.sign(n[2])]);
+    return groove((t) => {
+      const a = t * end, c = Math.cos(a) * 0.08, s = Math.sin(a) * 0.08;
+      return [o[0] + s, o[1] + up[1] * c, o[2] + up[2] * c];
+    }, n);
+  };
+  const mid = groove((t) => [0, BREGMA[1] + (LAMBDA[1] - BREGMA[1]) * t + 0.012 * Math.sin(Math.PI * t), BREGMA[2] + (LAMBDA[2] - BREGMA[2]) * t], [1, 0, 0]);
+  // the squamous suture arches over the temporal bone from the end of the coronal to that of the lambdoid one
+  const squamous = groove((t) => {
+    const z = 0.0336 - 0.0881 * t;
+    return [0.07, SQUAMA.y + Math.sqrt(SQUAMA.r ** 2 - (z - SQUAMA.z) ** 2), z];
+  }, [0, 1, 0], 0.45);
+  return S.union(mid, S.bilateral(S.union(half(BREGMA, CORONAL_N, 2.08), half(LAMBDA, LAMBDOID_N, 1.80), squamous)));
 }
 
 // ───────────────────────── face (left half, mirrored) ─────────────────────────
@@ -221,10 +289,6 @@ function faceHalf(): SdfNode {
     ),
     // temporal bone: zygomatic process root above the jaw joint
     S.ellipsoid([0.0598, 1.6212, 0.0055], [0.0062, 0.0058, 0.0092], T('skel_temporal')),
-    // squamous part of the temporal bone: lateral wall below the temporal lobe, down to the ear canal
-    S.ellipsoid([0.0530, 1.6300, -0.0140], [0.0135, 0.0185, 0.0250], T('skel_temporal')),
-    // mastoid process behind the ear canal
-    S.ellipsoid([0.0568, 1.5975, -0.0205], [0.0074, 0.0125, 0.0088], T('skel_temporal')),
     S.tag(petrousMass(1), BONE, 'skel_temporal'),
     // styloid process
     S.cone([0.0470, 1.6010, -0.0080], [0.0400, 1.5840, 0.0030], 0.0016, 0.0009, T('skel_temporal')),
@@ -253,7 +317,7 @@ function faceMid(): SdfNode {
     // anterior nasal spine at the front of the nasal floor (≈ 10 mm behind the subnasale skin)
     S.cone([0, 1.5900, 0.0810], [0, 1.5896, 0.0885], 0.0030, 0.0013, T('skel_maxilla')),
     // external occipital protuberance (inion)
-    S.ellipsoid([0, 1.6400, -0.0890], [0.0080, 0.0050, 0.0050], T('skel_occipital')),
+    S.ellipsoid([0, 1.6390, -0.0920], [0.0080, 0.0050, 0.0050], T('skel_occipital')),
   );
 }
 
@@ -371,9 +435,14 @@ const BONE_BEHIND_MUCOSA = 0.0005;
 const behindMucosa = (parts: SdfNode[]) => S.translate(S.offset(S.union(...parts), BONE_BEHIND_MUCOSA), [0, ORAL_LIFT, 0]);
 
 export function skull(): SdfNode {
-  const mass = S.union(
-    S.smooth(0.0035, vault(), S.bilateral(faceHalf()), faceMid()),
-  );
+  const mass = S.subtract(S.smooth(0.0035,
+    S.smooth(0.006,
+      vault(),
+      // mastoid process behind the ear canal: a blunt cone growing down out of the squama
+      S.bilateral(S.cone([0.0540, 1.6140, -0.0250], [0.0566, 1.5915, -0.0190], 0.0105, 0.0055, { t: BONE, l: 'skel_temporal' })),
+    ),
+    S.bilateral(faceHalf()), faceMid(),
+  ), S.tag(sutures(), BONE, 'skel_parietal'), 0.0012);
   // the alveolar process keeps behind the mucosa of the upper vestibule (as the mandible below does)
   const crestIn = S.tube(catmullRom(UPPER_ALVEOLAR, 3), catmullRomRadii(UPPER_ALVEOLAR_RS, 3).map((r) => r + 0.0010 - BONE_BEHIND_MUCOSA));
   const cut = S.subtract(S.bilateral(behindMucosa(upperVestibule())), S.union(crestIn, S.mirrorX(crestIn)));
@@ -435,10 +504,13 @@ export function mandible(): SdfNode {
     ),
     // ramus: thin plate + thick posterior and anterior borders
     ...ramusRibs,
-    S.tube([G, lerp(G, C, 0.35), lerp(G, C, 0.7), C], [0.0046, 0.0042, 0.0037, 0.0033], T),
+    S.tube([G, lerp(G, C, 0.35), lerp(G, C, 0.7), C], [0.0046, 0.0042, 0.0038, 0.0036], T),
     S.tube([[0.0290, 1.5480 + ORAL_LIFT - 0.009, 0.0290], A, lerp(A, K, 0.4), lerp(A, K, 0.75), K], [0.0042, 0.0040, 0.0034, 0.0028, 0.0022], { smooth: 3, ...T }),
     // condylar process (head sits in the mandibular fossa just in front of the ear canal)
-    S.ellipsoid([0.0580, 1.6080, 0.0080], [0.0092, 0.0047, 0.0054], { ...T, m: frameX(norm([1, 0, -0.3])) }),
+    S.smooth(0.006,
+      S.cone(C, [0.0578, 1.6060, 0.0074], 0.0036, 0.0044, T), // neck
+      S.ellipsoid([0.0580, 1.6080, 0.0080], [0.0088, 0.0046, 0.0052], { ...T, m: frameX(norm([1, 0, -0.3])) }),
+    ),
   );
   // point B: the shallow concavity of the symphysis below the incisor roots, above the chin
   const B = S.ellipsoid([0, 1.5460, 0.0860], [0.0150, 0.0052, 0.0065], T);

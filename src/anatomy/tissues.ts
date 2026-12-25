@@ -37,19 +37,19 @@ export const TISSUES: TissueDef[] = [
   // ── mucosa / linings ──
   { key: 'mucosa', name: 'Слизистая оболочка', color: '#c4716a', rough: 0.22, wet: 0.9, bump: 0.5, pattern: P.mucosa, micro: 'epithelium', vary: { to: '#a94f4d', size: 0.007, amount: 0.35 } },
   { key: 'nasal_mucosa', name: 'Слизистая носа', color: '#c26a65', rough: 0.2, wet: 0.95, bump: 0.55, pattern: P.mucosa, micro: 'cilia', vary: { to: '#a34a4c', size: 0.006, amount: 0.35 } },
-  { key: 'airway_mucosa', name: 'Слизистая дыхательных путей', color: '#d6938a', rough: 0.2, wet: 0.9, bump: 0.45, pattern: P.mucosa, micro: 'cilia', vary: { to: '#bd6c68', size: 0.006, amount: 0.35 } },
+  { key: 'airway_mucosa', name: 'Слизистая дыхательных путей', color: '#dc958f', rough: 0.2, wet: 0.9, bump: 0.45, pattern: P.mucosa, micro: 'cilia', vary: { to: '#bd6c68', size: 0.006, amount: 0.35 } },
   { key: 'alveolar', name: 'Альвеолярный эпителий', color: '#dba39d', rough: 0.3, wet: 0.8, bump: 0.6, pattern: P.glandular, micro: 'alveoli' },
   { key: 'oral_mucosa', name: 'Слизистая полости рта', color: '#b0665f', rough: 0.2, wet: 0.95, bump: 0.4, pattern: P.mucosa, micro: 'epithelium', vary: { to: '#964d4b', size: 0.008, amount: 0.35 } },
   { key: 'gum', name: 'Десна', color: '#bd7f79', rough: 0.3, wet: 0.8, bump: 0.3, pattern: P.mucosa, micro: 'epithelium', vary: { to: '#a4605b', size: 0.006, amount: 0.4 } },
   { key: 'tongue', name: 'Язык', color: '#a85f59', rough: 0.35, wet: 0.85, bump: 0.9, pattern: P.papillae, micro: 'taste_buds', vary: { to: '#924a47', size: 0.008, amount: 0.4 } },
   { key: 'pharynx_mucosa', name: 'Слизистая глотки', color: '#ae655f', rough: 0.2, wet: 0.9, bump: 0.5, pattern: P.mucosa, micro: 'epithelium', vary: { to: '#934a48', size: 0.007, amount: 0.35 } },
-  { key: 'esophagus_mucosa', name: 'Слизистая пищевода', color: '#ce8c80', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'epithelium', vary: { to: '#b56b62', size: 0.007, amount: 0.3 } },
+  { key: 'esophagus_mucosa', name: 'Слизистая пищевода', color: '#d58c84', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'epithelium', vary: { to: '#b9645e', size: 0.007, amount: 0.3 } },
   { key: 'stomach_mucosa', name: 'Слизистая желудка', color: '#bd645a', rough: 0.18, wet: 1.0, bump: 0.7, pattern: P.mucosa, micro: 'gastric_pits', vary: { to: '#9c4540', size: 0.011, amount: 0.4 } },
-  { key: 'intestine_mucosa', name: 'Слизистая тонкой кишки', color: '#d6a092', rough: 0.3, wet: 0.9, bump: 0.9, pattern: P.papillae, micro: 'villi', vary: { to: '#bd7a6d', size: 0.008, amount: 0.35 } },
+  { key: 'intestine_mucosa', name: 'Слизистая тонкой кишки', color: '#dc9b92', rough: 0.3, wet: 0.9, bump: 0.9, pattern: P.papillae, micro: 'villi', vary: { to: '#c26f68', size: 0.008, amount: 0.35 } },
   // Peyer's patch: aggregated lymphoid follicles of the ileum — paler (whitish-pink) and matte, cobbled by
   // the follicle domes; no villi over the domes (micro level: the follicle-associated epithelium)
   { key: 'peyer_patch', name: 'Лимфоидная ткань (пейерова бляшка)', color: '#f4d0c6', rough: 0.45, wet: 0.65, bump: 0.6, pattern: P.glandular, micro: 'epithelium' },
-  { key: 'colon_mucosa', name: 'Слизистая толстой кишки', color: '#daac9c', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'crypts', vary: { to: '#c48578', size: 0.01, amount: 0.35 } },
+  { key: 'colon_mucosa', name: 'Слизистая толстой кишки', color: '#dfa39b', rough: 0.25, wet: 0.85, bump: 0.5, pattern: P.mucosa, micro: 'crypts', vary: { to: '#c8736c', size: 0.01, amount: 0.35 } },
   { key: 'ear_canal_skin', name: 'Кожа слухового прохода', color: '#d39a80', rough: 0.5, wet: 0.2, bump: 0.35, pattern: P.skin, micro: 'skin_cells' },
   { key: 'middle_ear_mucosa', name: 'Слизистая барабанной полости', color: '#e6b2a6', rough: 0.25, wet: 0.7, bump: 0.3, pattern: P.mucosa, micro: 'epithelium' },
   { key: 'cochlea_lining', name: 'Перепончатый лабиринт', color: '#efd6c6', rough: 0.3, wet: 0.7, bump: 0.3, pattern: P.smooth, micro: 'hair_cells' },
@@ -59,25 +59,25 @@ export const TISSUES: TissueDef[] = [
   // ── skeleton ──
   { key: 'bone', name: 'Кость', color: '#e3d5b9', rough: 0.7, wet: 0.05, bump: 0.5, pattern: P.bone, micro: 'osteons', vary: { to: '#c9ae82', size: 0.02, amount: 0.42 } },
   { key: 'bone_marrow', name: 'Костный мозг', color: '#9c4139', rough: 0.5, wet: 0.5, bump: 0.6, pattern: P.glandular },
-  { key: 'cartilage', name: 'Хрящ', color: '#ccd7d8', rough: 0.35, wet: 0.35, bump: 0.15, pattern: P.smooth, micro: 'chondrocytes' },
+  { key: 'cartilage', name: 'Хрящ', color: '#d9dbd5', rough: 0.42, wet: 0.45, bump: 0.15, pattern: P.smooth, micro: 'chondrocytes', vary: { to: '#c5c6c1', size: 0.012, amount: 0.4 } },
   { key: 'disc', name: 'Межпозвонковый диск', color: '#d3d3c4', rough: 0.4, wet: 0.3, bump: 0.2, pattern: P.fibers },
   { key: 'tooth', name: 'Зубная эмаль', color: '#f3eee0', rough: 0.15, wet: 0.4, bump: 0.05, pattern: P.enamel },
 
   // ── muscle ──
-  { key: 'muscle', name: 'Мышечная ткань', color: '#7a3731', rough: 0.4, wet: 0.5, bump: 0.6, pattern: P.fibers, micro: 'muscle_fibers', vary: { to: '#a55a50', size: 0.012, amount: 0.24 } },
-  { key: 'diaphragm', name: 'Диафрагма', color: '#87403a', rough: 0.4, wet: 0.5, bump: 0.5, pattern: P.fibers, micro: 'muscle_fibers', vary: { to: '#ae6358', size: 0.012, amount: 0.24 } },
+  { key: 'muscle', name: 'Мышечная ткань', color: '#7a3731', rough: 0.5, wet: 0.33, bump: 0.6, pattern: P.fibers, micro: 'muscle_fibers', vary: { to: '#a55a50', size: 0.012, amount: 0.24 } },
+  { key: 'diaphragm', name: 'Диафрагма', color: '#87403a', rough: 0.5, wet: 0.33, bump: 0.5, pattern: P.fibers, micro: 'muscle_fibers', vary: { to: '#ae6358', size: 0.012, amount: 0.24 } },
   { key: 'tendon', name: 'Сухожилие', color: '#c9bda6', rough: 0.35, wet: 0.3, bump: 0.3, pattern: P.fibers },
 
   // ── heart / vessels ──
   { key: 'myocardium', name: 'Миокард', color: '#76352f', rough: 0.35, wet: 0.6, bump: 0.5, pattern: P.fibers, micro: 'cardiomyocytes', vary: { to: '#a0574d', size: 0.010, amount: 0.24 } },
   { key: 'epicardial_fat', name: 'Эпикардиальная жировая ткань', color: '#e2c486', rough: 0.4, wet: 0.5, bump: 0.5, pattern: P.glandular, vary: { to: '#cf9f5f', size: 0.007, amount: 0.45 } },
-  { key: 'endocardium', name: 'Эндокард', color: '#a94e48', rough: 0.2, wet: 0.9, bump: 0.35, pattern: P.mucosa, micro: 'rbc', vary: { to: '#8d3835', size: 0.009, amount: 0.35 } },
+  { key: 'endocardium', name: 'Эндокард', color: '#a94e48', rough: 0.2, wet: 0.9, bump: 0.3, pattern: P.mucosa, micro: 'rbc', vary: { to: '#8d3835', size: 0.009, amount: 0.35 } },
   // right atrium and ventricle: venous blood (the atlas colour convention, between the left heart and vein_lumen)
-  { key: 'endocardium_venous', name: 'Эндокард правых отделов сердца', color: '#8c5350', rough: 0.2, wet: 0.9, bump: 0.35, pattern: P.mucosa, micro: 'rbc', vary: { to: '#754340', size: 0.009, amount: 0.35 } },
+  { key: 'endocardium_venous', name: 'Эндокард правых отделов сердца', color: '#8c5350', rough: 0.2, wet: 0.9, bump: 0.3, pattern: P.mucosa, micro: 'rbc', vary: { to: '#754340', size: 0.009, amount: 0.35 } },
   { key: 'artery', name: 'Стенка артерии', color: '#97403a', rough: 0.3, wet: 0.6, bump: 0.15, pattern: P.smooth, vary: { to: '#a9564c', size: 0.014, amount: 0.35 } },
-  { key: 'artery_lumen', name: 'Внутренняя оболочка артерии', color: '#a2535a', rough: 0.18, wet: 0.95, bump: 0.2, pattern: P.mucosa, micro: 'rbc' },
+  { key: 'artery_lumen', name: 'Внутренняя оболочка артерии', color: '#a2535a', rough: 0.18, wet: 0.95, bump: 0.2, pattern: P.mucosa, micro: 'rbc', vary: { to: '#86414d', size: 0.007, amount: 0.3 } },
   { key: 'vein', name: 'Стенка вены', color: '#4c5870', rough: 0.3, wet: 0.6, bump: 0.15, pattern: P.smooth, vary: { to: '#5e6a80', size: 0.014, amount: 0.4 } },
-  { key: 'vein_lumen', name: 'Внутренняя оболочка вены', color: '#7a5058', rough: 0.2, wet: 0.9, bump: 0.2, pattern: P.mucosa, micro: 'rbc' },
+  { key: 'vein_lumen', name: 'Внутренняя оболочка вены', color: '#7a5058', rough: 0.2, wet: 0.9, bump: 0.2, pattern: P.mucosa, micro: 'rbc', vary: { to: '#63404e', size: 0.007, amount: 0.3 } },
   { key: 'valve', name: 'Клапан', color: '#e9dccd', rough: 0.3, wet: 0.6, bump: 0.1, pattern: P.smooth },
 
   // ── organs ──

@@ -11,7 +11,8 @@
  * every other stage) · write. Stages other than duct/tubes/write are independent (run them in parallel).
  * GEN_DIR (default: <tmpdir>/lymph-gen) holds one JSON per stage.
  * Stage 'airway' (alone) refits only the nodes around the trachea and the bronchi in the baked placed.ts
- * (after the airway moved; see stageAirway).
+ * (after the airway moved; see stageAirway). Stage 'collectors' (alone) gives the baked collectors of the limbs
+ * their smooth ends and radii (sweepEnd).
  *
  * Rules (genlib.ts Room): every surface point of a node, the thymus, a trunk away from its attached ends
  * and the duct wall keeps ≥ CLEARANCE (1.5 mm) from the structures of other modules, the lumens and the
@@ -34,7 +35,7 @@ import { LIMBS, CLEARANCE } from '../../landmarks';
 import { thyroidGland } from '../respiratory/trachea';
 import {
   buildWorld, Room, worldWithout, bestIn, ellRoom, type World, type Ell, fitNode, ellObstacle, tubeObstacle, snake, resample, routeTube, ellSurface, ellDist,
-  add, sub, mul, dot, cross, norm, dist, lerp, mx, r4, perpOf, spline, polyLength,
+  add, sub, mul, dot, cross, norm, dist, lerp, mx, r4, perpOf, spline, polyLength, len,
 } from './genlib';
 import type { PlacedNode, PlacedTube, PlacedEll } from './placed';
 import { THYMUS_K } from './build';
@@ -583,16 +584,16 @@ async function stageTubes(): Promise<{ tubes: PlacedTube[] }> {
       [add(LIMBS.ankle, [-0.008, 0.030, 0.034]), add(lerp(LIMBS.ankle, LIMBS.knee, 0.5), [-0.016, 0, 0.034]), add(LIMBS.knee, [-0.020, 0.0, 0.036]), add(lerp(LIMBS.knee, LIMBS.hip, 0.5), [-0.022, 0, 0.060]), add(lerp(LIMBS.knee, LIMBS.hip, 0.88), [-0.010, 0, 0.068])],
     ];
     const collect = (guide: V3[], ends: PlacedNode[], kind: string) => {
-      // centre 4.6 mm under the skin surface: the 0.7 mm vessel (beads +20 %) reaches 0.25 mm into the
-      // 4 mm skin shell (unseen from outside) and stays ≥ 0.35 mm above the muscles (5.8 mm deep)
+      // centre 4.6 mm under the skin surface: the 0.7 mm vessel reaches 0.1 mm into the 4 mm skin shell
+      // (unseen from outside) and stays ≥ 0.5 mm above the muscles (5.8 mm deep)
       const P = subcutaneous(W, guide.map(f), 0.0046);
       if (!ends.length) return;
       const last = P[P.length - 1];
       const n = ends.reduce((a, b) => (dist(b.c, last) < dist(a.c, last) ? b : a));
       // the end: from the fascia down to the node through the room
       const t = routeTube(R, [last, nodeExit(n, last)], 0.0007, 0.0005, { attachA: 0.004, attachB: 0.0015, iters: 20 });
-      const pts = [...P.slice(0, -1), ...t.pts];
-      tubes.push({ l: 'lym_superficial_vessels', pts, r: pts.map(() => 0.0007), beads: 0.2 });
+      const pts = sweepEnd(R, [...P.slice(0, -1), ...t.pts], n);
+      tubes.push({ l: 'lym_superficial_vessels', pts, r: collectorRadii(pts) });
       log(`  collector ${kind} ${s > 0 ? 'L' : 'R'}: ${(polyLength(pts) * 100).toFixed(0)} cm, deep end worst ${mm(t.worst)} mm`);
     };
     for (const g of arms) collect(g, ax, 'arm');
@@ -600,6 +601,114 @@ async function stageTubes(): Promise<{ tubes: PlacedTube[] }> {
   }
   log(`tubes: ${tubes.length}, ${R.evals} evaluations`);
   return { tubes };
+}
+
+/** Radii of a collector: it gathers from a point at the wrist or the ankle and widens up the limb. */
+function collectorRadii(pts: V3[]): number[] {
+  let s = 0;
+  return pts.map((p, i) => {
+    if (i) s += dist(p, pts[i - 1]);
+    return 0.0002 + 0.0003 * Math.min(1, s / 0.04) + 0.0002 * Math.min(1, s / 0.3);
+  });
+}
+
+/** Largest turn of a polyline (rad per m, over ±`k` of its steps). */
+function sharpest(P: V3[], k = 2): number {
+  let m = 0;
+  for (let i = k; i < P.length - k; i++) {
+    const a = sub(P[i], P[i - k]), b = sub(P[i + k], P[i]);
+    m = Math.max(m, (2 * Math.acos(Math.min(1, dot(norm(a), norm(b))))) / (len(a) + len(b)));
+  }
+  return m;
+}
+
+/** The point under p at the depth of the collectors (centre 4.6 mm under the skin). */
+function onFascia(p: V3): V3 {
+  const H = WORLD!.hull!, h = 0.0005;
+  const d = (q: V3) => evalD(H, q[0], q[1], q[2]);
+  for (let i = 0; i < 4; i++) {
+    const g = [0, 1, 2].map((k) => {
+      const a = [...p] as V3, b = [...p] as V3;
+      a[k] += h; b[k] -= h;
+      return (d(a) - d(b)) / (2 * h);
+    }) as V3;
+    p = sub(p, mul(g, (d(p) + 0.0046) / Math.max(0.2, dot(g, g))));
+  }
+  return p;
+}
+
+const bezier = (a: V3, m: V3, c: V3, b: V3): V3[] => Array.from({ length: 41 }, (_, j) => {
+  const t = j / 40, u = 1 - t;
+  return add(add(mul(a, u * u * u), mul(m, 3 * u * u * t)), add(mul(c, 3 * u * t * t), mul(b, t * t * t)));
+});
+
+/**
+ * The last centimetres of a collector: it leaves the fascia and dives to its node in one wide bend (it used to go
+ * on to the last guide point and turn there at a right angle). First a curve from 5–14 cm before the end straight
+ * to the node; where muscles stand in the way (the upper arm), the old way in, with the turn made before it, on
+ * the fascia. Both relaxed through the room; the first one bent wider than 25 mm wins, otherwise the widest.
+ */
+function sweepEnd(R: Room, P: V3[], n: PlacedNode): V3[] {
+  const own = (p: V3) => ellDist(n, p) < 0.003;
+  let best: { pts: V3[]; k: number; worst: number } | null = null;
+  /** From P[i] on: `flat` (on the fascia), then `line`; the line up to P[i] stays. */
+  const attempt = (i: number, flat: V3[], line: V3[]): void => {
+    const start = resample(P.slice(i - 6, i + 1), 0.003), f = flat.length ? resample(flat, 0.003).slice(1) : [];
+    let Q = [...start, ...f, ...resample(line, 0.003).slice(1)];
+    for (let it = 0; it < 60; it++) {
+      const N = Q.map((p) => [...p] as V3);
+      for (let j = start.length; j < Q.length - 1; j++) {
+        // (a thin plate: the bend spreads out)
+        for (let k = 0; k < 3; k++) {
+          if (j === Q.length - 2) N[j][k] += 0.4 * ((Q[j - 1][k] + Q[j + 1][k]) / 2 - Q[j][k]);
+          else N[j][k] -= 0.12 * (Q[j - 2][k] - 4 * Q[j - 1][k] + 6 * Q[j][k] - 4 * Q[j + 1][k] + Q[j + 2][k]);
+        }
+        if (j < start.length + f.length - 2) { N[j] = onFascia(N[j]); continue; }
+        const d = own(Q[j]) ? 1 : R.at(Q[j]) - 0.0009;
+        if (d < 0) { const g = R.grad(Q[j]); N[j] = add(N[j], mul(g, Math.min(0.0008, -d) / Math.max(0.3, len(g)))); }
+      }
+      Q = N;
+    }
+    const worst = Math.min(...resample(Q, 0.001).filter((p) => !own(p)).map((p) => R.at(p) - 0.0007));
+    Q = resample(Q, 0.002);
+    const k = sharpest(Q);
+    // (on the fascia the centre has 0.6 mm to the skin shell: collect)
+    if (worst >= -0.0002 && (!best || k < best.k)) best = { pts: [...P.slice(0, i - 6), ...Q], k, worst };
+  };
+  const wide = () => !!best && (best as { k: number }).k < 1 / 0.025;
+  const before = (i: number, cut: number) => { for (let s = 0; i > 7 && s < cut; i--) s += dist(P[i], P[i - 1]); return i; };
+  const along = (i: number) => norm(sub(P[i], P[i - 3]));
+  for (const cut of [0.05, 0.08, 0.11, 0.14]) for (const h of [0.3, 0.5, 0.8]) {
+    if (wide()) break;
+    const i = before(P.length - 1, cut), m = add(P[i], mul(along(i), h * dist(P[i], n.c))), b = nodeExit(n, m);
+    attempt(i, [], bezier(P[i], m, lerp(b, m, 0.25), b));
+  }
+  const off = P.findIndex((p, i) => i > P.length / 2 && evalD(WORLD!.hull!, p[0], p[1], p[2]) < -0.0056);
+  if (off > 0) for (const at of [off - 1, off + 1]) for (const cut of [0.11, 0.14]) for (const [h, g] of [[0.35, 0.55], [0.55, 0.35]]) {
+    if (wide()) break;
+    const i = before(at, cut), L = dist(P[i], P[at]), into = norm(sub(P[Math.min(P.length - 1, at + 6)], P[at]));
+    attempt(i, bezier(P[i], add(P[i], mul(along(i), h * L)), sub(P[at], mul(into, g * L)), P[at]).map(onFascia), P.slice(at));
+  }
+  const b = best as { pts: V3[]; k: number; worst: number } | null;
+  if (!b) { log('  ✗ no smooth end'); return P; }
+  log(`    end: bend radius ${mm(1 / b.k)} mm, worst ${mm(b.worst)} mm`);
+  return b.pts;
+}
+
+/** Stage 'collectors' (alone): reshape the superficial collectors baked in ./placed.ts (sweepEnd, collectorRadii). */
+async function stageCollectors(): Promise<void> {
+  const P = await import('./placed');
+  const R = new Room(await world());
+  for (const n of P.NODES) R.extra.push(ellObstacle(n, 0.0004));
+  const tubes = P.TUBES.map((t) => {
+    if (t.l !== 'lym_superficial_vessels') return t;
+    const e = t.pts[t.pts.length - 1];
+    const n = P.NODES.reduce((a, b) => (dist(b.c, e) < dist(a.c, e) ? b : a));
+    R.focus([Math.min(e[0], n.c[0]) - 0.12, e[1] - 0.18, e[2] - 0.12, Math.max(e[0], n.c[0]) + 0.12, e[1] + 0.12, e[2] + 0.12]);
+    const pts = sweepEnd(R, t.pts, n);
+    return { l: t.l, pts, r: collectorRadii(pts) };
+  });
+  writeFileSync(join(HERE, 'placed.ts'), placedSource({ duct: P.DUCT, cisterna: P.CISTERNA, valves: P.VALVES }, P.NODES, tubes, P.THYMUS));
 }
 
 // ───────────────────────────── airway nodes (in place) ─────────────────────────────
@@ -711,7 +820,7 @@ import type { V3 } from '../../../sdf/types';
 /** Ellipsoid: centre, semi-axes along a, b and a×b (unit vectors). */
 export interface PlacedEll { c: V3; r: V3; a: V3; b: V3 }
 export interface PlacedNode extends PlacedEll { l: string }
-export interface PlacedTube { l: string; pts: V3[]; r: number[]; carve?: boolean; beads?: number }
+export interface PlacedTube { l: string; pts: V3[]; r: number[]; carve?: boolean }
 `);
   L.push(`export const DUCT: { pts: V3[]; r: number[]; l: string[] } = {`);
   L.push(`  pts: [${(d?.duct.pts ?? []).map(v3s).join(', ')}],`);
@@ -720,7 +829,7 @@ export interface PlacedTube { l: string; pts: V3[]; r: number[]; carve?: boolean
   L.push(`export const CISTERNA: { pts: V3[]; r: number[] } = { pts: [${(d?.cisterna.pts ?? []).map(v3s).join(', ')}], r: ${arr(d?.cisterna.r ?? [])} };`);
   L.push(`export const VALVES: { c: V3; t: V3; u: V3; r: number }[] = [\n${(d?.valves ?? []).map((v) => `  { c: ${v3s(v.c)}, t: ${v3s(v.t)}, u: ${v3s(v.u)}, r: ${r4(v.r)} },`).join('\n')}\n];`);
   L.push(`export const NODES: PlacedNode[] = [\n${nodes.map((n) => `  { l: '${n.l}', ${ellS(n)} },`).join('\n')}\n];`);
-  L.push(`export const TUBES: PlacedTube[] = [\n${tubes.map((t) => `  { l: '${t.l}', pts: [${t.pts.map(v3s).join(', ')}], r: ${arr(t.r)}${t.carve ? ', carve: true' : ''}${t.beads ? `, beads: ${t.beads}` : ''} },`).join('\n')}\n];`);
+  L.push(`export const TUBES: PlacedTube[] = [\n${tubes.map((t) => `  { l: '${t.l}', pts: [${t.pts.map(v3s).join(', ')}], r: ${arr(t.r)}${t.carve ? ', carve: true' : ''} },`).join('\n')}\n];`);
   L.push(`export const THYMUS: PlacedEll[] = [\n${thymus.map((e) => `  { ${ellS(e)} },`).join('\n')}\n];\n`);
   return L.join('\n');
 }
@@ -736,6 +845,7 @@ for (const st of stages) {
   else if (st === 'tubes') save('tubes', await stageTubes());
   else if (st === 'write') stageWrite();
   else if (st === 'airway') await stageAirway();
+  else if (st === 'collectors') await stageCollectors();
   else if (REGIONS[st]) save(st, await stageNodes(st));
   else throw new Error(`unknown stage ${st}`);
   log(`stage ${st}: ${((Date.now() - t0) / 1000).toFixed(0)} s`);

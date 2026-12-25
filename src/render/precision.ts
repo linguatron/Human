@@ -228,11 +228,123 @@ export function bakeNoiseSlice(): Uint8Array {
       out[o] = enc(v, 1);
       out[o + 1] = enc(gx, NOISE_G);
       out[o + 2] = enc(gy, NOISE_G);
-      out[o + 3] = 255;
     }
   }
+  const vessels = bakeVessels();
+  for (let i = 0; i < vessels.length; i++) out[i * 4 + 3] = vessels[i];
   noiseSlice = out;
   return out;
+}
+
+/** Trees of the vessel tile (bakeVessels) and the points of tissue they have to reach, stage by stage. */
+const VESSEL_ROOTS = 6, VESSEL_POINTS = [9 * 9, 21 * 21, 46 * 46];
+
+/**
+ * Vessels under a mucosa: branching trees on a torus (NOISE_SIZE², one byte per texel: how much blood shows),
+ * the alpha channel of the baked slice. Space colonisation (Runions et al. 2005, "Modeling and visualization of
+ * leaf venation patterns"): points of tissue pull the nearest vessel until it reaches them, sparse points first
+ * (branches), then denser ones (twigs); the calibres then add up from the twigs to the trunk (Murray). A trunk lies
+ * deeper: broad, soft and paler, and it surfaces gradually at its root. (A contour line of a noise is always a closed
+ * loop: that reads as a map, not as vessels.)
+ */
+export function bakeVessels(): Uint8Array {
+  const N = NOISE_SIZE, H = N / 2, STEP = 4, REACHED = 6;
+  let seed = 0;
+  const rnd = () => pcg3d(seed++, 77, 13)[0] / 4294967296;
+  const mod = (a: number) => ((a % N) + N) % N;
+  const wrap = (d: number) => (d > H ? d - N : d < -H ? d + N : d);
+  // vessel nodes (coordinates unwrapped along each tree)
+  const x: number[] = [], y: number[] = [], up: number[] = [];
+  // the points of the stage, one per cell of a jittered G × G grid (even, but not regular)
+  let G = 0, ax = new Float32Array(0), ay = ax, dist = ax, near = new Int32Array(0);
+  // a new node is the nearest one for some of the points within three cells
+  const pullBy = (n: number) => {
+    const mx = mod(x[n]), my = mod(y[n]), ci = Math.floor(mx * G / N), cj = Math.floor(my * G / N);
+    for (let j = cj - 3; j <= cj + 3; j++)
+      for (let i = ci - 3; i <= ci + 3; i++) {
+        const a = ((j + G) % G) * G + (i + G) % G;
+        const dx = wrap(ax[a] - mx), dy = wrap(ay[a] - my), d = dx * dx + dy * dy;
+        if (d < dist[a]) { dist[a] = d; near[a] = n; }
+      }
+  };
+  const add = (px: number, py: number, parent: number) => { x.push(px); y.push(py); up.push(parent); if (G) pullBy(x.length - 1); };
+  // each tree begins as a winding trunk (from a bare point the branches would radiate like a star); the roots are
+  // spread by the plastic ratio, the directions by the golden one
+  for (let i = 0; i < VESSEL_ROOTS; i++) {
+    let px = ((i * 0.7548777 + 0.1) % 1) * N, py = ((i * 0.5698403 + 0.2) % 1) * N, turn = 0;
+    add(px, py, -1);
+    for (let k = 0, m = 24 + 26 * rnd(); k < m; k++) {
+      turn = 0.93 * turn + 0.55 * (rnd() - 0.5);
+      const an = i * 2.4 + 0.4 + turn;
+      px += Math.cos(an) * STEP; py += Math.sin(an) * STEP;
+      add(px, py, x.length - 1);
+    }
+  }
+  for (const points of VESSEL_POINTS) {
+    G = Math.round(Math.sqrt(points));
+    const cell = N / G;
+    ax = new Float32Array(G * G); ay = new Float32Array(G * G);
+    for (let a = 0; a < G * G; a++) { ax[a] = (a % G + rnd()) * cell; ay[a] = (Math.floor(a / G) + rnd()) * cell; }
+    near = new Int32Array(G * G).fill(-1); dist = new Float32Array(G * G).fill(1e9);
+    for (let i = 0; i < x.length; i++) pullBy(i);
+    // (a point that already lies beside a vessel needs no branch of its own)
+    let alive = Array.from(ax.keys()).filter((a) => dist[a] > (0.45 * cell) ** 2);
+    for (let it = 0; it < 90 && alive.length; it++) {
+      const pull = new Map<number, [number, number]>();
+      for (const a of alive) {
+        if (near[a] < 0) continue;
+        const n = near[a], l = Math.sqrt(dist[a]) || 1, p = pull.get(n) ?? [0, 0];
+        p[0] += wrap(ax[a] - mod(x[n])) / l; p[1] += wrap(ay[a] - mod(y[n])) / l;
+        pull.set(n, p);
+      }
+      for (const [n, [dx, dy]] of pull) {
+        const an = Math.atan2(dy, dx) + (rnd() - 0.5) * 1.7;
+        add(x[n] + Math.cos(an) * STEP, y[n] + Math.sin(an) * STEP, n);
+      }
+      alive = alive.filter((a) => dist[a] > REACHED * REACHED);
+    }
+  }
+  // calibre: cubes add up (Murray's law; a little less steep, so trunks stand out); children come after parents
+  const n = x.length, flow = new Float32Array(n), first = new Int32Array(n).fill(-1), len = new Float32Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    flow[i] = Math.max(flow[i], 1);
+    const p = up[i];
+    if (p < 0) continue;
+    flow[p] += flow[i];
+    if (first[p] < 0 || flow[i] > flow[first[p]]) first[p] = i;
+  }
+  // the zigzag of the growth steps, smoothed along each vessel
+  for (let k = 0; k < 9; k++)
+    for (let i = 0; i < n; i++) {
+      const p = up[i], c = first[i];
+      if (p < 0 || c < 0) continue;
+      x[i] = 0.5 * x[i] + 0.25 * (x[p] + x[c]); y[i] = 0.5 * y[i] + 0.25 * (y[p] + y[c]);
+    }
+  // vessels wind: a swaying offset, the same for neighbours (sines of the tile, so its edges still meet)
+  for (let i = 0; i < n; i++) {
+    const a = (x[i] * 2 * Math.PI) / N, b = (y[i] * 2 * Math.PI) / N;
+    x[i] += 5 * Math.sin(5 * b + 2 * a + 1) + 3 * Math.sin(11 * b - 4 * a);
+    y[i] += 5 * Math.sin(6 * a - b + 2) + 3 * Math.sin(12 * a + 5 * b + 4);
+  }
+  const out = new Float32Array(N * N);
+  for (let i = 0; i < n; i++) {
+    const p = up[i];
+    if (p < 0) continue;
+    len[i] = len[p] + STEP;
+    const r = 0.36 * Math.pow(flow[i], 0.36), soft = 0.7 + 0.5 * r;
+    const ink = Math.min(1, 0.35 + 0.1 * flow[i]) * (1 - 0.5 * Math.min(1, r / 3.5)) * Math.min(1, len[i] / 70);
+    const R = r + soft, x0 = x[p], y0 = y[p], ex = x[i] - x0, ey = y[i] - y0, e2 = Math.max(ex * ex + ey * ey, 1e-6);
+    for (let v = Math.floor(Math.min(y0, y[i]) - R); v <= Math.max(y0, y[i]) + R; v++)
+      for (let u = Math.floor(Math.min(x0, x[i]) - R); u <= Math.max(x0, x[i]) + R; u++) {
+        const t = Math.max(0, Math.min(1, ((u + 0.5 - x0) * ex + (v + 0.5 - y0) * ey) / e2));
+        const d = Math.hypot(u + 0.5 - x0 - t * ex, v + 0.5 - y0 - t * ey);
+        let a = Math.max(0, Math.min(1, (R - d) / (2 * soft)));
+        a = a * a * (3 - 2 * a) * ink * 1.35;
+        const o = (((v % N) + N) % N) * N + (((u % N) + N) % N);
+        if (a > out[o]) out[o] = a;
+      }
+  }
+  return Uint8Array.from(out, (a) => Math.round(255 * Math.min(1, a)));
 }
 
 /** Triplanar weights of the baked noise for a unit normal (|n|⁴, small ones dropped, Σw² = 1). */

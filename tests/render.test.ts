@@ -5,7 +5,7 @@ import { patchTissueShader } from '../src/render/tissueShader';
 import * as TS from '../src/render/tissueShader';
 import { LIGHT_PATCH_OK, LIGHTS_PARS_SCALE_FREE, LIGHT_SOFT, ChunkPatcher, DEPTH_PULL_REL, DEPTH_PULL_VESSELS, VERTEX_DEPTH_PULL } from '../src/render/shaderUtil';
 import { Lighting, LIGHT } from '../src/render/lighting';
-import { bakeNoiseSlice, bandNoise, bandNoiseBaked, bandWeights2, bandWeights3, CAM_HI_GRID, detailLevel, noised, NOISE_G, NOISE_P, NOISE_R, NOISE_SIZE, NOISE_Z, sampleSlice, splitCoord, triplanarWeights, TRI_DROP } from '../src/render/precision';
+import { bakeNoiseSlice, bakeVessels, bandNoise, bandNoiseBaked, bandWeights2, bandWeights3, CAM_HI_GRID, detailLevel, noised, NOISE_G, NOISE_P, NOISE_R, NOISE_SIZE, NOISE_Z, sampleSlice, splitCoord, triplanarWeights, TRI_DROP } from '../src/render/precision';
 import { BRAIN_TISSUES } from '../src/anatomy/modules/nervous/brain';
 import { TISSUES, PATTERNS } from '../src/anatomy/tissues';
 import { lampLobeRoughness, PATTERN_MAX_FEATURE, TISSUE_FRAG_PARS } from '../src/render/tissueShader';
@@ -1460,6 +1460,41 @@ describe('baked relief noise (iteration 5: relief cost)', () => {
     expect(TS.TISSUE_FRAG_NORMAL).toContain('vec3 tsTw = ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz;');
     expect(TS.TISSUE_FRAG_NORMAL).toContain('float tsLod = max( log2( tsPx * exp2( tsLvl ) * TS_NOISE_R ) - 1.0, 0.0 );');
     expect(TS.TISSUE_FRAG_NORMAL).not.toContain('texelFetch');
+  });
+});
+
+describe('living mucosa: vessels, calm film, bounced light', () => {
+  it('the vessel tile: deterministic, thin trees on a pale ground, tileable, in the alpha of the baked slice', () => {
+    const v = bakeVessels(), t = bakeNoiseSlice(), N = NOISE_SIZE;
+    expect(v.length).toBe(N * N);
+    expect(bakeVessels()).toEqual(v);
+    let ink = 0, bare = 0, seam = 0, inner = 0;
+    for (let i = 0; i < v.length; i++) {
+      if (t[i * 4 + 3] !== v[i]) throw new Error(`alpha differs at ${i}`);
+      ink += v[i] / 255;
+      if (v[i] === 0) bare++;
+    }
+    expect(ink / v.length).toBeGreaterThan(0.03);
+    expect(ink / v.length).toBeLessThan(0.12);
+    expect(bare / v.length).toBeGreaterThan(0.6);
+    // the step across the seam is no larger than between neighbours inside
+    for (let j = 0; j < N; j++) { seam += Math.abs(v[j * N] - v[j * N + N - 1]); inner += Math.abs(v[j * N + 200] - v[j * N + 199]); }
+    expect(seam).toBeLessThan(2 * inner + 255);
+  });
+
+  it('the shader: vessels tint the colour only, the film has its own calm normal, the walls light each other', () => {
+    expect(TISSUE_FRAG_PARS).toContain('float tsVessels( vec3 local, vec3 nw, vec3 tw, float px )');
+    expect(TS.TISSUE_FRAG_NORMAL).toContain('tsVessels( tsLocal,');
+    // no vessels in the lining of the heart and the vessels: their relief lies at or below the gate
+    expect(TS.TISSUE_FRAG_NORMAL).toContain('smoothstep( 0.3, 0.42, vTsMat.z ) * tsVd');
+    for (const k of ['endocardium', 'endocardium_venous', 'artery_lumen', 'vein_lumen']) expect(TISSUES.find((x) => x.key === k)!.bump).toBeLessThanOrEqual(0.3);
+    expect(TS.TISSUE_FRAG_CLEARCOAT_NORMAL).toContain('tsFilmG');
+    // bounced light: from the lamp only, so it fades with the lamp and is compiled out of the studio set
+    expect(TS.TISSUE_FRAG_ENV_SPEC).toContain('#if TS_LIGHTS != 1 && NUM_SPOT_LIGHTS > 0 && ! defined( TISSUE_GLASS )');
+    const f = resolveIncludes((() => { const sh = physicalShader(); patchTissueShader(sh, {}); return sh.fragmentShader; })());
+    expect(f.indexOf('vec3 clearcoatRadiance =')).toBeGreaterThan(-1);
+    expect(f.indexOf('vec3 clearcoatRadiance =')).toBeLessThan(f.indexOf('clearcoatRadiance += '));
+    expect(f.indexOf('vec3 irradiance = ')).toBeLessThan(f.indexOf('irradiance += TS_BOUNCE'));
   });
 });
 

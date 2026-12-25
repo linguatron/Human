@@ -274,10 +274,12 @@ function thick(n: CNode, top: boolean, T: number, hull: CNode | null, growClip: 
     case 'union': case 'inter': {
       let changed = false;
       // a layer root clipped by an intersection (the scan's trims, anatomy/registry.ts ScanSpace.trims) keeps
-      // its root mode: inter(warp(root), clip) is thickened as the warp alone, the clip (no subtractions) as is
+      // its root mode: inter(warp(root), clip) is thickened as the warp alone, the clip (no subtractions) as is.
+      // inter(root, clip) too, growing inwards only (as below a warp): the clip ends it at the skin, and grown
+      // outwards in the skin band the loops of the bowel melted into one sheet at coarse levels
       const ch = o.ch.map((c) => {
-        const root = top && o.op === 'inter' && (c as COp).op === 'warp';
-        const t = root ? thick(c, true, T, hull, growClip, inset) : thick(c, false, T, hull, growClip);
+        const op = top && o.op === 'inter' ? (c as COp).op : null;
+        const t = op === 'warp' ? thick(c, true, T, hull, growClip, inset) : op === 'sub' ? thick(c, true, T, null, 0, inset) : thick(c, false, T, hull, growClip);
         if (t !== c) changed = true;
         return t;
       });

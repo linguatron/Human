@@ -34,6 +34,15 @@ export const METER = {
    */
   darkFrom: 1.4,
   darkKeep: 0.3,
+  /**
+   * … and pale tissue stays paler: the target rises by paleLift where the green channel has more than pale[0] of the
+   * strongest one (fully at pale[1]; not for what is grey, pale[2] to pale[3]: no tissue). Dimmed to the same brightness
+   * as everything else, the pale lining of the gut and the lymph turned to mud. By colour, not by the correction: the
+   * same view can settle at several (how much of it the reach has taken over depends on the way there). Green, as the
+   * plum lining of a vein has blue enough to pass for pale.
+   */
+  paleLift: 0.27,
+  pale: [0.51, 0.62, 0.82, 0.94] as [number, number, number, number],
   /** Exponent from the sRGB ratio to the exposure change (≈ display gamma, partially). */
   gain: 1.6,
   /**
@@ -119,6 +128,8 @@ export interface MeterSample {
   high: number;
   /** Share of clipped pixels (max channel ≥ 250). */
   clipped: number;
+  /** Paleness of the colours: green / strongest channel (METER.pale; not given: as a saturated colour). */
+  white?: number;
 }
 
 const hist = new Uint32Array(256);
@@ -127,19 +138,21 @@ const hist = new Uint32Array(256);
 export function meterStats(px: Uint8Array, count = px.length >> 2): MeterSample {
   if (!count) return { mean: METER.target, high: METER.highTarget, clipped: 0 };
   hist.fill(0);
-  let sum = 0, clipped = 0;
+  let sum = 0, clipped = 0, green = 0, top = 0;
   for (let i = 0; i < count; i++) {
     const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
     const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     const m = r > g ? (r > b ? r : b) : (g > b ? g : b);
     sum += m > 1.6 * y ? y + METER.vivid * (m - 1.6 * y) : y;
     hist[m]++;
+    top += m;
+    green += g;
     if (m >= 250) clipped++;
   }
   let acc = 0, high = 255;
   const q = 0.95 * count;
   for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= q) { high = v; break; } }
-  return { mean: sum / count, high, clipped: clipped / count };
+  return { mean: sum / count, high, clipped: clipped / count, white: green / Math.max(top, 1) };
 }
 
 function smoothstep01(x: number): number {
@@ -147,15 +160,18 @@ function smoothstep01(x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Mean brightness aimed for in a frame rendered with correction `c` (METER.darkFrom). */
-export function meterAim(c: number): number {
-  return METER.target * Math.pow(Math.max(c / METER.darkFrom, 1), -METER.darkKeep);
+/** Mean brightness aimed for in a frame of the paleness `white` rendered with correction `c` (METER.darkFrom, METER.pale). */
+export function meterAim(c: number, white = 0): number {
+  const [a, b, d, e] = METER.pale;
+  const pale = smoothstep01((white - a) / (b - a)) * (1 - smoothstep01((white - d) / (e - d)));
+  // (a high correction says dark tissue only where the colour does not say pale)
+  return METER.target * (1 + METER.paleLift * pale) * Math.pow(Math.max(c / METER.darkFrom, 1), -METER.darkKeep * (1 - pale));
 }
 
 /** Correction factor a frame measured with `s` asks for, given the correction it was rendered with. */
 export function meterTarget(s: MeterSample, correctionAtCapture: number): number {
   // brighten / darken towards the mean target, but never beyond what keeps the highlights in range
-  const byMean = Math.pow(meterAim(correctionAtCapture) / Math.max(s.mean, 1), METER.gain);
+  const byMean = Math.pow(meterAim(correctionAtCapture, s.white) / Math.max(s.mean, 1), METER.gain);
   const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
   // one measurement moves at most ~1 stop
   const ratio = Math.min(Math.max(Math.min(byMean, byHigh), 0.5), 2);
@@ -171,7 +187,7 @@ export function meterTarget(s: MeterSample, correctionAtCapture: number): number
  * it settles instead of pumping. The signal (−1…1) grows with the error beyond the band (METER.pushSpan).
  */
 export function meterPush(s: MeterSample, c: number): number {
-  const byMean = Math.pow(meterAim(c) / Math.max(s.mean, 1), METER.gain);
+  const byMean = Math.pow(meterAim(c, s.white) / Math.max(s.mean, 1), METER.gain);
   const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
   const span = Math.log(METER.pushSpan);
   if (byMean > 1.15 && (byHigh < byMean * 0.9 || c >= METER.max * 0.97)) return Math.min(1, Math.log(byMean / 1.15) / span);
@@ -339,6 +355,8 @@ export class ExposureMeter {
     if (p.gridW && this.decodeDepth) this.depth = depthStats(this.data, p.pixels * 4, p.gridW, p.gridH, this.decodeDepth);
     if (!this.active) return;
     this.last = meterStats(this.data, p.pixels);
+    // (through the see-through body the bones and the studio are pale, not the tissue)
+    if (this.xrayLast > 0) this.last.white = 0;
     this.goal = meterTarget(this.last, p.correction);
     this.push = meterPush(this.last, p.correction);
   }

@@ -12,7 +12,7 @@
  * Sub-files live in ./respiratory/.
  */
 import type { AnatomyModule, ModuleOutput, PathDef, Poi } from '../types';
-import type { V3 } from '../../sdf/types';
+import type { SdfNode, V3 } from '../../sdf/types';
 import * as S from '../../sdf/build';
 import { HEAD, AIRWAY } from '../landmarks';
 import { noseLumen, conchaeBones, NOSE } from './respiratory/nose';
@@ -23,7 +23,7 @@ import { lungLobes, diaphragm } from './respiratory/thorax';
 import { buildTree, branchNode, routeTo, sacCentre, type Branch } from './respiratory/bronchi';
 import { RESP_LABELS, RESP_TISSUES } from './respiratory/labels';
 import { frontalSinusLumen, frontalSinusPaths, frontalSinusPois, FRONTAL_SINUS_LABELS } from './respiratory/frontalSinus';
-import { add, mul, sub, norm, at } from './respiratory/util';
+import { add, mul, sub, dot, norm, at } from './respiratory/util';
 
 /** Pick the child leading to the deepest terminal (ties → more tips). */
 function deepest(kids: Branch[]): Branch {
@@ -62,13 +62,33 @@ function upperAirwayPath(): V3[] {
   ];
 }
 
+/** What lies under the mucosa in another layer (the bone of the nose, the windpipe) keeps this far behind it: on one surface it came through in patches (m). */
+const LINING_GAP = 0.0003;
+
+/**
+ * The trachea and the main bronchi as an organ of their own: with the skin hidden, the wall of the airway (body
+ * layer) is hidden with it and the cartilages stood in the neck as loose arcs. A tube inside that wall:
+ * 0.3 mm behind the mucosa (and lined like it: where coarse meshes of the two cross, nothing shows), 0.1 mm
+ * short of the outer face (thinner, its lining came through in dots). Its upper end is cut square inside the
+ * cricoid: the wider lumen of the larynx wore it to a ragged edge there.
+ */
+function windpipe(right: Branch, left: Branch): SdfNode {
+  const stem = (b: Branch) => branchNode({ ...b, kids: [], terminal: false });
+  const lumen = () => S.smooth(0.0018, tracheaLumen(), stem(right), stem(left));
+  const top = S.plane(mul(TRACHEA_DIR, -1), -(dot(TRACHEA.top, TRACHEA_DIR) + 0.002), { t: 'airway_wall', l: 'resp_trachea' });
+  return S.inter(S.subtract(S.tag(S.offset(lumen(), 0.0019), 'airway_wall'), S.tag(S.offset(lumen(), LINING_GAP), 'airway_mucosa')), top);
+}
+
 export const respiratoryModule: AnatomyModule = {
   id: 'respiratory',
   name: 'Дыхательная система',
   build(): ModuleOutput {
     const tree = buildTree();
     const lower = S.smooth(0.0018, tracheaLumen(), branchNode(tree.right), branchNode(tree.left));
-    const airway = S.smooth(0.003, noseLumen(), pharynxLumen(), larynxLumen(), lower);
+    const nose = noseLumen();
+    const airway = S.smooth(0.003, nose, pharynxLumen(), larynxLumen(), lower);
+    // the bare skull shows bone in the nasal cavity, not the lining
+    const boneNode = S.smooth(0.003, S.tag(S.offset(nose, LINING_GAP), 'bone'), pharynxLumen(), larynxLumen(), lower);
 
     const lobes = lungLobes();
 
@@ -182,7 +202,7 @@ export const respiratoryModule: AnatomyModule = {
     return {
       lumens: [{
         id: 'airway', name: 'Дыхательные пути', node: airway,
-        wall: 0.002, wallLayer: 'body', wallTissue: 'airway_wall', clipToHull: true,
+        wall: 0.002, wallLayer: 'body', wallTissue: 'airway_wall', clipToHull: true, boneNode,
       }, frontalSinusLumen()],
       solids: [
         { layer: 'skeleton', node: S.union(larynxCartilages(), trachealCartilages(), conchaeBones()) },
@@ -191,6 +211,7 @@ export const respiratoryModule: AnatomyModule = {
         { layer: 'organs', node: S.union(...lobes.map((l) => l.node)) },
         { layer: 'organs', node: diaphragm() },
         { layer: 'organs', node: thyroidGland() },
+        { layer: 'organs', node: windpipe(tree.right, tree.left) },
       ],
       labels: [...RESP_LABELS, ...FRONTAL_SINUS_LABELS],
       tissues: RESP_TISSUES,

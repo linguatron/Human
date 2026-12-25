@@ -10,7 +10,9 @@
  *   flags   hex: bits 0–5 = the first six layers in LAYERS order (1 = visible), bit 6 = x-ray,
  *           bit 7 = muscles DIFFER from the skin ('body', bit 0). Links made before the muscles layer
  *           have no bit 7: the muscles follow the skin (hidden wherever the skin was hidden, so a
- *           link that showed the organs still shows them).
+ *           link that showed the organs still shows them),
+ *           bit 8 = the gut DIFFERS from the organs (bit 2): set only then, so the flags of every other view
+ *           are those of the links made before the gut layer.
  */
 import { LAYERS, type LayerId } from '../anatomy/types';
 import type { V3 } from '../sdf/types';
@@ -109,21 +111,24 @@ function sig3(v: number): string {
 const HASH_LAYERS = LAYERS.slice(0, 6);
 const XRAY_BIT = 1 << 6;
 const MUSCLES_XOR_BIT = 1 << 7;
+const GUT_XOR_BIT = 1 << 8;
 
 export function layerFlags(layers: Record<LayerId, boolean>, xray: boolean): number {
   let f = 0;
   HASH_LAYERS.forEach((l, i) => { if (layers[l]) f |= 1 << i; });
   if (xray) f |= XRAY_BIT;
   if (!!layers.muscles !== !!layers.body) f |= MUSCLES_XOR_BIT;
+  if (!!layers.gut !== !!layers.organs) f |= GUT_XOR_BIT;
   return f;
 }
 
-/** Layers and x-ray of hash flags (see the header; any 8-bit value is valid). */
+/** Layers and x-ray of hash flags (see the header; any 9-bit value is valid). */
 export function flagLayers(flags: number): { layers: Record<LayerId, boolean>; xray: boolean } {
   const layers = {} as Record<LayerId, boolean>;
   for (const l of LAYERS) layers[l] = true;
   HASH_LAYERS.forEach((l, i) => { layers[l] = (flags & (1 << i)) !== 0; });
   layers.muscles = layers.body !== ((flags & MUSCLES_XOR_BIT) !== 0);
+  layers.gut = layers.organs !== ((flags & GUT_XOR_BIT) !== 0);
   return { layers, xray: (flags & XRAY_BIT) !== 0 };
 }
 
@@ -158,8 +163,8 @@ export function decodeViewHash(hash: string | null | undefined): SavedView | nul
   if (f.length !== 7) return null;
   const n = f.slice(0, 6).map(num);
   if (n.some((x) => x === null)) return null;
-  if (!/^[0-9a-f]{1,2}$/i.test(f[6])) return null;
-  const { layers, xray } = flagLayers(parseInt(f[6], 16) & 0xff);
+  if (!/^1?[0-9a-f]{1,2}$/i.test(f[6])) return null;
+  const { layers, xray } = flagLayers(parseInt(f[6], 16));
   const [x, y, z, yaw, pitch, scale] = n as number[];
   if (!(scale > 0)) return null;
   return normalizeView({ pos: [x, y, z], yaw, pitch, scale, layers, xray });
@@ -196,6 +201,7 @@ export function parseView(o: unknown): SavedView | null {
   for (const l of LAYERS) layers[l] = typeof L[l] === 'boolean' ? (L[l] as boolean) : true;
   // bookmarks saved before the muscles layer: the muscles follow the skin (see the hash header)
   if (typeof L.muscles !== 'boolean') layers.muscles = layers.body;
+  if (typeof L.gut !== 'boolean') layers.gut = layers.organs;
   return normalizeView({ pos: [p[0], p[1], p[2]], yaw: v.yaw, pitch: v.pitch, scale: v.scale, layers, xray: v.xray === true });
 }
 

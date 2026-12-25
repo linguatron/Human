@@ -106,7 +106,7 @@ describe('muscles layer: saved settings', () => {
     store.set('hv-settings', JSON.stringify({ quality: 'medium', layers: six }));
     let s = new AppState();
     s.load();
-    expect(s.layers).toEqual({ ...six, muscles: false });
+    expect(s.layers).toEqual({ ...six, muscles: false, gut: false });
     store.set('hv-settings', JSON.stringify({ quality: 'medium', layers: { ...six, body: true } }));
     s = new AppState();
     s.load();
@@ -151,7 +151,7 @@ describe('muscles layer: X-ray', () => {
     const A = {
       layers: {
         body: layer('body', body), skeleton: layer('skeleton', null), organs: layer('organs', null), vessels: layer('vessels', null),
-        nervous: layer('nervous', null), glass: layer('glass', null, false), muscles: layer('muscles', muscle),
+        nervous: layer('nervous', null), glass: layer('glass', null, false), muscles: layer('muscles', muscle), gut: layer('gut', null),
       },
       hull: C(hull), hullGeo: C(hull), lumens: null, lumenSystems: [], tissues: [], tissueChannels: new Float32Array(0),
       tissuePatterns: new Uint8Array(0),

@@ -58,7 +58,7 @@ export const HOTKEY_ORDER = [
 
 /** Layers of a point that does not ask for others: everything visible. */
 const DEFAULT_LAYERS: Required<NonNullable<Poi['layers']>> = {
-  body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true, muscles: true,
+  body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true, muscles: true, gut: true,
 };
 
 /**
@@ -68,6 +68,12 @@ const DEFAULT_LAYERS: Required<NonNullable<Poi['layers']>> = {
 function musclesFollowSkin(layers: Poi['layers']): Poi['layers'] {
   if (!layers || layers.body !== false || layers.muscles !== undefined) return layers;
   return { ...layers, muscles: false };
+}
+
+/** The stomach and the bowels are organs: a point that says nothing of them shows or hides them with the organs. */
+function gutFollowsOrgans(layers: Poi['layers']): Poi['layers'] {
+  if (!layers || layers.organs === undefined || layers.gut !== undefined) return layers;
+  return { ...layers, gut: layers.organs };
 }
 
 /**
@@ -80,7 +86,7 @@ function musclesFollowSkin(layers: Poi['layers']): Poi['layers'] {
 export function assignHotkeys(pois: Poi[]): Poi[] {
   const out = pois.map((p) => ({
     ...p,
-    layers: { ...DEFAULT_LAYERS, ...musclesFollowSkin(p.layers) },
+    layers: { ...DEFAULT_LAYERS, ...gutFollowsOrgans(musclesFollowSkin(p.layers)) },
     xray: p.xray ?? false,
     hotkey: undefined as number | undefined,
   }));

@@ -23,7 +23,7 @@
  * split that keeps the lattice exact at micrometre scale.
  */
 import { Vector3 } from 'three';
-import { bindLightUniforms, ChunkPatcher, LAMP_SPEC, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, VERTEX_DEPTH_PULL, VERTEX_DEPTH_PULL_PARS, wrapDirectionalDirect, wrapLightDirect } from './shaderUtil';
+import { bindLightUniforms, ChunkPatcher, HAZE_FRAG, LAMP_SPEC, LIGHTS_BEGIN_SETS, LIGHTS_MAPS_SETS, LIGHTS_PARS_SCALE_FREE, patchVertexLogDepth, VERTEX_DEPTH_PULL, VERTEX_DEPTH_PULL_PARS, wrapDirectionalDirect, wrapLightDirect } from './shaderUtil';
 import { BAND_SKIP, NOISE_G, NOISE_P, NOISE_R, TRI_DROP, TRI_OFFSETS } from './precision';
 import { CAVITY_FRAG_APPLY, CAVITY_FRAG_DIRECT, CAVITY_FRAG_PARS, CAVITY_UNIFORMS, CAVITY_VERT_MAIN, CAVITY_VERT_PARS } from './cavity';
 // physiology animation (src/physio): vertex displacement d(p, t), uniform-branched (off: free)
@@ -116,7 +116,7 @@ export const PATTERN_MAX_FEATURE: readonly number[] = [
   0.012,  // smooth: gentle unevenness only
   0.002,  // skin: furrow network ~1–2 mm, pores ~0.1–0.2 mm
   0.012,  // mucosa: soft folds
-  0.003,  // bone: vascular foramina / pits
+  0.0012, // bone: vascular pores (from 40 cm it is smooth)
   0.009,  // fibres: fascicles (seen from a metre away as well)
   0.004,  // brain: fine cortical texture (gyri are geometry)
   0.006,  // glandular: lobules (liver ~1–2 mm, lung ~1 cm)
@@ -236,7 +236,12 @@ vec4 tsBandC( float lvl, vec3 c, vec3 tw, float lod ) {
 // field (three texel fetches; coordinates in two ring charts), triplanar weights in the fibre frame, and
 // how much faster than the world the cross-fibre coordinates change (a fan near its apex, a ring near
 // its axis): bands too fine in fibre coordinates fade out like the world bands below ~2-5 px, finer mip.
-void tsFibreRelief( float lf, float lfr, float px, float lmax, float wf, vec3 nw, inout float h, inout vec3 g ) {
+void tsFibreRelief( float lf, float lfr, float px, float lmax, float wf, vec3 nw, inout float h, inout vec3 g, inout float bun ) {
+  // from afar finer bands than those of the other patterns (the fascicles are long: they still read as streaks)
+  float ls = lf + lfr;
+  ls += 1.25 * ( 1.0 - smoothstep( lmax - 0.5, lmax + 2.0, ls ) );
+  lf = floor( ls );
+  lfr = ls - lf;
   float dl = floor( vTsFibId * ( 1.0 / 65536.0 ) );
   int lo = int( vTsFibId - dl * 65536.0 + 0.5 );
   float wb = dl > 0.5 ? clamp( vTsMat.w, 0.0, 1.0 ) : 0.0;
@@ -255,6 +260,19 @@ void tsFibreRelief( float lf, float lfr, float px, float lmax, float wf, vec3 nw
     tw = max( tw / max( tw.x + tw.y + tw.z, 1e-12 ) - ${TRI_DROP.toFixed(3)}, 0.0 );
     tw *= inversesqrt( max( dot( tw, tw ), 1e-12 ) );
     k *= inversesqrt( dot( k, k ) );
+    // bundles of a fixed size (~2 cm, ~1 cm), darker in the furrows between them: the way a muscle runs, seen from a metre
+    for ( int b = 6; b < 8; b ++ ) {
+      float lvl = float( b );
+      float a = w * wf * smoothstep( 2.0, 4.5, exp2( - lvl ) / ( px * jm ) );
+      if ( a < 1e-3 ) continue;
+      float lod = max( log2( px * exp2( lvl ) * TS_NOISE_R ) - 0.5, 0.0 ) + log2( jm );
+      vec4 m = vec4( 0.0 );
+      if ( k.x > 0.0 ) m += k.x * tsBandC( lvl, c, tw, lod );
+      if ( k.y > 0.0 ) m += k.y * tsBandC( lvl, c2, tw, lod );
+      m *= 1.5 * a;
+      bun += 0.22 * m.x - 0.16 * a * pow( 1.0 - min( abs( m.x ), 1.0 ), 8.0 );
+      g += 0.16 * ( m.y * j0 + m.z * j1 + m.w * j2 );
+    }
     for ( int b = 0; b < TS_BANDS; b ++ ) {
 #if TS_BANDS >= 3
       float t = float( b - 1 ) - lfr;
@@ -343,14 +361,21 @@ uniform vec4 uTsBackF;
 // window weights below .x are skipped, between .x and .y faded (see BAND_SKIP in precision.ts)
 const vec2 TS_WFADE = vec2( ${BAND_SKIP[0].toFixed(3)}, ${BAND_SKIP[1].toFixed(3)} );
 
+// waves of the wet film on a mucosa (slope per slope of the coarsest noise band)
+const float TS_FILM_WAVE = 0.036;
+
+// share of the light on the walls around that reaches a wall again
+const float TS_BOUNCE = 0.12;
+
 // baked relief noise: a tileable 2D slice of the 3D gradient noise (precision.ts bakeNoiseSlice),
-// rgb = value, d/du, d/dv (encoded), REPEAT, mipmapped; sampled in three axis-aligned projections
+// rgb = value, d/du, d/dv (encoded), a = vessels (tsVessels), REPEAT, mipmapped; sampled in three axis-aligned projections
 uniform sampler2D uTsNoise;
 uniform float uTsMottle;
 #define TS_NOISE_MASK ${NOISE_P - 1}
 const float TS_NOISE_INV_P = ${(1 / NOISE_P).toFixed(8)};
 const float TS_NOISE_G = ${NOISE_G.toFixed(1)};
 const float TS_NOISE_R = ${NOISE_R.toFixed(1)};
+const float TS_NOISE_TEXELS = ${(NOISE_P * NOISE_R).toFixed(1)};
 
 vec3 tsSlice( vec2 uv, float lod ) {
   vec3 s = textureLod( uTsNoise, uv, lod ).xyz * 2.0 - 1.0;
@@ -387,10 +412,41 @@ vec4 tsRidge( vec4 n, float p ) {
   return vec4( ap * a, - p * ap * s * n.yzw );
 }
 
+// the same with a rounded crest: no crease in the normal along the zero set (wet tissue, brain, glands)
+vec4 tsRidgeSoft( vec4 n, float p ) {
+  float r = sqrt( n.x * n.x + 0.0484 );
+  float a = 1.0 - min( r, 1.0 );
+  float ap = pow( a, p - 1.0 );
+  return vec4( ap * a, - p * ap * ( n.x / r ) * n.yzw );
+}
+
 // smoothstep( e0, e1, n ). Returns (h, dh).
 vec4 tsStep( vec4 n, float e0, float e1 ) {
   float t = clamp( ( n.x - e0 ) / ( e1 - e0 ), 0.0, 1.0 );
   return vec4( t * t * ( 3.0 - 2.0 * t ), ( 6.0 * t * ( 1.0 - t ) / ( e1 - e0 ) ) * n.yzw );
+}
+
+// Vessels under a mucosa (0..1: how much blood shows): the tile of branching trees in the noise's alpha
+// (precision.ts bakeVessels), 1/16 m wide and, as the camera comes closer, 1/64, 1/256 ... m: the trunks of one size
+// give way to a finer tree of their own. px: world size of a pixel, tw as in tsBand.
+float tsVessels( vec3 local, vec3 nw, vec3 tw, float px ) {
+  float k = max( - 0.5 * log2( px * TS_NOISE_TEXELS * 16.0 ), 0.0 );
+  float k0 = floor( k ), f = k - k0, v = 0.0;
+  for ( int i = 0; i < 2; i ++ ) {
+    float w = min( 2.0 * ( i == 0 ? 1.0 - f : f ), 1.0 );
+    if ( w < 0.01 ) continue;
+    float kk = k0 + float( i );
+    float fr = exp2( 4.0 + 2.0 * min( kk, 9.0 ) );
+    vec3 p = fract( uTsCamHi * fr ) + local * fr + kk * vec3( 0.37, 0.71, 0.13 );
+    float lod = max( log2( px * fr * TS_NOISE_TEXELS ) - 0.5, 0.0 );
+    // (the two sides of a projection differ: the body is symmetric, its vessels are not)
+    vec3 t = tw * tw, s = vec3( 0.0 ), sd = 0.31 * step( 0.0, nw );
+    if ( t.x > 0.0 ) s.x = textureLod( uTsNoise, p.yz + sd.x, lod ).a;
+    if ( t.y > 0.0 ) s.y = textureLod( uTsNoise, p.zx + 0.43 + sd.y, lod ).a;
+    if ( t.z > 0.0 ) s.z = textureLod( uTsNoise, p.xy + 0.79 + sd.z, lod ).a;
+    v = max( v, w * dot( t, s ) );
+  }
+  return v;
 }
 
 ${FIBER_GLSL}
@@ -572,6 +628,23 @@ radiance *= uTsLampSpec.z;
 clearcoatRadiance *= uTsLampSpec.z;
 #endif
 #endif
+#if TS_LIGHTS != 1 && NUM_SPOT_LIGHTS > 0 && ! defined( TISSUE_GLASS )
+{
+  // Light thrown back by the walls around: they are lit as the lamp would light a wall here, no nearer than the
+  // nearest one (uTsReach.x). A face turned away from the bright tissue near the lens gets less of it (or folds and
+  // rings lose their form). Without it the shade is brown-black, and a wet wall seen along a tube, too steep for the
+  // lamp's highlight, mirrors nothing. (None inside an eyeball; the teeth stay white.)
+  float tsBd = max( length( geometryPosition ), uTsReach.x );
+  vec3 tsWl = spotLights[ 0 ].color / max( tsBd * tsBd + uTsLightSoft, 1e-24 ) * min( uTsEyeLc0.w, uTsEyeLc1.w ) * ( 1.0 - vTsPatB.w )
+    * mix( vec3( 0.62, 0.22, 0.17 ), diffuseColor.rgb, 0.6 );
+  irradiance += TS_BOUNCE * tsWl * mix( 0.25, 1.0, smoothstep( 0.0, 0.8, dot( geometryNormal, geometryViewDir ) ) );
+#ifdef USE_CLEARCOAT
+  // the flatter the view, the farther down the tube lies the wall that the film mirrors
+  float tsBv = saturate( dot( geometryClearcoatNormal, geometryViewDir ) );
+  clearcoatRadiance += tsWl / ( 1.0 + 2.0 * uTsReach.x / ( tsBd * max( tsBv, 0.02 ) ) );
+#endif
+}
+#endif
 `;
 
 /** Roughness from aMat.x, a bit lower when wet. Replaces roughnessmap_fragment. */
@@ -580,10 +653,20 @@ float tsWet = saturate( vTsMat.y ) * ( gl_FrontFacing ? 1.0 : 0.35 );
 // aMat missing (default attribute 0,0,0,1) -> neutral roughness instead of a mirror
 float tsRough = vTsMat.x > 0.0 ? vTsMat.x : 0.6;
 float roughnessFactor = clamp( tsRough * ( 1.0 - 0.3 * tsWet ), 0.04, 1.0 );
+// mucosa and papillae: the tissue only shines softly, the sharp light belongs to the film on it (its normal and
+// roughness: below). Not inside an eyeball (uTsEyeLc*.w, eyeLook.ts): the retina keeps its own look.
+float tsFilm = ( vTsPatA.y + vTsPatB.z ) * min( uTsEyeLc0.w, uTsEyeLc1.w );
+roughnessFactor = mix( roughnessFactor, max( roughnessFactor, 0.45 ), tsFilm );
 `;
 
 /** Procedural relief → perturbed normal + cavity/vessel albedo modulation. After normal_fragment_maps. */
 export const TISSUE_FRAG_NORMAL = /* glsl */ `
+#ifndef TS_SKIN
+// relief of the wet film: the slope of the coarsest band alone (view space)
+vec3 tsFilmG = vec3( 0.0 );
+#else
+float tsFilm = 0.0;
+#endif
 {
   vec3 tsLocal = uTsCamLo + vTsRel;
   float tsDist = max( length( vTsRel ), 1e-9 );
@@ -627,10 +710,15 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
   float tsLfr = tsLvl0 - tsLf;
   vec3 tsG = vec3( 0.0 );
   float tsH = 0.0;
-  float tsV = 0.0;
   float tsFh = 0.0;
-  // the noise of the next coarser band: where the capillaries of a band run thick, thin or not at all
-  float tsPrev = 0.3;
+  float tsPit = 0.0;
+  float tsBun = 0.0;
+#ifndef TS_SKIN
+  vec3 tsGc = vec3( 0.0 );
+  // the pores of a bone cluster: many here, none a few centimetres on
+  float tsPor = 0.0;
+  if ( wBone > 1e-3 ) tsPor = smoothstep( - 0.25, 0.35, tsBand( 5.0, ivec3( 0 ), tsLocal, tsTw, max( log2( tsPx * 32.0 * TS_NOISE_R ), 0.0 ) ).x * 1.5 );
+#endif
   if ( tsAmp > 1e-4 ) {
     for ( int tsK = 0; tsK < TS_BANDS; tsK ++ ) {
 #if TS_BANDS >= 3
@@ -645,9 +733,11 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
       tsLvl = clamp( tsLvl, - 20.0, 26.0 );
       // a band at the edge of the window adds next to nothing: fade it out below TS_WFADE.y and skip
       // it below TS_WFADE.x (~40 % of the fragments evaluate one band less; amplitude dip < 8 %)
+      float tsSk = smoothstep( TS_WFADE.x, TS_WFADE.y, tsW );
       tsW *= smoothstep( TS_WFADE.x, TS_WFADE.y, tsW );
       // ridges / steps are sharper than the base noise: keep >= ~2-5 px per feature (no sparkle)
-      tsW *= smoothstep( 2.0, 5.0, exp2( - tsLvl ) / tsPx );
+      float tsAa = smoothstep( 2.0, 5.0, exp2( - tsLvl ) / tsPx );
+      tsW *= tsAa;
       if ( tsW < 1e-3 ) continue;
       float tsEnv = smoothstep( tsLmax - 1.25, tsLmax + 0.5, tsLvl );
       // mip level of the baked noise: texels per pixel at this band (biased sharp; the band is faded
@@ -666,31 +756,35 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
             vec4 tsB = tsBand( tsLvl, ivec3( - 2, 0, 0 ), tsLocal, tsTw, tsLod ) * 1.5;
             tsS += wSkin * ( - 0.13 * uTsSkinPat.x * tsRidge( tsA, 10.0 ) - 0.13 * uTsSkinPat.x * tsRidge( tsB, 10.0 ) - 0.45 * uTsSkinPat.y * tsStep( tsN, 0.6, 0.95 ) + 0.06 * tsN );
           }
-          // mucosa: soft rounded folds
-          if ( wMuc > 1e-3 ) tsS += wMuc * ( 0.27 * tsN + 0.10 * tsRidge( tsN, 2.0 ) );
-          // bone: small pits / pores in a slightly uneven surface
-          if ( wBone > 1e-3 ) tsS += wBone * ( - 0.55 * tsStep( tsN, 0.4, 0.78 ) + 0.12 * tsN );
+          // mucosa: soft rounded folds (flatter where vessels show, see tsVg below: they make the picture there)
+          if ( wMuc > 1e-3 ) tsS += wMuc * mix( 1.43, 1.0, smoothstep( 0.3, 0.42, vTsMat.z ) ) * ( 0.19 * tsN + 0.07 * tsRidgeSoft( tsN, 2.0 ) );
+#ifndef TS_SKIN
+          // bone: small round pores, darker inside, in a slightly uneven surface
+          if ( wBone > 1e-3 ) {
+            vec4 tsP = tsStep( tsN, 0.55, 0.95 );
+            tsS += wBone * ( vec4( - 0.32 * tsP.x, - 0.64 * tsP.yzw ) * tsP.x * tsPor + 0.12 * tsN );
+            tsPit += tsW * tsEnv * wBone * tsPor * tsP.x;
+          }
+#endif
           // brain: fine soft granular texture
-          if ( wBrain > 1e-3 ) tsS += wBrain * ( 0.26 * tsN - 0.14 * tsRidge( tsN, 3.0 ) );
+          if ( wBrain > 1e-3 ) tsS += wBrain * ( 0.26 * tsN - 0.14 * tsRidgeSoft( tsN, 3.0 ) );
           // glandular: lobules separated by thin septa
           // (mostly a matter of colour: under the capsule the surface is smooth, or its highlights show a net of worms)
-          if ( wGland > 1e-3 ) tsS += wGland * ( vec4( - 0.16, vec3( - 0.03 ) ) * tsRidge( tsN, 5.0 ) + 0.11 * tsN );
+          if ( wGland > 1e-3 ) tsS += wGland * ( vec4( - 0.16, vec3( - 0.03 ) ) * tsRidgeSoft( tsN, 5.0 ) + 0.11 * tsN );
           // papillae, villi: a dense velvety nap
           if ( wPap > 1e-3 ) tsS += wPap * ( 0.20 * tsStep( tsN, - 0.5, 0.7 ) + 0.10 * tsN );
           // enamel: very soft waves
           if ( wEnam > 1e-3 ) tsS += wEnam * ( 0.05 * tsN );
           tsS *= tsEnv;
           tsH += tsW * tsS.x;
-          // capillaries under wet mucosa: the zero set of the noise, only along the vessels of the coarser band and
-          // tapering away from them, so twigs leave branches (every band whole: a contour map, not vessels)
-          float tsVk = 1.0 - smoothstep( 0.04, 0.42, abs( tsPrev ) );
-          if ( tsVk > 0.0 && wMuc + wPap > 1e-3 )
-            tsV += tsW * tsEnv * tsVk * pow( 1.0 - min( abs( tsN.x ), 1.0 ), mix( 44.0, 16.0, tsVk ) ) * ( wMuc + wPap );
         }
         // faint generic unevenness at sizes the pattern does not have
         tsS += ( 1.0 - tsEnv ) * wIso * 0.06 * tsN;
         tsG += tsW * tsS.yzw;
-        tsPrev = tsN.x;
+#ifndef TS_SKIN
+        // (its two lowest bands crossfade linearly: the window's own weight of the coarsest one falls to zero)
+        if ( tsK < 2 ) tsGc += tsSk * tsAa * ( tsK == 0 ? 1.0 - tsLfr : tsLfr ) * tsN.yzw;
+#endif
       }
 #ifdef TS_FIBERS
       if ( wFib > 1e-3 && ! tsFib ) {
@@ -707,35 +801,51 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
 #ifdef TS_FIBERS
     // fibres along the muscle-fibre field of the surface (aFiber; FIBER_GLSL tsFibreRelief)
     if ( tsFib && wFib > 1e-3 )
-      tsFibreRelief( tsLf, tsLfr, tsPx, tsLmax, wFib, normalize( ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz ), tsFh, tsG );
+      tsFibreRelief( tsLf, tsLfr, tsPx, tsLmax, wFib, normalize( ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz ), tsFh, tsG, tsBun );
 #endif
     vec3 tsGv = mat3( viewMatrix ) * tsG;
     vec3 tsNb = normal - tsAmp * ( tsGv - dot( tsGv, normal ) * normal );
     float tsL = dot( tsNb, tsNb );
     if ( tsL > 1e-12 ) normal = tsNb * inversesqrt( tsL );
-    // pores / furrows / pits read darker, papillae lighter; mucosal capillaries (none in the lining of a vessel)
+#ifndef TS_SKIN
+    // (the film of a rough wall is no rougher)
+    tsFilmG = TS_FILM_WAVE * ( mat3( viewMatrix ) * tsGc );
+    diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.58, 0.45, 0.32 ), saturate( 0.8 * tsPit ) );
+#endif
+    // pores / furrows / pits read darker, papillae lighter
     diffuseColor.rgb *= clamp( 1.0 + 0.8 * saturate( vTsMat.z ) * ( tsH + tsFh ), 0.55, 1.25 );
+    diffuseColor.rgb *= clamp( 1.0 + tsBun, 0.6, 1.3 );
     // red muscle between paler sheets of connective tissue: the bundles differ in colour, not only in relief
     float tsRed = saturate( 1.0 - 1.6 * diffuseColor.g / max( diffuseColor.r, 1e-4 ) );
     diffuseColor.rgb *= max( vec3( 1.0 ) + tsRed * tsFh * vec3( 1.1, 3.6, 3.2 ), 0.3 );
-    diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.62, 0.22, 0.25 ), clamp( tsV, 0.0, 1.0 ) * 0.42 * smoothstep( 0.2, 0.42, vTsMat.z ) );
   }
+#ifndef TS_SKIN
+  // the fine relief of a mucosa shades itself at a flat angle: dark edges between folds and rings, without the grain
+  // (little on the smooth linings of the heart and the gums, none in a vessel)
+  diffuseColor.rgb *= 1.0 - 0.5 * smoothstep( 0.2, 0.45, vTsMat.z ) * tsFilm * ( 1.0 - smoothstep( 0.0, 0.6, abs( dot( nonPerturbedNormal, normalize( vViewPosition ) ) ) ) );
+#endif
 #if ! defined( TISSUE_GLASS ) && ! defined( TS_SKIN )
   {
     // living tissue is never one colour: blood-filled and paler patches, twice the size of the pattern's largest
     // feature, gone where they would be smaller than a few pixels
     float tsMl = floor( tsLmax + 0.5 ) - 1.0;
     float tsMk = smoothstep( 3.0, 9.0, exp2( - tsMl ) / tsPx );
+    float tsVd = 1.0;
     if ( tsMk > 0.0 ) {
       float tsM = tsBand( tsMl, ivec3( 0 ), tsLocal, tsTw, max( log2( tsPx * exp2( tsMl ) * TS_NOISE_R ), 0.0 ) ).x * 1.5 * tsMk * uTsMottle;
       tsM *= 1.0 - 0.6 * ( wBone + wEnam + wFib );
       diffuseColor.rgb *= vec3( 1.0 ) + tsM * vec3( 0.13, 0.26, 0.22 );
+      tsVd = clamp( 0.8 + 1.4 * tsM, 0.25, 1.0 );
       // the connective-tissue sheet over a muscle or an organ: thin milky patches, denser at grazing view
       float tsFas = ( 1.0 - wBone - wEnam - wMuc - wPap ) * uTsMottle * ( 1.0 - tsBloodless( diffuseColor.rgb ) );
       float tsNv = 1.0 - saturate( abs( dot( nonPerturbedNormal, normalize( vViewPosition ) ) ) );
       float tsLum = dot( diffuseColor.rgb, vec3( 0.3, 0.55, 0.15 ) );
       diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 1.25, 0.95, 0.86 ) * ( 0.09 + tsLum ), saturate( tsFas * tsMk * ( 0.10 + 0.13 * tsM + 0.35 * tsNv * tsNv ) ) );
     }
+    // vessels shining through a mucosa, more in some places than in others: a matter of colour only (none in the
+    // lining of a vessel or of the heart: their relief is too low; none on the back of the tongue, rougher than the gut)
+    float tsVg = tsFilm * ( 1.0 - vTsPatB.z * ( 0.35 + 0.65 * smoothstep( 0.31, 0.34, vTsMat.x ) ) ) * 0.88 * smoothstep( 0.3, 0.42, vTsMat.z ) * tsVd;
+    if ( tsVg > 0.0 ) diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.70, 0.29, 0.31 ), tsVg * tsVessels( tsLocal, ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz, tsTw, tsPx ) );
   }
 #endif
 }
@@ -744,8 +854,12 @@ export const TISSUE_FRAG_NORMAL = /* glsl */ `
 /** The wet film is smoother than the tissue under it but follows the big folds. */
 export const TISSUE_FRAG_CLEARCOAT_NORMAL = /* glsl */ `
 #ifdef USE_CLEARCOAT
-  // (on mucosa the film ripples more than the tissue: many small glints along the folds)
-  clearcoatNormal = normalize( nonPerturbedNormal + ( normal - nonPerturbedNormal ) * ( 0.8 + 0.8 * ( vTsPatA.y + vTsPatB.z ) ) );
+  clearcoatNormal = normalize( nonPerturbedNormal + ( normal - nonPerturbedNormal ) * ( 0.8 + 0.8 * ( vTsPatA.y + vTsPatB.z - tsFilm ) ) );
+#ifndef TS_SKIN
+  // on mucosa the film fills the fine relief and only sways with the coarsest: one soft highlight per fold (rippling
+  // with the tissue it broke into hundreds of shards, crumpled foil)
+  clearcoatNormal = normalize( mix( clearcoatNormal, normalize( nonPerturbedNormal - ( tsFilmG - dot( tsFilmG, nonPerturbedNormal ) * nonPerturbedNormal ) ), tsFilm ) );
+#endif
 #endif
 `;
 
@@ -764,8 +878,11 @@ export const TISSUE_FRAG_MATERIAL = /* glsl */ `
 #endif
 }
 #ifdef USE_CLEARCOAT
+  // (tissue under water mirrors little of its own: both glosses together made a milky veil round every highlight)
+  material.specularColor *= 1.0 - 0.6 * tsFilm;
+  material.specularF90 *= 1.0 - 0.6 * tsFilm;
   material.clearcoat = saturate( tsWet * uTsCoat );
-  material.clearcoatRoughness = min( max( mix( 0.4, 0.12, tsWet ), 0.045 ) + geometryRoughness, 1.0 );
+  material.clearcoatRoughness = min( max( mix( 0.4, mix( 0.12, 0.10, tsFilm ), tsWet ), 0.045 ) + geometryRoughness, 1.0 );
 #endif
 `;
 
@@ -798,9 +915,16 @@ ${CAVITY_FRAG_APPLY}
 #ifdef TISSUE_XRAY
 {
   float tsXf = 1.0 - saturate( abs( dot( nonPerturbedNormal, geometryViewDir ) ) );
+#ifdef TS_SKIN
+  // clean blue glass with a glowing contour: its own light, not the albedo's (cloth and hair were dark patches)
+  tsXf *= tsXf * tsXf;
+  outgoingLight = mix( outgoingLight, vec3( 0.30, 0.70, 1.25 ) * ( 0.10 + 2.4 * tsXf ) + 0.05 * dot( outgoingLight, vec3( 0.2126, 0.7152, 0.0722 ) ), uTsXray );
+  diffuseColor.a = mix( diffuseColor.a, 0.05 + 0.85 * tsXf, uTsXray );
+#else
   tsXf *= tsXf;
   outgoingLight = mix( outgoingLight, outgoingLight * 0.55 + uTsXrayRim * tsXf, uTsXray );
   diffuseColor.a = mix( diffuseColor.a, 0.07 + 0.55 * tsXf, uTsXray );
+#endif
 }
 #endif
 #ifdef TISSUE_GLASS
@@ -876,6 +1000,7 @@ export function patchTissueShader(shader: ShaderLike, uniforms: Record<string, {
   f.before('lights_fragment_end', TISSUE_FRAG_ENV_SPEC);
   f.after('lights_fragment_end', CAVITY_FRAG_DIRECT);
   f.before('opaque_fragment', TISSUE_FRAG_ALPHA);
+  f.after('fog_fragment', HAZE_FRAG);
   patchVertexLogDepth(v, f, VERTEX_DEPTH_PULL);
 
   shader.vertexShader = v.src;

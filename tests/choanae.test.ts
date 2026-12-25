@@ -165,9 +165,10 @@ describe('choanae', () => {
       }
     // lower half of the frame: across each choana's lower half, from the free edge of the vomer to the
     // medial pterygoid plate, bone wherever the choana is not (no open corners under the airway wall)
+    // (the bone starts 0.3 mm behind the mucosa: respiratory.ts LINING_GAP)
     for (const s of [1, -1])
       for (let y = 1.5895; y <= CHOANA.c[1] - 0.004; y += 0.0007)
         for (let x = 0; x <= 0.0145; x += 0.0003)
-          if (!lum(s * x, y, ZM)) expect(isBone(s * x, y, ZM), `frame at x ${mm(s * x)} y ${y.toFixed(4)}`).toBe(true);
+          if (![-0.0004, 0, 0.0004].some((d) => lum(s * x + d, y, ZM) || lum(s * x, y + d, ZM))) expect(isBone(s * x, y, ZM), `frame at x ${mm(s * x)} y ${y.toFixed(4)}`).toBe(true);
   }, 60_000);
 });

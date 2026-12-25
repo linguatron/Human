@@ -5,12 +5,13 @@
  * Systems: 'aorta' (2 mm wall), 'arteries' (1.4 mm), 'arteries_small' (1.1 mm), 'veins' (1.1 mm),
  * 'pulm_art' (1.5 mm), 'pulm_veins' (1.1 mm).
  */
-import type { V3 } from '../../../sdf/types';
-import { add, sub, mul, norm, len, lerp, catmullRom, catmullRomRadii } from '../../../sdf/math';
+import type { SdfNode, V3 } from '../../../sdf/types';
+import * as S from '../../../sdf/build';
+import { add, sub, mul, norm, len, lerp, dot, catmullRom, catmullRomRadii } from '../../../sdf/math';
 import { LIMBS, VESSELS, VERTEBRAE, mx } from '../../landmarks';
-import { type Vessel, type LumenSys, perp, closestOnPolyline, tangentAt, forkArms, vesselSamples } from './geom';
+import { type Vessel, type LumenSys, perp, alongPolyline, closestOnPolyline, tangentAt, forkArms, vesselSamples } from './geom';
 import { PT_PTS, PT_RADII, PV, PVn, SVC_IN, IVC_IN, PV_IN } from './heart';
-import { ribPath } from '../skeleton/thorax';
+import { ribPath, cartilagePath } from '../skeleton/thorax';
 import { vertFrame } from '../skeleton/spine';
 
 const LINING: Record<LumenSys, string> = {
@@ -41,6 +42,8 @@ export interface VesselBuild {
   vessels: Vessel[];
   /** Dense aorta centreline (for paths / POIs). */
   aortaLine: V3[];
+  /** Solid ends of vessels whose lumen stops short (intercostalTails). */
+  tails: SdfNode[];
 }
 
 // ───────────────────────────── aorta ─────────────────────────────
@@ -260,6 +263,46 @@ function intercostals(): Vessel[] {
     }
   }
   return out;
+}
+
+/** Length of the solid end of an intercostal artery, its bend into the cartilage, its tip radius, the wall of its lumen (cardio.ts SYSTEMS), m. */
+const TAIL = { len: 0.034, bend: 0.018, tip: 0.0003, wall: 0.0011 };
+/** … of the 6th, which would run on in front of the heart and read as a branch of its coronary artery. */
+const TAIL_6 = 0.018;
+
+/**
+ * The lumens of the intercostal arteries stop at the front ends of the ribs, where they stood in the open chest as cut
+ * rods. A solid cone carries each on in its groove, along the rest of the rib and its cartilage, and lets it run out.
+ * Ending at the joint it leaves in the direction of the artery and bends in: the corner between rib and cartilage showed as a broken line.
+ */
+function intercostalTails(arteries: Vessel[]): SdfNode[] {
+  return arteries.map((v) => {
+    const s = v.id.endsWith('_l') ? 1 : -1, n = parseInt(v.id.slice(2));
+    const end = v.pts[v.pts.length - 1], r = v.r[v.r.length - 1] + TAIL.wall, whole = n === 6 ? TAIL_6 : TAIL.len;
+    const D = [...catmullRom(ribPath(n, s), 4), ...catmullRom(cartilagePath(n, s), 4).slice(1)];
+    // keep the artery's offset from the rib it ends at
+    const from = closestOnPolyline(D, end), off = sub(end, from.p), along = tangentAt(D, Math.min(from.i, D.length - 2));
+    const pts: V3[] = [end];
+    let L = 0;
+    for (let i = from.i + 1; i < D.length && L < whole; i++) {
+      const p = add(D[i], off), q = pts[pts.length - 1], d = len(sub(p, q));
+      if (d < 0.003 || dot(sub(D[i], from.p), along) <= 0) continue;
+      pts.push(L + d > whole ? lerp(q, p, (whole - L) / d) : p);
+      L += d;
+    }
+    // (the 11th rib ends free: on in the abdominal wall)
+    const k = pts.length - 1;
+    if (L < 0.7 * whole) pts.push(add(pts[k], mul(k ? norm(sub(pts[k], pts[k - 1])) : along, 0.7 * whole - L)));
+    let line = Array.from({ length: 18 }, (_, i) => alongPolyline(pts, i / 17)), b = Math.min(17, Math.round((17 * TAIL.bend) / whole));
+    const out = norm(sub(end, v.pts[v.pts.length - 2])), c = add(end, mul(out, 0.45 * len(sub(line[b], end))));
+    // (from the 7th on the artery stops short of the joint: there the cone keeps to the groove)
+    if (n < 7) for (let i = 1; i < b; i++) line[i] = lerp(lerp(end, c, i / b), lerp(c, line[b], i / b), i / b);
+    // (the corner between rib and cartilage, and the joint of the bend with the groove)
+    for (let k = 0; k < 8; k++) line = line.map((p, i) => (i > 1 && i < 17 ? lerp(p, lerp(line[i - 1], line[i + 1], 0.5), 0.5) : p));
+    let l = 0;
+    const R = line.map((p, i) => { if (i) l += len(sub(p, line[i - 1])); return l; }).map((x) => r + (TAIL.tip - r) * (x / l));
+    return S.tube(line, R, { t: 'artery', l: v.l });
+  });
 }
 
 /**
@@ -621,5 +664,6 @@ export function buildVessels(): VesselBuild {
   // the flown aorta ends at the split point of its division (the common iliac arteries start at the
   // carina level of their arms)
   const fork = aoFork();
-  return { vessels, aortaLine: [...AORTA_LINE.slice(0, fork.last + 1), fork.s] };
+  const tails = intercostalTails(vessels.filter((v) => /^ic\d+_[lr]$/.test(v.id)));
+  return { vessels, tails, aortaLine: [...AORTA_LINE.slice(0, fork.last + 1), fork.s] };
 }

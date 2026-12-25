@@ -35,6 +35,20 @@ describe('view links', () => {
     expect(encodeViewHash(view({ pos: [-0.0000001, 2, 0] }))).toContain('#v=0,2,0,');
   });
 
+  it('the bowels hidden alone take a third digit; every other view keeps the flags it had before the gut layer', () => {
+    const flags = (v: SavedView) => encodeViewHash(v).split(',')[6];
+    expect(flags(view())).toBe('3f');
+    expect(flags(view({ layers: { ...ALL, organs: false, gut: false } }))).toBe('3b');
+    expect(flags(view({ layers: { ...ALL, gut: false } }))).toBe('13f');
+    expect(decodeViewHash(encodeViewHash(view({ layers: { ...ALL, gut: false } })))!.layers).toEqual({ ...ALL, gut: false });
+    // old links: the bowels follow the organs
+    expect(decodeViewHash('#v=0,1,0,0,0,0.1,3b')!.layers).toEqual({ ...ALL, organs: false, gut: false });
+    expect(decodeViewHash('#v=0,1,0,0,0,0.1,be')!.layers).toEqual({ ...ALL, body: false });
+    // … and so do old bookmarks
+    const { gut: _, ...old } = { ...ALL, organs: false };
+    expect(parseView({ ...view(), layers: old })!.layers.gut).toBe(false);
+  });
+
   it('finds v= among other hash parameters and builds full links', () => {
     const h = encodeViewHash(view());
     expect(decodeViewHash(`#debug=1&${h.slice(1)}&x=2`)).not.toBeNull();
@@ -58,7 +72,7 @@ describe('view links', () => {
       undefined, null, '', '#', '#v', '#v=', '#x=1', '#v=1,2,3', '#v=1,2,3,4,5,6,7,8', '#v=1,2,3,4,5,6',
       '#v=NaN,1,0,0,0,0.1,3f', '#v=Infinity,1,0,0,0,0.1,3f', '#v=1e999,1,0,0,0,0.1,3f', '#v=0x10,1,0,0,0,0.1,3f',
       '#v=,1,0,0,0,0.1,3f', '#v= 1,1,0,0,0,0.1,3f', '#v=1,1,0,0,0,0,3f', '#v=1,1,0,0,0,-0.1,3f', '#v=1,1,0,0,0,0.1,zz',
-      '#v=1,1,0,0,0,0.1,', '#v=1,1,0,0,0,0.1,1ff', '#v=%E0%A4%A,1,0,0,0,0.1,3f', '#v=<script>alert(1)</script>',
+      '#v=1,1,0,0,0,0.1,', '#v=1,1,0,0,0,0.1,2ff', '#v=1,1,0,0,0,0.1,0ff', '#v=1,1,0,0,0,0.1,11ff', '#v=%E0%A4%A,1,0,0,0,0.1,3f', '#v=<script>alert(1)</script>',
       '#v=1,1,0,0,0,0.1,3f' + ','.repeat(500), '#v=' + '1'.repeat(300), '#v=__proto__,constructor,0,0,0,0.1,3f',
       '#v=1,1,0,0,0,0.1,3f\u0000', '#v=1;alert(1),1,0,0,0,0.1,3f', '#v=1,1,0,0,0,1e-3e5,3f', '#v=--1,1,0,0,0,0.1,3f',
     ];

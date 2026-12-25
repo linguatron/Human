@@ -7,7 +7,7 @@ import { MODULES } from '../anatomy/modules';
 import { buildAnatomy, type Anatomy, type ScanSpace } from '../anatomy/registry';
 import { AnatomyRuntime } from '../anatomy/runtime';
 import type { LayerId, Poi } from '../anatomy/types';
-import { LAYERS, layerShown } from '../anatomy/types';
+import { LAYERS, UNLISTED, layerShown } from '../anatomy/types';
 import { AppState, QUALITY, type QualityId, type Region } from './state';
 import { Probe, type ProbeAnswer, type ProbeQuery } from './probe';
 import { AimSelector, sameAim } from '../ui/aim';
@@ -17,7 +17,7 @@ import { Lighting } from '../render/lighting';
 import type { V3 } from '../sdf/types';
 import { openAheadMarch } from '../render/openAhead';
 import { Motes } from '../render/motes';
-import { FACE_BOX, LodManager } from '../meshing/LodManager';
+import { FACE_BOX, LIMB_BOXES, LodManager } from '../meshing/LodManager';
 import { FlyControls, type Pose } from '../controls/FlyControls';
 import { HOLD_READY } from '../controls/Teleporter';
 import { MicroSystem } from '../micro/MicroSystem';
@@ -43,6 +43,10 @@ import { evalD } from '../sdf/evalScalar';
 
 /** «Где я» / «в прицеле» probe period (s) and main-thread slice while the probe worker starts (ms). */
 const PROBE_PERIOD = 0.15;
+/** The quiz surveys the body in the background once the scene has stood complete this long (s): opening it then costs no wait. */
+const QUIZ_AHEAD = 3;
+/** The living motion stops by itself where frames come slower than `fps` for `hold` s with the scene complete (unless the player chose it). */
+const PHYSIO_GUARD = { fps: 32, hold: 5 } as const;
 const PROBE_SLICE_MS = 0.35;
 /** A teleport waits this long at most for a view that is still coarse (s); before the first surfaces of the session are built, longer. */
 const HOLD_COARSE = 10;
@@ -94,6 +98,11 @@ export class App {
   private fpsAcc = 0;
   private fpsFrames = 0;
   private fps = 60;
+  /** Seconds of slow frames with the living motion on, and the guard switching it off (PHYSIO_GUARD). */
+  private slowFor = 0;
+  private guarding = false;
+  /** Seconds of a complete scene left before the quiz prepares its questions ahead (0: only when it is opened). */
+  private quizAhead = 0;
   private hudTimer = 0;
   private regionTimer = 0;
   /** The look ahead for the lamp in progress, and where it started. */
@@ -158,6 +167,7 @@ export class App {
     // the mesher workers with the grid (sdf/gridLoad.ts): wait for it before they start
     if (scan) await gridLipsReady();
     this.lod = new LodManager({ scene: this.scene, anatomy: this.anatomy, materials: this.materials, quality: this.state.quality });
+    this.lod.limbBoxes = scan ? LIMB_BOXES.map((b) => scanBox(scan, b)) : LIMB_BOXES;
     if (scan) {
       this.lod.skinWindows = scanWindows(scan);
       this.lod.faceBox = scanBox(scan, FACE_BOX);
@@ -219,6 +229,7 @@ export class App {
     const linked = this.tours.applyInitialView();
     const scripted = new URLSearchParams(location.search).has('devtool');
     const title = !linked && !scripted;
+    if (!scripted && (navigator.hardwareConcurrency || 4) >= 6) this.quizAhead = QUIZ_AHEAD;
 
     window.addEventListener('resize', () => this.resize());
     this.resize();
@@ -436,7 +447,7 @@ export class App {
         break;
     }
     if (key === 'narration' && !s.narration) this.narration.stop();
-    if (key === 'physio') { physio.setEnabled(s.physio); if (!s.physio) s.physioInfo = null; }
+    if (key === 'physio') { physio.setEnabled(s.physio); if (!s.physio) s.physioInfo = null; if (!this.guarding) s.physioChosen = true; }
     if (key === 'physioSpeed') physio.setSpeed(s.physioSpeed);
     if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp', 'narration', 'stats', 'physio', 'physioSpeed'].includes(key)) s.save();
   }
@@ -489,7 +500,7 @@ export class App {
       const n = Number(m[1]);
       if (e.shiftKey) {
         const layer = LAYERS[n - 1];
-        if (layer) { s.setLayer(layer, !s.layers[layer]); this.ui.toast(`Слой «${LAYER_NAMES[layer]}»: ${s.layers[layer] ? 'вкл' : 'выкл'}`); }
+        if (layer && !UNLISTED.includes(layer)) { s.setLayer(layer, !s.layers[layer]); this.ui.toast(`Слой «${LAYER_NAMES[layer]}»: ${s.layers[layer] ? 'вкл' : 'выкл'}`); }
         return;
       }
       const poi = this.pois.find((p) => p.hotkey === n);
@@ -638,6 +649,8 @@ export class App {
     this.lod.setRestCamera(physio.active ? physio.restCam : null);
     this.lod.update(this.camera, s);
     this.micro.update(this.camera, dt);
+    // the wall of the stomach or the bowels turns translucent in X-ray only around an observer inside it
+    this.materials.setGutXray(s.xray && this.runtime.inGut(rp[0], rp[1], rp[2]));
     this.materials.update(this.camera, s, this.time);
     // the X-ray has faded out: the meshing and the muscles follow now (behind the opaque body)
     if (this.lod.xrayHold && !s.xray && this.materials.xray <= 0) { this.lod.xrayHold = false; this.applyLayers(); }
@@ -658,7 +671,16 @@ export class App {
       this.hudTimer = 0.1;
       s.physioInfo = physio.active ? physio.info() : null;
       const f = this.camera.getWorldDirection(this.fwd);
-      this.ui.update({ fps: this.fps, position: [p.x, p.y, p.z], lod: this.lod.stats(), forward: [f.x, f.y, f.z] });
+      const lod = this.lod.stats();
+      this.ui.update({ fps: this.fps, position: [p.x, p.y, p.z], lod, forward: [f.x, f.y, f.z] });
+      // a weak machine: smooth flight before the living motion
+      this.slowFor = physio.active && !s.physioChosen && lod.pending === 0 && document.hasFocus() && this.fps > 0 && this.fps < PHYSIO_GUARD.fps ? this.slowFor + 0.1 : 0;
+      if (this.slowFor > PHYSIO_GUARD.hold) { this.guarding = true; s.set('physio', false); this.guarding = false; this.slowFor = 0; }
+      // (not while the workers mesh, and not on machines with too few cores to spare one; the dialog asks for it anyway)
+      if (this.quizAhead > 0 && this.quiz.surveyState === 'idle') {
+        this.quizAhead = lod.pending > 0 ? QUIZ_AHEAD : this.quizAhead - 0.1;
+        if (this.quizAhead <= 0) this.quizActions().quizPrepare(() => {});
+      }
     }
   }
 }

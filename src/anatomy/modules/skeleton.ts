@@ -50,7 +50,7 @@ function pois(): Poi[] {
     },
     {
       id: 'skel_hand', name: 'Кости кисти', group: 'skeleton',
-      pos: [0.47, 0.85, 0.13], look: [0.31, 0.80, 0.0], scale: 0.012, layers: { body: false, vessels: false, nervous: false },
+      pos: [0.47, 0.85, 0.13], look: [0.31, 0.80, 0.0], scale: 0.012, layers: { ...BONES_ONLY },
       desc: '27 костей: 8 костей запястья, 5 пястных и 14 фаланг.',
     },
     {
@@ -60,12 +60,12 @@ function pois(): Poi[] {
     },
     {
       id: 'skel_knee', name: 'Коленный сустав', group: 'skeleton',
-      pos: [0.27, 0.56, 0.24], look: [0.095, 0.49, 0.01], scale: 0.015, layers: { body: false, vessels: false, nervous: false },
+      pos: [0.27, 0.56, 0.24], look: [0.095, 0.49, 0.01], scale: 0.015, layers: { ...BONES_ONLY },
       desc: 'Самый крупный сустав тела: бедренная и большеберцовая кости, надколенник спереди, а между мыщелками костей — мениски.',
     },
     {
       id: 'skel_foot', name: 'Кости стопы', group: 'skeleton',
-      pos: [0.30, 0.20, 0.32], look: [0.10, 0.04, 0.03], scale: 0.015, layers: { body: false, vessels: false, nervous: false },
+      pos: [0.30, 0.20, 0.32], look: [0.10, 0.04, 0.03], scale: 0.015, layers: { ...BONES_ONLY },
       desc: '26 костей стопы образуют продольный и поперечный своды.',
     },
   ];

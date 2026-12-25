@@ -50,6 +50,10 @@ export function nerveExits(): Exit[] {
   return out;
 }
 
+/** Roots that no nerve continues (nerves.ts): their stubs run out to a point instead of ending as cut rods. */
+const LOOSE = new Set(['C2', 'C3', 'C4', 'L1', 'S4']);
+const TIP = 0.0002;
+
 function cord(): SdfNode {
   const P = spinalCordPath();
   const pts = [...P, conusTip()];
@@ -83,14 +87,14 @@ function filumAndCauda(): SdfNode {
     const inCanal: V3 = add(p, mul(F.ex, 0.0040 + 0.0005 * k));
     inCanal[1] += 0.009;
     const pts: V3[] = [start, lerp(start, inCanal, 0.5), inCanal, add(p, mul(F.ex, CANAL_CLEAR + 0.0020)), exits[i].end];
-    strands.push(S.tube(pts, [0.0010, 0.0011, 0.0012, 0.0016, 0.0019], { smooth: 3 }));
+    strands.push(S.tube(pts, [0.0010, 0.0011, 0.0012, 0.0016, LOOSE.has(exits[i].name) ? TIP : 0.0019], { smooth: 3 }));
     strands.push(S.sphere(add(p, mul(F.ex, 0.0175)), 0.0026)); // dorsal root ganglion
   }
   // sacral roots S1–S4 (down the sacral canal, forward through the anterior sacral foramina)
   for (let j = 0; j < 4; j++) {
     const start: V3 = add(tip, [0.0012 + 0.0004 * j, -0.004, -0.0006]);
     const pts: V3[] = [start, add(canalCenter(22), [0.0026 + 0.0005 * j, 0, -0.0010]), ...sacralRootPath(j), exits[24 + j].end];
-    strands.push(S.tube(pts, [0.0009, 0.0009, 0.0010, 0.0013, 0.0015, 0.0018], { smooth: 3 }));
+    strands.push(S.tube(pts, [0.0009, 0.0009, 0.0010, 0.0013, 0.0015, LOOSE.has(exits[24 + j].name) ? TIP : 0.0018], { smooth: 3 }));
   }
   const half = S.union(...strands);
   return S.union(
@@ -112,9 +116,9 @@ function roots(): SdfNode {
     let o = P[Math.min(P.length - 1, i + 1)];
     for (let k = 1; k < P.length; k++) if (P[k][1] <= p[1] + rise) { o = lerp(P[k - 1], P[k], (P[k - 1][1] - (p[1] + rise)) / (P[k - 1][1] - P[k][1])); break; }
     const origin = add(o, [0.0035, 0, 0.0015]);
-    const pts: V3[] = [origin, add(add(p, mul(F.ex, CANAL_CLEAR - 0.0020)), [0, 0.001, 0]), add(p, mul(F.ex, CANAL_CLEAR + 0.0030)), exits[i].end];
+    const pts: V3[] = [origin, add(add(p, mul(F.ex, CANAL_CLEAR - 0.0020)), [0, 0.001, 0]), add(p, mul(F.ex, CANAL_CLEAR + 0.0030)), i > 7 ? add(p, mul(F.ex, 0.0180)) : exits[i].end];
     const rr = i < 8 ? 0.0016 : 0.0013;
-    parts.push(S.tube(pts, [rr * 0.8, rr, rr, rr * 1.1], { smooth: 3 }));
+    parts.push(S.tube(pts, [rr * 0.8, rr, rr, LOOSE.has(exits[i].name) ? TIP : rr * 1.1], { smooth: 3 }));
     parts.push(S.sphere(add(p, mul(F.ex, CANAL_CLEAR + 0.0060)), rr * 1.65));
   }
   const half = S.union(...parts);

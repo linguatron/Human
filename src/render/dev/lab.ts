@@ -77,10 +77,10 @@ const labModule: AnatomyModule = {
     return {
       hull: [S.box([0, 1.0, 0], [0.2, 0.3, 0.1], { round: 0.02, t: 'skin', l: 'lab_skin' })],
       lumens: [
-        { id: 'gut', name: 'gut', node: tube('gut', 'intestine_mucosa'), wall: 0.003, wallLayer: 'body', wallTissue: 'gi_wall' },
+        { id: 'gut', name: 'gut', node: tube('gut', 'intestine_mucosa'), wall: 0.003, wallLayer: 'gut', wallTissue: 'gi_wall' },
         { id: 'artery', name: 'artery', node: tube('artery', 'artery_lumen'), wall: 0.001, wallLayer: 'vessels', wallTissue: 'artery' },
         { id: 'airway', name: 'airway', node: tube('airway', 'airway_mucosa'), wall: 0.002, wallLayer: 'body', wallTissue: 'airway_wall' },
-        { id: 'colon', name: 'colon', node: tube('colon', 'colon_mucosa'), wall: 0.002, wallLayer: 'body', wallTissue: 'colon_wall' },
+        { id: 'colon', name: 'colon', node: tube('colon', 'colon_mucosa'), wall: 0.002, wallLayer: 'gut', wallTissue: 'colon_wall' },
       ],
       solids: SPHERES.map((s, i) => ({ layer: s.layer, node: S.sphere(sphereCentre(i), SPH_R, { t: s.t, l: L(`lab_sph_${s.t}`) }) })),
       membranes: [S.ellipsoid([0, 1.45, 0], [0.03, 0.03, 0.002], { t: 'cornea', l: L('lab_cornea') })],

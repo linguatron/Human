@@ -41,9 +41,9 @@ import { StudioBackground } from './background';
 import { createStudioEnvironment, STUDIO_DIRS } from './environment';
 import type { OpenAhead } from './openAhead';
 import { LOOK } from './post';
-import { LAMP_SPEC, LIGHT_OPEN, LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, setLightSet } from './shaderUtil';
+import { LAMP_SPEC, LIGHT_OPEN, LIGHT_REACH, LIGHT_SETS, LIGHT_SOFT, LUMEN_HAZE, setLightSet } from './shaderUtil';
 import { ExposureMeter, METER } from './exposureMeter';
-import { eyeApexDepth, eyeStrength, openingInside } from './cavity';
+import { eyeApexDepth, eyeStrength, openingAhead, openingInside } from './cavity';
 
 /** Tunables (exported for tests). */
 export const LIGHT = {
@@ -75,8 +75,18 @@ export const LIGHT = {
   rangeK: 60,
   /** Fog density = 1 / (scale × fogK). */
   fogK: 40,
+  /** … in a vessel at most this many of its radii (the end of the tube: no disc of bare backdrop). */
+  fogBore: 9,
+  /** … and its walls begin to sink into the fog's colour, the glow of the blood, this many ahead (LUMEN_HAZE): no black ring. */
+  hazeBore: 3,
   ambientLampOn: 0.12,
   ambientLampOff: 0.4,
+  /**
+   * Close in front of a nostril the lamp already looks into it, like an otoscope: share of the lamp's reference
+   * irradiance at the opening, half-angle of the beam (rad; the skin around keeps the studio's light).
+   */
+  otoscope: 0.55,
+  otoscopeAngle: THREE.MathUtils.degToRad(20),
   /** Auto-exposure: irradiance of the nearest wall relative to lampIrradiance (calibration). */
   exposureTarget: 0.8,
   /** Walls closer than this (× scale) count as this close (inside tissue: wallDist = 0). */
@@ -173,6 +183,8 @@ const OUT_HORIZON = new THREE.Color(0x1e242e);
 const OUT_BOTTOM = new THREE.Color(0x101319);
 /** Depth of a lumen: light scattered in the walls and the medium, a deep red rather than a black hole. */
 const IN_FOG = new THREE.Color(0x36100c);
+/** … and of one full of blood: the light of the lamp glows on in it. */
+const BLOOD_FOG = new THREE.Color(0x5c1210);
 
 /** Exponential smoothing factor for rate k (1/s) over dt. */
 function damp(k: number, dt: number): number {
@@ -237,6 +249,7 @@ export class Lighting {
   /** Seconds left in which `inside` follows its target without smoothing (after a jump). */
   private followFast = 0;
   private readonly tmpV = new THREE.Vector3();
+  private readonly tmpV2 = new THREE.Vector3();
   private readonly tmpC = new THREE.Color();
   private readonly tmpC2 = new THREE.Color();
   private readonly tmpC3 = new THREE.Color();
@@ -415,7 +428,16 @@ export class Lighting {
     const lit = Math.min(d0 * Math.pow(LIGHT.openGainMax, 1 / Math.max(LIGHT.reachK, 1e-3)), LIGHT.reachMax * s);
     const seen = lit > this.reach ? this.reach * Math.pow(lit / this.reach, this.opening) : this.reach;
     const range = Math.max(s * LIGHT.rangeK, seen * LIGHT.reachRange);
-    this.lamp.intensity = lampI * lamp;
+    // (the lamp's light alone: the fog, the backdrop and the exposure stay the studio's until the camera is in)
+    camera.getWorldPosition(this.tmpV);
+    const into = openingAhead(this.tmpV, camera.getWorldDirection(this.tmpV2));
+    const oto = into.share * out * this.lampOn * (1 - xray) * LIGHT.otoscope;
+    const wide = oto > 0 ? lamp / (lamp + oto) : 1;
+    // (the wing of the nose is several times nearer than the opening: a softer falloff keeps it from burning out)
+    LIGHT_SOFT.value += into.at * into.at * (1 - wide);
+    this.lamp.intensity = lampI * lamp + LIGHT.lampIrradiance * LIGHT.exposureTarget * (into.at * into.at + LIGHT_SOFT.value) * oto;
+    this.lamp.angle = LIGHT.otoscopeAngle + (LIGHT.lampAngle - LIGHT.otoscopeAngle) * wide;
+    this.lamp.penumbra = 1 + (LIGHT.lampPenumbra - 1) * wide;
     this.lamp.distance = range;
     this.lamp.decay = 2;
     const lo = LIGHT.lampOffset, fo = LIGHT.fillOffset;
@@ -428,17 +450,22 @@ export class Lighting {
     this.lampFill.position.set(fo[0] * s, fo[1] * s, fo[2] * s);
     this.ambient.intensity = inside * THREE.MathUtils.lerp(LIGHT.ambientLampOff, LIGHT.ambientLampOn, this.lampOn);
     // highlights: the lamp's disc, the fill's share, no studio highlights inside an eyeball
-    camera.getWorldPosition(this.tmpV);
-    LAMP_SPEC.value.set(LIGHT.lampSpecSize * s, LIGHT.fillSpec, Lighting.studioSpecFor(this.tmpV, s), 0);
+    // (nor on the walls of a nostril looked into: they shone sky-blue)
+    LAMP_SPEC.value.set(LIGHT.lampSpecSize * s, LIGHT.fillSpec, Lighting.studioSpecFor(this.tmpV, s) * (1 - 0.8 * into.share), 0);
     // lights below LIGHT.setEps of their full intensity are compiled out of the tissue programs
-    setLightSet(Lighting.lightSetFor(inside, this.lampOn));
+    setLightSet(oto > LIGHT.setEps ? LIGHT_SETS.ALL : Lighting.lightSetFor(inside, this.lampOn));
 
     // ── fog + background ──
-    this.fog.density = inside / Math.max(s * LIGHT.fogK, seen * LIGHT.reachFog);
-    this.fog.color.copy(IN_FOG);
-    const top = this.tmpC.copy(OUT_TOP).lerp(IN_FOG, inside);
-    const hor = this.tmpC2.copy(OUT_HORIZON).lerp(IN_FOG, inside);
-    const bot = this.tmpC3.copy(OUT_BOTTOM).lerp(IN_FOG, inside);
+    let clear = Math.max(s * LIGHT.fogK, seen * LIGHT.reachFog);
+    const tube = LOOK.bore > 0 ? LOOK.vessel : 0;
+    if (tube > 0) clear *= Math.pow(Math.min(1, LIGHT.fogBore * LOOK.bore / clear), tube);
+    this.fog.density = inside / clear;
+    LUMEN_HAZE.value = tube > 0 ? tube * inside / (LIGHT.hazeBore * LOOK.bore) : 0;
+    const deep = this.fog.color.copy(IN_FOG).lerp(BLOOD_FOG, LOOK.blood);
+    LOOK.depth.copy(deep);
+    const top = this.tmpC.copy(OUT_TOP).lerp(deep, inside);
+    const hor = this.tmpC2.copy(OUT_HORIZON).lerp(deep, inside);
+    const bot = this.tmpC3.copy(OUT_BOTTOM).lerp(deep, inside);
     // (the glowing outline of the transparent body needs the darker studio)
     const dark = 1 - 0.55 * xray * out;
     this.background.update(camera, top.multiplyScalar(dark), hor.multiplyScalar(dark), bot.multiplyScalar(dark), 0.36 * out, 0.8 * out * (1 - 0.7 * xray));

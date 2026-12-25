@@ -59,7 +59,7 @@ export function buildCardio(): { out: ModuleOutput; parts: Part[] } {
     lumens,
     solids: [
       ...h.organs.map((node) => ({ layer: 'organs' as const, node })),
-      { layer: 'vessels', node: S.union(...h.vesselSolids, ligament) },
+      { layer: 'vessels', node: S.union(...h.vesselSolids, ligament, ...vb.tails) },
     ],
     membranes: h.membranes,
     labels: CARDIO_LABELS,

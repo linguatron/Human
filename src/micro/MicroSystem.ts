@@ -23,7 +23,7 @@ import * as THREE from 'three';
 import type { AnatomyRuntime } from '../anatomy/runtime';
 import type { Physio } from '../physio';
 import type { AppState } from '../app/state';
-import type { V3 } from '../sdf/types';
+import type { CNode, V3 } from '../sdf/types';
 import {
   MICRO_MAX_SCALE, PATCH_CELLS, PROTO_INDEX, PROTOS, scaleVisibility, surfaceProtoFor, type ProtoDef,
 } from './catalog';
@@ -32,6 +32,8 @@ import { BLOOD_KIND, BloodField } from './blood';
 import { buildMicroGeometry, microLods } from './geometries';
 import { createMicroMaterial, MICRO_UNIFORMS, type MicroMaterialUniforms } from './microMaterials';
 import { PlasmaField } from './plasma';
+import { LOOK } from '../render/post';
+import { evalD, evalInfo, type Info } from '../sdf/evalScalar';
 import { getActiveOutput, getActiveRenderer } from '../render/renderer';
 import { Rng, unitVector } from './random';
 
@@ -51,6 +53,9 @@ const LINK_AGAIN = 0.4;
 
 /** Observer sizes (m) between which the plasma and the haze of far cells give way to the plain lumen. */
 const PLASMA_FADE: readonly [number, number] = [7e-4, 1.8e-3];
+
+/** The vessel around the observer is measured this often (s), at any size of the observer. */
+const VESSEL_PERIOD = 0.25;
 
 const RBC = PROTO_INDEX.get('rbc')!;
 /** Prototype of each blood.ts BLOOD_KIND. */
@@ -211,6 +216,28 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/** Lines through a point: the axes and the diagonals of a cube. */
+const LINES: readonly V3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0.577, 0.577, 0.577], [0.577, 0.577, -0.577], [0.577, -0.577, 0.577], [-0.577, 0.577, 0.577]];
+
+/** Radius (m) of the tube around p, a point of the lumens L at the distance -d from the wall. */
+function boreAt(L: CNode, p: V3, d: number): number {
+  const wall = (x: number, y: number, z: number) => {
+    let t = -d;
+    for (let i = 0; i < 10 && t < 0.05; i++) {
+      const q = -evalD(L, p[0] + x * t, p[1] + y * t, p[2] + z * t);
+      t += Math.max(q, 0);
+      if (q < -0.05 * d) break;
+    }
+    return t;
+  };
+  const e = -0.1 * d, gx = evalD(L, p[0] + e, p[1], p[2]) - d, gy = evalD(L, p[0], p[1] + e, p[2]) - d, gz = evalD(L, p[0], p[1], p[2] + e) - d;
+  const g = Math.hypot(gx, gy, gz);
+  // half the way from the nearest wall to the one across; far from the walls (the field ends some millimetres
+  // off them) the narrowest line through p
+  if (g > 0.3 * e) return (wall(-gx / g, -gy / g, -gz / g) - d) / 2;
+  return Math.min(...LINES.map(([x, y, z]) => (wall(x, y, z) + wall(-x, -y, -z)) / 2));
+}
+
 export interface MicroStats {
   active: boolean;
   /** Placed around the observer (perProto: the same, by kind); only those in view are drawn. */
@@ -278,6 +305,8 @@ export class MicroSystem {
   private failed = false;
   private readonly rng = new Rng(12345);
   private readonly dir: number[] = [0, 0, 0];
+  /** The vessel around the observer as last measured (vesselLight). */
+  private readonly vessel = { timer: 0, at: new THREE.Vector3(NaN, NaN, NaN), blood: 0, tube: 0, bore: 0, info: { d: 0, tid: 0, lid: 0 } as Info };
   private stat: MicroStats = { active: false, instances: 0, triangles: 0, rbc: 0, cells: 0, listCells: 0, seeds: 0, sdfEvals: 0, prunes: 0, perProto: {}, frameMs: 0 };
   /** Physiology animation (set by App): rest-space placement, pulsatile blood flow. */
   physio: Pick<Physio, 'active' | 'rest' | 'bloodFlow'> | null = null;
@@ -316,8 +345,41 @@ export class MicroSystem {
     return this.stat;
   }
 
+  /**
+   * The blood around the observer, for the light (post.ts LOOK.blood, vessel, bore): the walls of a vessel sink into
+   * the glow of its blood a few radii ahead, those of the lymph's a little farther.
+   * In vessels too wide for the micro structures as well, hence apart from step.
+   */
+  private vesselLight(camera: THREE.PerspectiveCamera, dt: number): void {
+    const v = this.vessel, L = this.runtime.anatomy.lumens, s = this.state.effectiveScale;
+    if (!L) return;
+    camera.getWorldPosition(this.camV);
+    const jump = !(this.camV.distanceTo(v.at) < 0.02);
+    v.at.copy(this.camV);
+    v.timer -= dt;
+    if (v.timer <= 0 || jump) {
+      v.timer = VESSEL_PERIOD;
+      const p: V3 = [this.camV.x, this.camV.y, this.camV.z];
+      if (this.physio?.active) this.physio.rest(p[0], p[1], p[2], p);
+      const { d, tid } = evalInfo(L, p[0], p[1], p[2], v.info), t = this.runtime.anatomy.tissues[tid];
+      v.blood = d < 0 && t?.micro === 'rbc' ? 1 : 0;
+      // (chambers of the heart keep the plain fog)
+      v.tube = d < 0 && /^((artery|vein)_lumen|lymph_lining)$/.test(t?.key ?? '') ? 1 : 0;
+      if (v.tube) {
+        const bore = boreAt(L, p, d);
+        v.bore = v.bore > 0 && !jump && LOOK.vessel > 0.01 ? v.bore * Math.pow(bore / v.bore, 0.5) : bore;
+      }
+    }
+    const k = jump ? 1 : 1 - Math.exp(-dt * 3);
+    // (among single cells the plasma has its own light, plasma.ts)
+    LOOK.blood += (v.blood * smooth(Math.log(4e-5), Math.log(4e-4), Math.log(s)) - LOOK.blood) * k;
+    LOOK.vessel += (v.tube - LOOK.vessel) * k;
+    LOOK.bore = v.bore > 0 ? LOOK.bore > 0 && !jump ? LOOK.bore * Math.pow(v.bore / LOOK.bore, k) : v.bore : 0;
+  }
+
   private step(camera: THREE.PerspectiveCamera, dt: number, t0: number): void {
     const s = this.state.effectiveScale;
+    this.vesselLight(camera, dt);
     if (!(s < MICRO_MAX_SCALE) || !this.probe.roots.length && !this.runtime.anatomy.lumens) {
       if (this.wasActive) this.hideAll();
       this.wasActive = false;

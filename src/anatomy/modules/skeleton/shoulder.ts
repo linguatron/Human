@@ -7,7 +7,7 @@ import * as S from '../../../sdf/build';
 import type { SdfNode, V3 } from '../../../sdf/types';
 import { catmullRom } from '../../../sdf/math';
 import { LIMBS } from '../../landmarks';
-import { BONE, add, sub, mul, norm, lerp, plate, slabBox, polyAt, torsoSection } from './util';
+import { BONE, add, sub, mul, norm, len, lerp, plate, loftPlate, resampleGrid, polyAt, torsoSection } from './util';
 import { scapulaZ, scapulaFit, scapulaClear, BLADE_H } from './thorax';
 
 /** Direction the glenoid cavity faces (left side). */
@@ -89,7 +89,7 @@ let bladeMemo: Blade | null = null;
  * superior angle), lateral border (inferior angle → infraglenoid tubercle → neck → coracoid base), the
  * grid of points of its centre plane between them (N + 1 rows from the inferior angle up, M + 1 points
  * medial → lateral) and its plates (one per grid cell; muscles/keepouts.ts builds the space on the
- * costal side of the blade from them).
+ * costal side of the blade from them; the bone itself is lofted over a finer grid through the same points).
  */
 export function scapulaBlade(): Blade {
   if (bladeMemo) return bladeMemo;
@@ -140,14 +140,41 @@ function scapula(): SdfNode {
   const { medial, lateral } = B;
   const parts: SdfNode[] = [];
   // hard union: a smooth union of overlapping coplanar plates would raise ridges along every seam
-  parts.push(S.union(...B.cells.map((q) => slabBox(q.c, q.n, q.v, q.hv, q.hu, BLADE_H, 0.0008, T))));
-  // thickened borders (each sample kept within the limits of the placement for its radius)
-  // (with a margin for the chords between the samples and the fillets of the smooth union)
-  const med = catmullRom(medial, 3).map((p) => scapulaFit(p, MEDIAL_R + 0.0008));
-  parts.push(S.tube(med, MEDIAL_R, T));
+  const FN = 40, FM = 14;
   const lat = catmullRom(lateral.slice(0, 6), 3);
-  const latR = LATERAL_R.slice(0, lat.length);
-  parts.push(S.tube(lat.map((p, i) => scapulaFit(p, latR[i] + 0.0008)), latR, T));
+  // (radius of the lateral border at a point of the edge: that of the nearest sample of LATERAL_R)
+  const latR = (p: V3) => LATERAL_R[lat.reduce((b, q, i) => (len(sub(p, q)) < len(sub(p, lat[b])) ? i : b), 0)];
+  const fine = resampleGrid(B.grid, FN, FM);
+  const edgeR = fine.map((row) => latR(row[FM]));
+  fine.forEach((row, i) => { row[0] = scapulaClear(row[0], MEDIAL_R + 0.0008); row[FM] = scapulaClear(row[FM], edgeR[i] + 0.0008); });
+  // the limits of the placement bend the grid by a few millimetres from point to point: relax it between its
+  // ends into one sheet, keeping it off the bed of the ribs
+  for (let k = 0; k < 24; k++) {
+    const g = fine.map((row) => [...row]);
+    for (let i = 1; i < FN; i++) for (let j = 0; j <= FM; j++) {
+      const nb = j > 0 && j < FM ? [g[i - 1][j], g[i + 1][j], g[i][j - 1], g[i][j + 1]] : [g[i - 1][j], g[i + 1][j]]; // (the borders along themselves)
+      const r = j === 0 ? MEDIAL_R + 0.0008 : j < FM ? BLADE_H + 0.0003 : edgeR[i] + 0.0008;
+      fine[i][j] = scapulaClear(lerp(g[i][j], mul(nb.reduce(add), 1 / nb.length), 0.5), r);
+    }
+  }
+  const plates: SdfNode[] = [];
+  for (let i = 0; i < FN; i++) for (let j = 0; j < FM; j++) {
+    // (the outermost plates end inside the borders: their corners would scallop them)
+    const inset = (e: V3, to: V3, by: number) => lerp(e, to, Math.min(0.5, by / (len(sub(e, to)) + 1e-9)));
+    const p = (r: V3[]) => (j > 0 ? r[j] : inset(r[0], r[1], 0.0022)), q = (r: V3[]) => (j < FM - 1 ? r[j + 1] : inset(r[FM], r[j], 0.0022));
+    const c = [p(fine[i]), q(fine[i]), p(fine[i + 1]), q(fine[i + 1])];
+    // (low plates along the medial border: the rows meet it at a slant, and the square corners of tall ones would stick out)
+    const n = j > 0 ? 1 : 3;
+    for (let k = 0; k < n; k++) {
+      const at = (u: number, t: number) => lerp(c[u], c[u + 2], t);
+      plates.push(loftPlate(at(0, k / n), at(1, k / n), at(0, (k + 1) / n), at(1, (k + 1) / n), BLADE_H, T));
+    }
+  }
+  parts.push(S.union(...plates));
+  // thickened borders, on the edges of the plates
+  parts.push(S.tube(fine.map((row) => row[0]), MEDIAL_R, T));
+  parts.push(S.tube(fine[FN], MEDIAL_R, T)); // superior border
+  parts.push(S.tube(fine.map((row) => row[FM]), edgeR, T));
   // spine of the scapula: a posterior ridge from its root on the medial border (a flat triangle level with
   // the blade) rising laterally (above the ribs, the supraspinous region, placed from the skin) → acromion;
   // its medial half under the trapezius and the infraspinatus, its lateral half and the acromion close under
@@ -167,13 +194,23 @@ function scapula(): SdfNode {
   // (the curves between the points kept clear of the bed too)
   parts.push(S.tube(catmullRom(spineBase, 3).map((p, i) => scapulaClear(p, SPINE_R[i] + M)), SPINE_R.slice(0, catmullRom(spineBase, 3).length), T));
   parts.push(S.tube(catmullRom(crest, 3).map((p, i) => scapulaClear(p, CREST_R[i] + M)), CREST_R.slice(0, catmullRom(crest, 3).length), T));
-  // acromion: flat shelf over the humeral head
-  parts.push(plate([0.1725, 1.4525, -0.0170], [0, 1, 0.08], [0.32, 0, 1], 0.0190, 0.0105, 0.0034, T));
+  // acromion: flat shelf over the humeral head, which the crest of the spine turns into at the acromial angle
+  const tip = add(crest[crest.length - 1], [0.0004, -0.0012, 0.0040]); // (inside the end of the crest: no swelling under the skin)
+  parts.push(S.smooth(0.004,
+    plate([0.1725, 1.4525, -0.0170], [0, 1, 0.08], [0.32, 0, 1], 0.0190, 0.0105, 0.0034, T),
+    S.tube([tip, [0.1660, 1.4508, -0.0325], [0.1700, 1.4520, -0.0200]], [0.0032, 0.0035, 0.0029], T),
+    S.tube([tip, [0.1700, 1.4498, -0.0335], [0.1760, 1.4515, -0.0200]], [0.0028, 0.0032, 0.0028], T),
+  ));
   // glenoid neck + shallow glenoid cavity facing the humeral head
   const G = GLENOID;
-  parts.push(S.capsule([0.1440, 1.4140, -0.0350], sub(G, mul(GLENOID_DIR, 0.004)), 0.0062, T));
+  // (the neck widens into the rim of the cavity)
+  const Gn = (up: number, back: number): V3 => add(sub(G, mul(GLENOID_DIR, back)), [0, up, 0]);
   parts.push(S.subtract(
-    plate(sub(G, mul(GLENOID_DIR, 0.0025)), GLENOID_DIR, [0, 1, 0], 0.0170, 0.0110, 0.0042, T),
+    S.smooth(0.004,
+      S.cone([0.1430, 1.4180, -0.0360], Gn(0.0060, 0.0085), 0.0060, 0.0088, T),
+      S.cone([0.1430, 1.4060, -0.0370], Gn(-0.0060, 0.0085), 0.0056, 0.0094, T),
+      plate(Gn(0, 0.0025), GLENOID_DIR, [0, 1, 0], 0.0170, 0.0115, 0.0046, T),
+    ),
     S.sphere(LIMBS.shoulder, HUMERAL_HEAD_R + 0.0012),
   ));
   // coracoid process: from the top of the neck, up and forward under the clavicle

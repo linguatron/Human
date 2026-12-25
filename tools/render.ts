@@ -11,7 +11,7 @@
  *
  * Options:
  *   --modules a,b      build only these module ids (default: all)
- *   --layers a,b       layers to draw (default: body,skeleton,organs,vessels,nervous; add glass explicitly)
+ *   --layers a,b       layers to draw (default: body,skeleton,organs,gut,vessels,nervous; add glass explicitly)
  *   --view NAME        front|back|left|right|top|bottom|iso|iso2  (orthographic unless --fov given)
  *   --target x,y,z     look-at point (default 0,0.9,0)
  *   --span S           world height covered by the image (ortho) (default 2.0)
@@ -63,7 +63,7 @@ function parseArgs(argv: string[]): Opts {
   const res = Number(a.res ?? 360);
   const o: Opts = {
     modules: a.modules ? a.modules.split(',') : undefined,
-    layers: (a.layers ?? 'body,skeleton,organs,vessels,nervous').split(',') as LayerId[],
+    layers: (a.layers ?? 'body,skeleton,organs,gut,vessels,nervous').split(',') as LayerId[],
     view: a.view ?? 'front',
     target: a.target ? v3(a.target) : [0, 0.9, 0],
     span: Number(a.span ?? 2.0),

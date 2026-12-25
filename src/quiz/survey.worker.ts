@@ -1,6 +1,6 @@
 /**
- * Survey Web Worker (see survey.ts): surveys the atlas for the quizzes off the main thread (≈ 1–3 s
- * of ray tracing). It receives the compiled trees once, answers once and is terminated. Created by
+ * Survey Web Worker (see survey.ts): surveys the atlas for the quizzes off the main thread (4–17 s
+ * of ray tracing, App starts it ahead). It receives the compiled trees once, answers once and is terminated. Created by
  * QuizSession with
  *   new Worker(new URL('./survey.worker.ts', import.meta.url), { type: 'module' })
  */

@@ -362,6 +362,11 @@ export class AnatomyRuntime {
     return this.anatomy.lumens ? evalD(this.anatomy.lumens, x, y, z) : 1;
   }
 
+  /** Whether a point lies in the hollow of the stomach or the bowels (the lumens walled by the gut layer). */
+  inGut(x: number, y: number, z: number): boolean {
+    return this.anatomy.lumenSystems.some((s) => s.wallLayer === 'gut' && evalBelow(s.root, x, y, z, BELOW_SLACK) < 0);
+  }
+
   /** Distance + tissue + label of a specific layer at a point. */
   layerInfo(layer: LayerId, x: number, y: number, z: number): Info | null {
     const root = this.anatomy.layers[layer].root;
@@ -400,7 +405,7 @@ export class AnatomyRuntime {
     if (!inside && A.hull && this.state.layers.body) consider(A.hull, A.hullGeo);
     // (outside with the skin hidden the muscles are the outermost layer: they are named first; in the
     // body cavity they form its wall around the organs)
-    else for (const id of (inside ? ['organs', 'vessels', 'nervous', 'skeleton', 'muscles'] : ['muscles', 'organs', 'skeleton', 'vessels', 'nervous']) as LayerId[]) {
+    else for (const id of (inside ? ['organs', 'gut', 'vessels', 'nervous', 'skeleton', 'muscles'] : ['muscles', 'organs', 'gut', 'skeleton', 'vessels', 'nervous']) as LayerId[]) {
       if (layerShown(this.state, id)) consider(A.layers[id].root, A.layers[id].geo);
     }
     if (!bestRoot || !bestGeo) return { lid: 0, label: null, where: inside ? 'cavity' : 'outside' };

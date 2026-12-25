@@ -103,7 +103,7 @@ export function buildLymphatic(): ModuleOutput {
   // open into the duct or a vein — `carve` — rely on the lumens cutting their ends open.)
   const limb = (t: (typeof TUBES)[number]) => t.l === 'lym_superficial_vessels';
   const trunks = TUBES.filter((t) => !limb(t)), limbs = TUBES.filter(limb);
-  const tube = (t: (typeof TUBES)[number]) => S.tube(t.pts, t.r, { t: 'lymph_vessel', l: t.l, ...(t.beads ? { ringAmp: t.beads, ringPeriod: 0.006 } : {}) });
+  const tube = (t: (typeof TUBES)[number]) => S.tube(t.pts, t.r, { t: 'lymph_vessel', l: t.l });
   if (trunks.length) solids.push({ layer: 'vessels', node: S.union(...trunks.map(tube)) });
   if (limbs.length) solids.push({ layer: 'organs', node: S.union(...limbs.map(tube)) });
 

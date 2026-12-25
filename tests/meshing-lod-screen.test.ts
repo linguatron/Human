@@ -52,6 +52,18 @@ describe('LodManager: screen-space error, triangle budget, occlusion', () => {
     expect(budgetThreshold(err, tris, [7, 7, 7], 3, 4, 7000, 7)).toBe(4);
   });
 
+  it('budgetThreshold: layers held at fine cells do not grow when their coarse node splits', () => {
+    // a leaf of 10.4 mm cells, 90 of its 100 triangles in vessels meshed at 2.6 mm (X-ray): two splits
+    // away its other layers grow 16×, the vessels not at all
+    const view = { pxPerRad: 850, eps: 1e-3 };
+    const size = 0.0104 * 24, geo = { min: [0, 0, 0], size: [size], cam: [0, 0, 5], view, res: 24 };
+    const at = (budget: number, fine?: number[]) => budgetThreshold([15], [100], [0], 1, 4, budget, 7, 1.6, undefined, Infinity, { ...geo, fine });
+    expect(at(255, [90])).toBe(4);
+    expect(at(245, [90])).toBeGreaterThan(4);
+    expect(at(255)).toBeGreaterThan(4);
+    expect(at(1605)).toBe(4);
+  });
+
   it('refines by projected cell size: a larger viewport or a finer target refines deeper', async () => {
     const state = new AppState();
     state.xray = true;

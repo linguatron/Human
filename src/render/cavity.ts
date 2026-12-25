@@ -106,6 +106,16 @@ export const CAVITY = {
   headFade: [1.4, 1.65] as [number, number],
   headBottom: [-1.3, -1.0] as [number, number],
   /**
+   * … and of the bare brain (the body hidden): its own ellipsoid (brainEllipsoid), this share of backStrength. The
+   * rim light glinted ice-blue at the bottom of the sulci on the side turned away from it.
+   */
+  backBrain: 0.7,
+  /**
+   * In front of a nostril the opening is looked into by the lamp (lighting.ts LIGHT.otoscope): the light kept at
+   * depth models the studio's light only, and is lifted by up to this share.
+   */
+  openingLift: 0.5,
+  /**
    * Eye term (depth behind the corneal apex along the optical axis): start (behind the iris and the
    * lens front), aperture = pupil radius, fade.
    */
@@ -184,6 +194,17 @@ export function headEllipsoid(
   };
 }
 const HEAD_E = headEllipsoid();
+
+/** The brain as an ellipsoid, from the same landmarks: under the vault, down to the skull base at the ear canals. */
+function brainEllipsoid(H: Parameters<typeof headEllipsoid>[0] = HEAD): ReturnType<typeof headEllipsoid> {
+  const top = H!.vertex[1] - 0.016, bottom = (H!.earCanalEntryL[1] + H!.earCanalEntryR[1]) / 2 - 0.01, cz = H!.center[2];
+  return {
+    c: [(H!.earCanalEntryL[0] + H!.earCanalEntryR[0]) / 2, (top + bottom) / 2, cz],
+    r: [Math.abs(H!.earCanalEntryL[0] - H!.earCanalEntryR[0]) / 2 - 0.006, (top - bottom) / 2, H!.glabella[2] - cz - 0.015],
+  };
+}
+/** The two proxies of the back-light occlusion: with the body's skin, without it (updateCavity). */
+const BACK_E = { head: HEAD_E, brain: brainEllipsoid() };
 
 const EYE_APEX = HEAD.eyeRadius + CAVITY.eyeApex;
 
@@ -323,11 +344,18 @@ export function placeCavityLandmarks(toS: (p: V3) => V3): void {
     (i ? U.uTsEyeB : U.uTsEyeA).value.set(s[0], s[1], s[2] + EYE_APEX, 0);
   });
   const m = (p: readonly number[]): V3 => toS([p[0], p[1], p[2]]);
-  const E = headEllipsoid({
+  const marks = {
     vertex: m(HEAD.vertex), chin: m(HEAD.chin), center: m(HEAD.center),
     earCanalEntryL: m(HEAD.earCanalEntryL), earCanalEntryR: m(HEAD.earCanalEntryR), glabella: m(HEAD.glabella),
-  });
-  U.uTsHeadC.value.set(E.c[0], E.c[1], E.c[2], 0);
+  };
+  BACK_E.head = headEllipsoid(marks);
+  BACK_E.brain = brainEllipsoid(marks);
+  setBackProxy(BACK_E.head);
+}
+
+function setBackProxy(E: ReturnType<typeof headEllipsoid>): void {
+  const U = CAVITY_UNIFORMS;
+  U.uTsHeadC.value.set(E.c[0], E.c[1], E.c[2], U.uTsHeadC.value.w);
   U.uTsHeadR.value.set(1 / E.r[0], 1 / E.r[1], 1 / E.r[2], 0);
 }
 
@@ -338,7 +366,11 @@ function smoothstep(a: number, b: number, x: number): number {
 
 /** Strength of the hull term for a state (and the current X-ray blend 0…1). */
 export function hullStrength(state: Pick<AppState, 'insideness' | 'layers'>, xray: number): number {
-  if (!state.layers.body) return 0;
+  return state.layers.body ? outsideStrength(state, xray) : 0;
+}
+
+/** 1 for a camera outside the hull, 0 inside or in the X-ray. */
+function outsideStrength(state: Pick<AppState, 'insideness'>, xray: number): number {
   const f = 1 - smoothstep(CAVITY.insideFade[0], CAVITY.insideFade[1], state.insideness);
   return f * (1 - Math.min(Math.max(xray, 0), 1));
 }
@@ -357,17 +389,38 @@ export function eyeApexDepth(i: number, p: THREE.Vector3): number {
   return EYES[i][2] + EYE_APEX - p.z;
 }
 
-const tmp = new THREE.Vector3();
+const tmp = new THREE.Vector3(), tmpD = new THREE.Vector3();
 
-/** Copy CAVITY into the uniforms (live-tunable) and set the hull-term strength. */
-export function setCavityConstants(hull: number): void {
+/** Distances (m) from a point just inside the rim over which openingAhead rises, and the cosines of the view's angle to it. */
+const AHEAD_NEAR: [number, number] = [0.026, 0.010], AHEAD_FACE: [number, number] = [0.80, 0.97];
+const ahead = { share: 0, at: 0 };
+
+/**
+ * The scan opening (nostril) the camera at p looks into along `dir` (unit) from close in front: share 0…1 and the
+ * distance (m) to a point 3 mm inside its rim. Every frame's answer is the same object.
+ */
+export function openingAhead(p: THREE.Vector3, dir: THREE.Vector3, U: CavityUniforms = CAVITY_UNIFORMS): { readonly share: number; readonly at: number } {
+  ahead.share = 0;
+  for (let i = 0; i < MAX_OPENINGS; i++) {
+    const c = U.uTsOpC.value[i], d = U.uTsOpD.value[i];
+    if (!(c.w > 0)) continue;
+    const x = c.x + 0.003 * d.x - p.x, y = c.y + 0.003 * d.y - p.y, z = c.z + 0.003 * d.z - p.z;
+    const r = Math.max(Math.hypot(x, y, z), 1e-6);
+    const k = (1 - smoothstep(AHEAD_NEAR[1], AHEAD_NEAR[0], r)) * smoothstep(AHEAD_FACE[0], AHEAD_FACE[1], (x * dir.x + y * dir.y + z * dir.z) / r);
+    if (k > ahead.share) { ahead.share = k; ahead.at = r; }
+  }
+  return ahead;
+}
+
+/** Copy CAVITY into the uniforms (live-tunable) and set the strengths of the hull term and the back-light occlusion. */
+export function setCavityConstants(hull: number, back = hull): void {
   const U = CAVITY_UNIFORMS, C = CAVITY;
   U.uTsCavity.value.set(C.start, C.aperture, C.fadeStart, Math.max(C.fadeEnd, C.fadeStart + 1e-4));
   U.uTsCavityE.value.set(C.eyeStart, C.eyeAperture, C.eyeFadeStart, Math.max(C.eyeFadeEnd, C.eyeFadeStart + 1e-4));
   U.uTsCavityS.value.set(C.residual, hull, HEAD.eyeRadius - C.eyeInset + C.eyeBand, Math.max(C.directPow, 0));
   U.uTsOpen.value.set(C.openLo, Math.max(C.openHi, C.openLo + 1e-3), C.openDepth[0], Math.max(C.openDepth[1], C.openDepth[0] + 1e-5));
   U.uTsOpenK.value = Math.min(Math.max(C.openStrength, 0), 1);
-  U.uTsHeadC.value.w = Math.min(Math.max(C.backStrength, 0), 1) * hull;
+  U.uTsHeadC.value.w = Math.min(Math.max(C.backStrength, 0), 1) * back;
   U.uTsBack.value.set(C.backView[0], Math.max(C.backView[1], C.backView[0] + 1e-3), C.backMacro[0], Math.max(C.backMacro[1], C.backMacro[0] + 1e-3));
   U.uTsBackF.value.set(C.headFade[0], Math.max(C.headFade[1], C.headFade[0] + 1e-3), C.headBottom[0], Math.max(C.headBottom[1], C.headBottom[0] + 1e-3));
 }
@@ -384,13 +437,16 @@ export function updateCavity(camera: THREE.Camera, state: AppState, xray: number
   // term and the hull term fade out (the atlas lumen there lies deeper below the scanned hull than below the
   // atlas's own carved hull, and would be shaded as deep cavity)
   let op = 1;
+  const lift = 1 - CAVITY.openingLift * openingAhead(tmp, camera.getWorldDirection(tmpD)).share;
   for (let i = 0; i < MAX_OPENINGS; i++) {
-    const k = CAVITY_UNIFORMS.uTsOpC.value[i].w > 0 ? openingStrength(i, tmp) : 0;
+    const k = CAVITY_UNIFORMS.uTsOpC.value[i].w > 0 ? openingStrength(i, tmp) * lift : 0;
     CAVITY_UNIFORMS.uTsOpD.value[i].w = k;
     if (CAVITY_UNIFORMS.uTsOpC.value[i].w > 0) op = Math.min(op, k);
   }
   for (const o of LAMP_OPENINGS) op = Math.min(op, lampOpeningStrength(o, tmp));
-  setCavityConstants(hullStrength(state, xray) * Math.min(a, b) * op);
+  const hull = hullStrength(state, xray) * Math.min(a, b) * op;
+  setBackProxy(state.layers.body ? BACK_E.head : BACK_E.brain);
+  setCavityConstants(hull, state.layers.body ? hull : CAVITY.backBrain * outsideStrength(state, xray));
   CAVITY_UNIFORMS.uTsEyeA.value.w = a;
   CAVITY_UNIFORMS.uTsEyeB.value.w = b;
   // the scan-mode eye look (eyeLook.ts) fades out like the eye term as the camera enters a globe

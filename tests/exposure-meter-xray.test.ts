@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { ExposureMeter, METER } from '../src/render/exposureMeter';
+import { ExposureMeter, meterAim, meterPush, meterStats, meterTarget, METER } from '../src/render/exposureMeter';
 import { LIGHT, Lighting } from '../src/render/lighting';
 import { openAhead } from '../src/render/openAhead';
 import { LIGHT_OPEN, LIGHT_REACH, LIGHT_SOFT } from '../src/render/shaderUtil';
@@ -254,5 +254,37 @@ describe('lamp: a larger cavity ahead', () => {
     L.viewJumped(); run(3);
     expect(L.opening).toBe(0);
     L.dispose();
+  });
+});
+
+describe('exposure of pale and dark tissue', () => {
+  const frame = (c: number[], k = 1) => meterStats(new Uint8Array(Array.from({ length: 64 }, () => [...c.map((v) => Math.round(v * k)), 255]).flat()));
+
+  it('pale tissue stays paler, dark and saturated tissue and grey do not; without a step', () => {
+    expect(meterAim(1)).toBe(METER.target);
+    expect(meterAim(METER.max)).toBeLessThan(METER.target);
+    // the lining of the appendix, of an artery and a vein, a grey frame
+    expect(meterAim(1, frame([119, 78, 65]).white)).toBeGreaterThan(1.2 * METER.target);
+    expect(meterAim(1, frame([136, 46, 48]).white)).toBe(METER.target);
+    expect(meterAim(1, frame([112, 50, 53]).white)).toBe(METER.target);
+    expect(meterAim(1, frame([90, 90, 90]).white)).toBe(METER.target);
+    let last = meterAim(1, 0);
+    for (let w = 0; w <= 1; w += 0.005) {
+      const a = meterAim(1, w);
+      expect(Math.abs(a / last - 1)).toBeLessThan(0.02);
+      expect(a).toBeLessThanOrEqual(METER.target * (1 + METER.paleLift) + 1e-9);
+      last = a;
+    }
+  });
+
+  it('asks the same of a pale wall whatever correction it is seen at', () => {
+    const ask = (c: number) => meterTarget(frame([119, 78, 65], 1.05), c) / c;
+    expect(ask(0.38)).toBeCloseTo(ask(1.05), 9);
+    expect(ask(2.1)).toBeCloseTo(ask(1.05), 9);
+    expect(ask(0.38)).toBeGreaterThan(1.1);
+    // brightened to its aim it stays there
+    const aim = frame([119, 78, 65], 1.31);
+    expect(Math.abs(Math.log(meterTarget(aim, 1)))).toBeLessThan(0.05);
+    expect(meterPush(aim, 1)).toBe(0);
   });
 });

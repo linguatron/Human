@@ -96,8 +96,10 @@ export interface StateFields {
   openAhead: OpenAhead;
   /** Pointer locked & flying. */
   flying: boolean;
-  /** «Физиология»: heartbeat, breathing, peristalsis, pulsatile blood flow (src/physio). Off by default. */
+  /** «Физиология»: heartbeat, breathing, peristalsis, pulsatile blood flow (src/physio). On by default (see livingBody). */
   physio: boolean;
+  /** The player switched `physio` themselves: their choice is kept, and the frame-rate guard (App) leaves it alone. */
+  physioChosen: boolean;
   /** Playback speed of the physiology animation (PHYSIO_SPEEDS: 0.25 / 0.5 / 1). */
   physioSpeed: number;
   /** Live phase of the animation for the HUD (App, 10 Hz); null while it is off. */
@@ -106,9 +108,14 @@ export interface StateFields {
 
 type Listener = (key: keyof StateFields, state: AppState) => void;
 
+/** The body lives (heartbeat, breathing) unless the system asks for less motion. */
+function livingBody(): boolean {
+  try { return !window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
+}
+
 export class AppState implements StateFields {
   quality = QUALITY[1];
-  layers: Record<LayerId, boolean> = { body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true, muscles: true };
+  layers: Record<LayerId, boolean> = { body: true, skeleton: true, organs: true, vessels: true, nervous: true, glass: true, muscles: true, gut: true };
   xray = false;
   collision = true;
   autoScale = true;
@@ -126,7 +133,8 @@ export class AppState implements StateFields {
   wallDist = 10;
   openAhead: OpenAhead = { ratio: 1, at: 0 };
   flying = false;
-  physio = false;
+  physio = livingBody();
+  physioChosen = false;
   physioSpeed = 1;
   physioInfo: PhysioInfo | null = null;
 
@@ -146,6 +154,8 @@ export class AppState implements StateFields {
 
   setLayer(layer: LayerId, on: boolean): void {
     this.layers = { ...this.layers, [layer]: on };
+    // the stomach and the bowels are organs to the user (types.ts UNLISTED)
+    if (layer === 'organs') this.layers.gut = on;
     for (const l of this.listeners) l('layers', this);
   }
 
@@ -155,7 +165,7 @@ export class AppState implements StateFields {
       localStorage.setItem('hv-settings', JSON.stringify({
         quality: this.quality.id, xray: this.xray, collision: this.collision, autoScale: this.autoScale,
         headlamp: this.headlamp, narration: this.narration, stats: this.stats, layers: this.layers,
-        physio: this.physio, physioSpeed: this.physioSpeed,
+        physio: this.physio, physioChosen: this.physioChosen, physioSpeed: this.physioSpeed,
       }));
     } catch { /* ignore */ }
   }
@@ -173,13 +183,17 @@ export class AppState implements StateFields {
       this.autoScale = typeof s.autoScale === 'boolean' ? s.autoScale : true;
       this.headlamp = typeof s.headlamp === 'boolean' ? s.headlamp : true;
       this.stats = s.stats === true;
-      this.physio = s.physio === true;
+      // (settings saved while the animation was off by default say nothing about the player's wish)
+      this.physioChosen = s.physioChosen === true;
+      this.physio = this.physioChosen ? s.physio === true : livingBody();
       this.physioSpeed = [0.25, 0.5, 1].includes(s.physioSpeed) ? s.physioSpeed : 1;
       if (s.layers && typeof s.layers === 'object') {
         const L = { ...this.layers };
         for (const id of Object.keys(L) as LayerId[]) if (typeof s.layers[id] === 'boolean') L[id] = s.layers[id];
         // settings saved before the muscles layer existed: the muscles follow the skin
         if (typeof s.layers.muscles !== 'boolean') L.muscles = L.body;
+        // … and before the gut layer: the bowels follow the organs
+        if (typeof s.layers.gut !== 'boolean') L.gut = L.organs;
         this.layers = L;
       }
     } catch { /* ignore */ }

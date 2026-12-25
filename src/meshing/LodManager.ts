@@ -72,7 +72,8 @@
  *    the stomach: the first visible frame differed from the settled view in 2–12 % of the pixels
  *    (before: 47–49 %, and ~14 % for 3–4 s).
  *  - Thin layers in X-ray (THIN_LAYERS: vessels, nerves) are meshed with cells ≤ THIN_CELL (res ×2 /
- *    ×4 at the coarse levels; per-layer resolution, requests split by resolution).
+ *    ×4 at the coarse levels; per-layer resolution, requests split by resolution). So are the bones
+ *    of the hands and feet where they show (LIMB_END_BOXES).
  *  - Budget accounting: chunks the occlusion queries culled weigh HIDDEN_TRI_W as well; a tree left
  *    in the merge hysteresis band over the budget is trimmed (trim). The budget prediction follows
  *    the leaves needing ≥ 2 splits child by child (budgetThreshold with leaf boxes).
@@ -208,6 +209,27 @@ const OUT_VIEW_LATCH = 30;
  */
 export const FACE_BOX: readonly number[] = [-0.095, 1.49, -0.03, 0.095, 1.73, 0.135];
 const FACE_ERR = 2;
+/**
+ * Forearms with the hands, shanks with the feet, P space. Where the bones show (body layer hidden, X-ray) the
+ * skeleton is meshed there with cells of at most THIN_CELL: at the coarse cells of a full-figure view the finger
+ * bones, thinner than a cell, grew into mittens, and the fibula into a plate.
+ */
+export const LIMB_END_BOXES: readonly (readonly number[])[] = [
+  [0.230, 0.670, -0.060, 0.352, 1.130, 0.100], [-0.352, 0.670, -0.060, -0.230, 1.130, 0.100],
+  [0.062, 0, -0.074, 0.158, 0.480, 0.208], [-0.158, 0, -0.074, -0.062, 0.480, 0.208],
+];
+/**
+ * … and the thighs, for the organs layer in X-ray alone: the lymph collectors, all it has in the limbs
+ * (lymphatic/build.ts), grew into ragged sheets there on low quality. (Not the upper arms: their nodes hold
+ * the lungs and the liver too, and the triangles would be missing elsewhere.)
+ */
+export const LIMB_BOXES: readonly (readonly number[])[] = [
+  ...LIMB_END_BOXES,
+  [0.040, 0.480, -0.060, 0.170, 0.800, 0.110], [-0.170, 0.480, -0.060, -0.040, 0.800, 0.110],
+];
+/** … where the cells are larger than this (m): low quality. On medium they hold at 5.2 mm, and the budget is full. */
+const COLLECTOR_CELL = 0.006;
+const SKELETON = LAYERS.indexOf('skeleton'), ORGANS = LAYERS.indexOf('organs');
 /** … and of these the nodes at the eyes with the skin off: the iris and the pupil came out as squares. */
 const EYE_ERR = 4;
 /**
@@ -277,7 +299,9 @@ const LOS_MAX_T = 5;
  * muscles are not needed: they lie under the skin and form no lumen wall, so hiding them reveals
  * nothing the model hides (see UNDER_SKIN).
  */
-const OCCLUDERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous'];
+const OCCLUDERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'gut'];
+/** Visibility key of OCCLUDERS with all of them shown. */
+const ALL_OCCLUDE = '1'.repeat(OCCLUDERS.length);
 /**
  * Layers wholly under the skin (≥ 5.8 mm, muscles/util.ts INSET) and outside every lumen (≥ CLEARANCE
  * from the walls): while the camera is outside the opaque skin or in a lumen, with every layer of
@@ -588,6 +612,17 @@ export interface BudgetGeometry {
   cam: ArrayLike<number>;
   view: LodView;
   res: number;
+  /** Triangles of tris[i] in layers held at cells of THIN_CELL: splitting the leaf adds none until its own cells are that fine. */
+  fine?: ArrayLike<number>;
+}
+/** log2 of a node's cells against THIN_CELL, rounded up (resOf: a held layer's resolution is × 2 to this power, at most THIN_MAX). */
+function fineLevel(cell: number): number {
+  return Math.ceil(Math.log2(cell / THIN_CELL) - 1e-9);
+}
+/** Triangles of a held layer after k more splits (merges: k < 0) of a node of fineLevel a, × those it has now: 4 ^ this. */
+function fineSplits(a: number, k: number): number {
+  const m = Math.log2(THIN_MAX);
+  return k + Math.min(Math.max(a - k, 0), m) - Math.min(Math.max(a, 0), m);
 }
 /** Work cap (descendant boxes visited) of one recursive leaf prediction; beyond it, the closed form. */
 const PREDICT_WORK = 4096;
@@ -605,7 +640,10 @@ const THETA_TOL = 1e-3;
  * With `geo` (leaf boxes), a leaf that needs two or more splits is predicted child by child: the
  * error of a descendant falls with its own distance, so only the ones near the camera keep
  * splitting (the closed form assumes all 8^k do; right after a teleport into a coarse region that
- * overestimated the count ~100× and held θ at its maximum for a second).
+ * overestimated the count ~100× and held θ at its maximum for a second). Layers held at fine cells
+ * (geo.fine) grow only once the node's own cells are as fine: counted ×4 like the others, the vessels
+ * and nerves of an X-ray view filled the budget on paper, and the skull stayed at the coarse cells of
+ * the view before (1.2 M of 1.6 M triangles).
  */
 export function budgetThreshold(
   err: ArrayLike<number>, tris: ArrayLike<number>, depth: ArrayLike<number>, count: number,
@@ -634,27 +672,37 @@ export function budgetFits(
   budget: number, maxDepth: number, mergeHyst = MERGE_HYST,
   weight?: ArrayLike<number>, hardBudget = Infinity, geo?: BudgetGeometry,
 ): (theta: number) => boolean {
-  const stack: number[] = [];
+  const stack: number[] = [], fine = geo?.fine;
+  // triangles of leaf i after k more splits (merges: k < 0)
+  const after = (i: number, k: number): number => {
+    const f = fine ? fine[i] : 0;
+    return f > 0 ? (tris[i] - f) * 4 ** k + f * 4 ** fineSplits(fineLevel(geo!.size[i] / geo!.res), k) : tris[i] * 4 ** k;
+  };
   // predicted triangles of leaf i refined to θ, descendant by descendant (k ≥ 2 splits)
   const grow = (i: number, theta: number): number => {
     const g = geo!, c = g.cam;
     const s0 = g.size[i], x0 = g.min[3 * i], y0 = g.min[3 * i + 1], z0 = g.min[3 * i + 2];
     const raw = screenError(s0 / g.res, boxDist(c, x0, y0, z0, s0), g.view);
     const f = raw > 0 ? err[i] / raw : 0;
+    // triangles, k levels down, of one of the 8^l descendants at level l
+    const share = (l: number, k: number) => after(i, k) / 8 ** l;
+    const each: number[] = [];
     let total = 0, work = 0;
     stack.length = 0;
-    stack.push(x0, y0, z0, s0, depth[i], tris[i]);
+    stack.push(x0, y0, z0, s0, depth[i]);
     while (stack.length) {
-      const t = stack.pop()!, d = stack.pop()!, s = stack.pop()!, z = stack.pop()!, y = stack.pop()!, x = stack.pop()!;
+      const d = stack.pop()!, s = stack.pop()!, z = stack.pop()!, y = stack.pop()!, x = stack.pop()!;
       const e = f * screenError(s / g.res, boxDist(c, x, y, z, s), g.view);
-      if (!(e > theta) || d >= maxDepth) { total += t; continue; }
+      // (a surface through 8 children: each has 1/8 of the triangles of its whole level)
+      const l = d - depth[i];
+      if (!(e > theta) || d >= maxDepth) { total += each[l] ?? (each[l] = share(l, l)); continue; }
       if (++work > PREDICT_WORK) {
         // closed form for the rest (an upper bound: errors at least halve per level)
-        total += t * 4 ** Math.min(Math.ceil(Math.log2(e / theta) - 1e-9), maxDepth - d);
+        total += share(l, l + Math.min(Math.ceil(Math.log2(e / theta) - 1e-9), maxDepth - d));
         continue;
       }
       const h = s / 2;
-      for (let o = 0; o < 8; o++) stack.push(x + (o & 1) * h, y + ((o >> 1) & 1) * h, z + ((o >> 2) & 1) * h, h, d + 1, t / 2);
+      for (let o = 0; o < 8; o++) stack.push(x + (o & 1) * h, y + ((o >> 1) & 1) * h, z + ((o >> 2) & 1) * h, h, d + 1);
     }
     return total;
   };
@@ -666,10 +714,10 @@ export function budgetFits(
       let x: number;
       if (e > theta) {
         const k = Math.min(Math.ceil(Math.log2(e / theta) - 1e-9), Math.max(0, maxDepth - depth[i]));
-        x = k >= 2 && geo ? grow(i, theta) : tris[i] * 4 ** k;
+        x = k >= 2 && geo ? grow(i, theta) : after(i, k);
       } else if (e > 0 && 2 * e < m) {
         const j = Math.min(Math.floor(Math.log2(m / e)), depth[i]);
-        x = tris[i] / 4 ** j;
+        x = after(i, -j);
       } else {
         x = tris[i];
       }
@@ -739,6 +787,8 @@ export class LodManager {
   skinWindows: Box[] | null = null;
   /** The face's box of finer detail (FACE_BOX; in S in scan mode: app/scanSpace.ts scanFaceBox). */
   faceBox: readonly number[] = FACE_BOX;
+  /** The boxes of finer bones and collectors: LIMB_BOXES, set by the app (in S in scan mode); none in other scenes. */
+  limbBoxes: readonly (readonly number[])[] = [];
   /** The body layer is hidden: the eyeballs stand free (EYE_ERR). */
   private bare = false;
   /** The node meets the window of an eye (skinWindows: the first two). */
@@ -746,6 +796,16 @@ export class LodManager {
     const m = n.min, s = n.size, W = this.skinWindows;
     for (let k = 0; W && k < 2; k++) {
       const b = W[k];
+      if (m[0] < b[3] && m[0] + s > b[0] && m[1] < b[4] && m[1] + s > b[1] && m[2] < b[5] && m[2] + s > b[2]) return true;
+    }
+    return false;
+  }
+
+  /** The node meets a limb where layer L is meshed finer. */
+  private atLimb(n: LodNode, L: number): boolean {
+    const m = n.min, s = n.size, k = Math.min(this.limbBoxes.length, L === SKELETON ? LIMB_END_BOXES.length : LIMB_BOXES.length);
+    for (let i = 0; i < k; i++) {
+      const b = this.limbBoxes[i];
       if (m[0] < b[3] && m[0] + s > b[0] && m[1] < b[4] && m[1] + s > b[1] && m[2] < b[5] && m[2] + s > b[2]) return true;
     }
     return false;
@@ -800,6 +860,8 @@ export class LodManager {
    *  HIDDEN_TRI_W) and plain. */
   private estTris = 0;
   private estRaw = 0;
+  /** tris(): see there. */
+  private trisFine = 0;
   /** Split candidates and split nodes whose children are all leaves in the merge hysteresis band
    *  (see trim), in walk order — this frame's and the last one's (replays copy from those). */
   private wCands: LodNode[] = [];
@@ -814,12 +876,15 @@ export class LodManager {
   private leafW: Float64Array = new Float64Array(1024);
   private leafMin: Float64Array = new Float64Array(3 * 1024);
   private leafSize: Float64Array = new Float64Array(1024);
+  /** … of its triangles, those of layers held at fine cells (BudgetGeometry.fine). */
+  private leafFine: Float64Array = new Float64Array(1024);
   private pErr: Float64Array = new Float64Array(1024);
   private pTris: Float64Array = new Float64Array(1024);
   private pDepth: Float64Array = new Float64Array(1024);
   private pW: Float64Array = new Float64Array(1024);
   private pMin: Float64Array = new Float64Array(3 * 1024);
   private pSize: Float64Array = new Float64Array(1024);
+  private pFine: Float64Array = new Float64Array(1024);
   /** Incremental walk: camera epoch (the walk inputs but the camera orientation), frustum epoch and
    *  their signatures; merges held back by a neighbour this walk; nodes walked / replayed. */
   private epoch = 0;
@@ -1261,7 +1326,7 @@ export class LodManager {
     this.usFrame = this.frame;
     this.usPos[0] = c.x; this.usPos[1] = c.y; this.usPos[2] = c.z;
     let hide = false;
-    if (A.hull && !this.xrayOn(state) && occ === '11111') {
+    if (A.hull && !this.xrayOn(state) && occ === ALL_OCCLUDE) {
       // (the occlusion update of this frame answered the same questions within a quarter of the
       // observer size: the hull and the lumens containing the camera)
       const o = this.occCam;
@@ -1723,11 +1788,17 @@ export class LodManager {
     return this.view.eps / EPS_SCALE;
   }
 
-  /** Mesh resolution of layer L at depth d (see THIN_CELL). */
-  private resOf(L: number, d: number): number {
-    if (!this.xray || !this.thin[L]) return this.res;
+  /** Layer L is meshed in node n with cells of THIN_CELL at any depth (the collectors only at one: not counted). */
+  private heldFine(L: number, n: LodNode): boolean {
+    return L === SKELETON ? (this.bare || this.xray) && this.atLimb(n, L) : L !== ORGANS && this.xray && this.thin[L];
+  }
+
+  /** Mesh resolution of layer L in node n (see THIN_CELL, LIMB_BOXES). */
+  private resOf(L: number, n: LodNode): number {
+    const size = n.size;
+    if (size / this.res <= THIN_CELL) return this.res;
+    if (!(L === ORGANS ? this.xray && size / this.res > COLLECTOR_CELL && this.atLimb(n, L) : this.heldFine(L, n))) return this.res;
     let r = this.res;
-    const size = TOP_SIZE / 2 ** d;
     while (size / r > THIN_CELL && r < this.res * THIN_MAX) r *= 2;
     return r;
   }
@@ -2018,14 +2089,18 @@ export class LodManager {
       hi = Math.min(hi, this.kHi);
       km = this.kM;
     } else {
-      let t = this.tris(n, held);
+      let t = this.tris(n, held), fine = this.trisFine;
       const w = this.triWeight(n, held);
       // prefetching: the old view's leaves that the target merges away count as merged
       const mt = th / MERGE_HYST;
-      if (this.prefetching && err > 0 && 2 * err < mt) t /= 4 ** Math.min(Math.floor(Math.log2(mt / err)), n.depth);
+      if (this.prefetching && err > 0 && 2 * err < mt) {
+        const j = Math.min(Math.floor(Math.log2(mt / err)), n.depth);
+        t /= 4 ** j;
+        fine /= 4 ** j;
+      }
       this.estTris += t * w;
       this.estRaw += t;
-      this.pushLeaf(n, err, t, w);
+      this.pushLeaf(n, err, t, fine, w);
     }
     n.thLo = lo;
     n.thHi = hi;
@@ -2116,11 +2191,11 @@ export class LodManager {
       this.reserveLeaves(k + len);
       if (len < 32) {
         // (a few leaves: element by element, no typed-array views to allocate)
-        const e = this.leafErr, t = this.leafTris, d = this.leafDepth, w = this.leafW, z = this.leafSize, m = this.leafMin;
-        const pe = this.pErr, pt = this.pTris, pd = this.pDepth, pw = this.pW, pz = this.pSize, pm = this.pMin;
+        const e = this.leafErr, t = this.leafTris, d = this.leafDepth, w = this.leafW, z = this.leafSize, m = this.leafMin, fi = this.leafFine;
+        const pe = this.pErr, pt = this.pTris, pd = this.pDepth, pw = this.pW, pz = this.pSize, pm = this.pMin, pf = this.pFine;
         for (let i = 0; i < len; i++) {
           const a = oL + i, b = k + i;
-          e[b] = pe[a]; t[b] = pt[a]; d[b] = pd[a]; w[b] = pw[a]; z[b] = pz[a];
+          e[b] = pe[a]; t[b] = pt[a]; d[b] = pd[a]; w[b] = pw[a]; z[b] = pz[a]; fi[b] = pf[a];
           m[3 * b] = pm[3 * a]; m[3 * b + 1] = pm[3 * a + 1]; m[3 * b + 2] = pm[3 * a + 2];
         }
       } else {
@@ -2129,6 +2204,7 @@ export class LodManager {
         this.leafDepth.set(this.pDepth.subarray(oL, oL + len), k);
         this.leafW.set(this.pW.subarray(oL, oL + len), k);
         this.leafSize.set(this.pSize.subarray(oL, oL + len), k);
+        this.leafFine.set(this.pFine.subarray(oL, oL + len), k);
         this.leafMin.set(this.pMin.subarray(3 * oL, 3 * (oL + len)), 3 * k);
       }
       this.leafN = k + len;
@@ -2322,6 +2398,7 @@ export class LodManager {
     this.leafW = grow(this.leafW, 1);
     this.leafMin = grow(this.leafMin, 3);
     this.leafSize = grow(this.leafSize, 1);
+    this.leafFine = grow(this.leafFine, 1);
   }
 
   /** Start a walk: this frame's lists become the last one's. */
@@ -2332,6 +2409,7 @@ export class LodManager {
     t = this.pW; this.pW = this.leafW; this.leafW = t;
     t = this.pMin; this.pMin = this.leafMin; this.leafMin = t;
     t = this.pSize; this.pSize = this.leafSize; this.leafSize = t;
+    t = this.pFine; this.pFine = this.leafFine; this.leafFine = t;
     this.leafN = 0;
     let c = this.pCands; this.pCands = this.wCands; this.wCands = c;
     c = this.pTrims; this.pTrims = this.wTrims; this.wTrims = c;
@@ -2339,7 +2417,7 @@ export class LodManager {
     this.wTrims.length = 0;
   }
 
-  private pushLeaf(n: LodNode, err: number, tris: number, w: number): void {
+  private pushLeaf(n: LodNode, err: number, tris: number, fine: number, w: number): void {
     this.reserveLeaves(this.leafN + 1);
     const i = this.leafN++;
     this.leafErr[i] = err;
@@ -2350,6 +2428,7 @@ export class LodManager {
     this.leafMin[3 * i + 1] = n.min[1];
     this.leafMin[3 * i + 2] = n.min[2];
     this.leafSize[i] = n.size;
+    this.leafFine[i] = fine;
   }
 
   /** Split candidates by decreasing error while the estimated triangle count stays within budget. */
@@ -2364,12 +2443,12 @@ export class LodManager {
     for (let i = 0; i < cand.length; i++) {
       const n = cand[i];
       if (n.err <= this.theta) break;
-      const t = this.tris(n, n.held), w = this.triWeight(n, n.held);
-      // children ≈ 4× the parent's triangles; a node with no estimate yet is always allowed
-      if ((this.estTris + 3 * t * w > budget || this.estRaw + 3 * t > this.tuning.hardBudget * budget) && t > 0) continue;
+      const t = this.splitTris(n), w = this.triWeight(n, n.held);
+      // a node with no estimate yet is always allowed
+      if ((this.estTris + t * w > budget || this.estRaw + t > this.tuning.hardBudget * budget) && t > 0) continue;
       if (!n.alive || n.children) continue; // (split already by a neighbour's balance)
-      this.estTris += 3 * t * w;
-      this.estRaw += 3 * t;
+      this.estTris += t * w;
+      this.estRaw += t;
       if (arriving) this.unbalanced = true;
       else this.balance(n);
       this.splitNow(n);
@@ -2437,9 +2516,9 @@ export class LodManager {
       const dx = (o % 3) - 1, dy = (((o / 3) | 0) % 3) - 1, dz = ((o / 9) | 0) - 1;
       for (let m = this.across(n, dx, dy, dz); m && m.depth < n.depth && !m.children && m.depth < maxDepth; m = this.across(n, dx, dy, dz)) {
         this.balance(m);
-        const t = this.tris(m, m.held), w = this.triWeight(m, m.held);
-        this.estTris += 3 * t * w;
-        this.estRaw += 3 * t;
+        const t = this.splitTris(m), w = this.triWeight(m, m.held);
+        this.estTris += t * w;
+        this.estRaw += t;
         this.splitNow(m);
         this.balanced++;
       }
@@ -2628,7 +2707,7 @@ export class LodManager {
     c[0] = this.cam.x; c[1] = this.cam.y; c[2] = this.cam.z;
     const fits = budgetFits(this.leafErr, this.leafTris, this.leafDepth, this.leafN, q.triBudget, q.maxDepth,
       MERGE_HYST, this.leafW, this.tuning.hardBudget * q.triBudget,
-      { min: this.leafMin, size: this.leafSize, cam: c, view: this.view, res: this.res });
+      { min: this.leafMin, size: this.leafSize, cam: c, view: this.view, res: this.res, fine: this.leafFine });
     const target = this.target, prev = this.theta, max = target * MAX_RELAX, fall = prev * 0.93;
     let want: number;
     if (fits(target)) want = target;
@@ -2653,21 +2732,29 @@ export class LodManager {
     this.theta = want >= prev ? want : Math.max(want, fall);
   }
 
-  /** Triangles of a node over the visible, not held layers (estimate while results are missing). */
+  /** Triangles of a node over the visible, not held layers (estimate while results are missing); trisFine: of layers held at fine cells. */
   private tris(n: LodNode, held: number): number {
-    let t = 0;
+    let t = 0, fine = 0;
     for (const L of this.visibleIdx) {
       const s = n.slots[L];
       if (s.empty || held & (1 << L) || n.hidMask & (1 << L)) continue;
-      if (s.chunk) t += this.chunkTris(s.chunk, L, n.depth);
-      else if (s.res === 0) t += s.est;
+      const x = s.chunk ? this.chunkTris(s.chunk, L, n) : s.res === 0 ? s.est : 0;
+      t += x;
+      if (this.heldFine(L, n)) fine += x;
     }
+    this.trisFine = fine;
     return t;
   }
 
+  /** Triangles a split of n adds: ≈ 4× the parent's in all, but for the layers held at fine cells (BudgetGeometry.fine). */
+  private splitTris(n: LodNode): number {
+    const t = this.tris(n, n.held), f = this.trisFine;
+    return 3 * (t - f) + (f > 0 ? f * (4 ** fineSplits(fineLevel(n.size / this.res), 1) - 1) : 0);
+  }
+
   /** Core triangles of a chunk at the current resolution (scaled for a stale-resolution chunk). */
-  private chunkTris(c: ChunkMesh, L: number, d: number): number {
-    const r = this.resOf(L, d) / c.res;
+  private chunkTris(c: ChunkMesh, L: number, n: LodNode): number {
+    const r = this.resOf(L, n) / c.res;
     return c.coreTriangles(this.drawInterior) * r * r;
   }
 
@@ -2706,8 +2793,10 @@ export class LodManager {
               c.emptyM |= 1 << L;
               c.slots[L].res = ps.res;
             } else {
-              // a surface split in 8 at twice the resolution: ≈ 4× the triangles in all, ½ per child
-              c.slots[L].est = (ps.chunk ? this.chunkTris(ps.chunk, L, n.depth) : ps.est) / 2;
+              // a surface split in 8 at twice the resolution: ≈ 4× the triangles in all, ½ per child (a layer
+              // held at fine cells: at the same one)
+              const r = this.resOf(L, c) / this.resOf(L, n);
+              c.slots[L].est = (ps.chunk ? this.chunkTris(ps.chunk, L, n) : ps.est) * r * r / 2;
               this.adoptCached(c, L, true);
             }
           }
@@ -2770,7 +2859,7 @@ export class LodManager {
       s.miss = v;
       return false;
     }
-    if (!(e.empty || e.res === this.resOf(L, n.depth) || (anyRes && !hasResult(s)))) return false;
+    if (!(e.empty || e.res === this.resOf(L, n) || (anyRes && !hasResult(s)))) return false;
     this.cache.take(key);
     this.assign(n, L, e.res, e.empty, e.chunk);
     return true;
@@ -2785,7 +2874,7 @@ export class LodManager {
       this.setEmpty(n, L, res);
       return;
     }
-    const want = this.resOf(L, n.depth);
+    const want = this.resOf(L, n);
     if (res !== want && s.res === want && !s.empty) {
       // an old-resolution result arriving after the current one: keep it for a quality switch-back
       if (chunk) this.cache.put(cacheKey(n.key, L), { res, empty: false, chunk });
@@ -2829,7 +2918,7 @@ export class LodManager {
   private updateOcclusion(state: AppState): void {
     const A = this.anatomy, cav = this.cav;
     const visKey = OCCLUDERS.map((l) => (this.visible[LAYER_INDEX[l]] ? 1 : 0)).join('');
-    if (!cav || !A.hull || this.xrayOn(state) || visKey !== '11111') {
+    if (!cav || !A.hull || this.xrayOn(state) || visKey !== ALL_OCCLUDE) {
       this.occ = null;
       this.sight = null;
       this.occFrame = -100;
@@ -3268,7 +3357,7 @@ export class LodManager {
     let missing = false;
     for (const L of this.visibleIdx) {
       const s = n.slots[L];
-      const r = this.resOf(L, n.depth);
+      const r = this.resOf(L, n);
       if (s.empty || s.res === r || held & (1 << L)) continue;
       if (s.pending && s.pendingRes === r) continue;
       if (this.adoptCached(n, L, false)) continue;
@@ -3333,7 +3422,7 @@ export class LodManager {
       if (!n.alive) continue;
       // drop layers that got a result / a request since the backlog was built
       const layers = nd.layers.filter((L) => {
-        const s = n.slots[L], r = this.resOf(L, n.depth);
+        const s = n.slots[L], r = this.resOf(L, n);
         return this.visible[L] && !s.empty && s.res !== r && !(s.pending && s.pendingRes === r);
       });
       if (!layers.length) continue;
@@ -3342,10 +3431,10 @@ export class LodManager {
       // request per resolution (thin layers in X-ray). Layers not dispatched stay in the backlog.
       let groups: number[][] | null = null;
       if (layers.length > 1 && n.depth <= SPLIT_LAYERS_DEPTH) groups = layers.map((L) => [L]);
-      else if (layers.some((L) => this.resOf(L, n.depth) !== this.resOf(layers[0], n.depth))) {
+      else if (layers.some((L) => this.resOf(L, n) !== this.resOf(layers[0], n))) {
         const by = new Map<number, number[]>();
         for (const L of layers) {
-          const r = this.resOf(L, n.depth);
+          const r = this.resOf(L, n);
           const g = by.get(r);
           if (g) g.push(L); else by.set(r, [L]);
         }
@@ -3365,7 +3454,7 @@ export class LodManager {
   private dispatch(nd: Need, pool: WorkerPool): void {
     const n = nd.node, id = this.nextId++;
     // (all layers of a request have one resolution: pump splits the others)
-    const res = this.resOf(nd.layers[0], n.depth);
+    const res = this.resOf(nd.layers[0], n);
     const req: MeshRequest = {
       type: 'mesh', id, min: n.min, size: n.size, res, layers: nd.layers.map((L) => LAYERS[L]),
     };

@@ -74,6 +74,36 @@ export function slabBox(c: V3, normal: V3, along: V3, hLong: number, hWide: numb
   return S.box(c, [hWide, hLong, hThick], { m: frame(ex, ey, ez), round, ...o });
 }
 
+/**
+ * A surface of grid points (rows × columns) resampled to (n + 1) × (m + 1) points on the Catmull–Rom surface
+ * through them (parameters evenly over the grid's own indices): the plates between the points turn by so
+ * little from one to the next that the joints of a loft do not show.
+ */
+export function resampleGrid(g: V3[][], n: number, m: number): V3[][] {
+  const line = (p: V3[], t: number): V3 => {
+    const k = p.length - 1, i = Math.min(k - 1, Math.floor(t * k)), u = t * k - i;
+    const a = p[i], b = p[i + 1];
+    // (the ends continue straight)
+    const z = i > 0 ? p[i - 1] : sub(mul(a, 2), b), c = i < k - 1 ? p[i + 2] : sub(mul(b, 2), a);
+    const w = [((2 - u) * u - 1) * u / 2, ((3 * u - 5) * u * u + 2) / 2, ((4 - 3 * u) * u + 1) * u / 2, (u - 1) * u * u / 2];
+    return [0, 1, 2].map((q) => z[q] * w[0] + a[q] * w[1] + b[q] * w[2] + c[q] * w[3]) as V3;
+  };
+  const cols = Array.from({ length: m + 1 }, (_, j) => g.map((r) => line(r, j / m)));
+  return Array.from({ length: n + 1 }, (_, i) => cols.map((c) => line(c, i / n)));
+}
+
+/**
+ * The flat plate of a loft over the four points a, b (one row) and c, d (the next), half a millimetre over its
+ * neighbours (on the convex side of the sheet each overlap stands out by its length times the turn between the plates).
+ */
+export function loftPlate(a: V3, b: V3, c: V3, d: V3, hThick: number, o?: S.Tags): SdfNode {
+  const u = norm(sub(add(b, d), add(a, c)));
+  const vr = sub(add(c, d), add(a, b));
+  const v = norm(sub(vr, mul(u, dot(vr, u))));
+  const hu = 0.25 * (len(sub(b, a)) + len(sub(d, c))) + 0.0005, hv = 0.25 * (len(sub(c, a)) + len(sub(d, b))) + 0.0005;
+  return slabBox(mul(add(add(a, b), add(c, d)), 0.25), cross(u, v), v, hv, hu, hThick, 0.0002, o);
+}
+
 /** Half-space bounded by a big box (finite bounds so pruning works): solid on the side of `n` from point p. */
 export function halfBox(p: V3, n: V3, size = 0.25): SdfNode {
   const nn = norm(n);

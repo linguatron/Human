@@ -8,8 +8,16 @@ import type { SdfNode, V3 } from '../sdf/types';
  * Render / collision layers. All but `glass` are solid (collide). New layers are APPENDED: the index
  * of a layer is part of saved links (tours/views.ts flags), per-layer arrays and Shift+digit keys.
  */
-export type LayerId = 'body' | 'skeleton' | 'organs' | 'vessels' | 'nervous' | 'glass' | 'muscles';
-export const LAYERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'glass', 'muscles'];
+export type LayerId = 'body' | 'skeleton' | 'organs' | 'vessels' | 'nervous' | 'glass' | 'muscles' | 'gut';
+export const LAYERS: LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'glass', 'muscles', 'gut'];
+
+/**
+ * Layers without a switch or a name of their own: the walls of the stomach and the bowels belong to the
+ * organs for the user (AppState.setLayer: they follow them). A layer apart from the organs because views of
+ * what lies behind the bowels hide them alone (Poi.layers gut: false), and apart from the body because the
+ * opened body would be empty without them.
+ */
+export const UNLISTED: readonly LayerId[] = ['gut'];
 
 /**
  * Layers X-ray mode hides: the muscles would cover the organs the translucent skin is meant to show.
@@ -81,6 +89,11 @@ export interface LumenSystem {
    * bone ends). The walls and the lumens' own uses take `node`.
    */
   solidNode?: SdfNode;
+  /**
+   * The lumen as carved from the skeleton, when it differs from `solidNode` / `node`: a lumen carves its lining
+   * onto what it cuts, but a bare skull has no mucosa (its nose was painted red).
+   */
+  boneNode?: SdfNode;
 }
 
 export interface SolidPart {

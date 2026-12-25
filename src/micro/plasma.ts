@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three';
 import { ChunkPatcher, patchVertexLogDepth } from '../render/shaderUtil';
+import { LOOK } from '../render/post';
 import type { V3 } from '../sdf/types';
 import { MC_PLASMA } from './microGlsl';
 import { MICRO_UNIFORMS } from './microMaterials';
@@ -31,6 +32,8 @@ uniform float uMcFrame;
 uniform float uDepth;
 uniform float uBand;
 uniform float uAlpha;
+uniform float uDeep;
+uniform vec3 uFar;
 #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
 uniform float logDepthBufFC;
 #endif
@@ -41,11 +44,13 @@ void main() {
   gl_FragColor = vec4( mcPlasma( normalize( vDir ), 1.0 ), uAlpha );
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  // in a vessel seen whole the glow is the colour its walls sink into (Lighting's fog): no disc at the end of the tube
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, linearToOutputTexel( vec4( uFar, 1.0 ) ).rgb, 0.8 * uDeep );
   // (dither against banding of the dark gradient)
   float n = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
   gl_FragColor.rgb += ( n - 0.5 ) / 255.0;
   n = fract( 52.9829189 * fract( dot( gl_FragCoord.xy + uMcFrame * 5.588238, vec2( 0.06711056, 0.00583715 ) ) ) );
-  float w = uDepth * mix( uBand, 1.0, sqrt( n ) );
+  float w = uDepth * mix( mix( uBand, 1.0, sqrt( n ) ), uBand - 0.28 * log( 1.0 - 0.999 * n ), uDeep );
   #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
     gl_FragDepth = log2( 1.0 + w ) * logDepthBufFC * 0.5;
   #else
@@ -159,13 +164,15 @@ export class PlasmaField {
   private readonly depth = { value: 1 };
   /** Where walls begin to sink into the glow (part of `depth`). */
   private readonly band = { value: 0.3 };
+  /** 0: single cells in the plasma, 1: a vessel seen whole. */
+  private readonly deep = { value: 0 };
   private readonly far;
   private readonly motes;
 
   constructor(private readonly scene: THREE.Scene) {
     const back = new THREE.BufferGeometry();
     back.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-    this.add('backdrop', back, BACK_VERT, BACK_FRAG, { uDepth: this.depth, uBand: this.band, uAlpha: this.alpha }, -1002);
+    this.add('backdrop', back, BACK_VERT, BACK_FRAG, { uDepth: this.depth, uBand: this.band, uAlpha: this.alpha, uDeep: this.deep, uFar: { value: LOOK.depth } }, -1002);
     const disc = (vert: THREE.Vector4) => ({
       uShift: { value: new THREE.Vector3() }, uBox: { value: 1 }, uDisc: { value: vert }, uRange: { value: new THREE.Vector2(0, 1) }, uAlpha: { value: 0 },
     });
@@ -208,7 +215,7 @@ export class PlasmaField {
     const big = Math.min(Math.max(Math.log(s / 2e-5) / Math.log(20), 0), 1);
     const reach = Math.max(cells * 3, s * (22 + 18 * big)), near = cells * 0.85 * (1 - big) + reach * 0.5 * big;
     this.depth.value = reach * 1.1;
-    this.band.value = 0.3 + 0.3 * big;
+    this.deep.value = big;
     this.far.uDisc.value.y = 0.016 + 0.05 * big;
     const place = (u: PlasmaField['far'], box: number, near: number, far: number, a: number) => {
       u.uBox.value = box;
@@ -216,7 +223,7 @@ export class PlasmaField {
       u.uRange.value.set(near, far);
       u.uAlpha.value = a;
     };
-    place(this.far, reach * 2, near, reach, vis * (1 - 0.72 * big));
+    place(this.far, reach * 2, near, reach, vis * (1 - big));
     place(this.motes, s * 9, s * 0.5, s * 4.5, vis);
     this.motes.uDisc.value.x = Math.min(1.1e-7, s * 0.012);
   }

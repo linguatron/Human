@@ -26,6 +26,13 @@ import * as THREE from 'three';
 export const LOOK = {
   /** 0: studio around the body, 1: endoscope inside. */
   inside: 0,
+  /** Colour of the fog: the depth of the lumen (the blood's glow of micro/plasma.ts ends in the same one). */
+  depth: new THREE.Color(0),
+  /** The observer in a blood-filled lumen (0...1; this and the next two are written by MicroSystem). */
+  blood: 0,
+  /** The lumen is a vessel, of blood or lymph (0...1; not a chamber of the heart), and its radius (m, 0: unknown). */
+  vessel: 0,
+  bore: 0,
   /** X-ray fade: the transparent body stands in a darker studio and casts only a faint shadow. */
   xray: 0,
   /** Direction towards the key light (world). */
@@ -48,9 +55,11 @@ export const POST = {
   shadowFloorLen: 2.1,
   /** Studio floor: height (m), radius of its pool of light (m), its brightness, reflectivity at grazing view. */
   floorY: -0.004,
-  floorPool: 1.35,
-  floorLight: 0.85,
-  floorMirror: 0.9,
+  floorPool: 1.2,
+  floorLight: 1.25,
+  floorMirror: 1,
+  /** Dark line where something touches the floor (share of the light it takes). */
+  contact: 0.85,
   /** Bloom: strength in the studio / inside, brightness (linear) where it sets in. */
   bloom: 0.05,
   bloomInside: 0.075,
@@ -163,7 +172,7 @@ void main() {
   float n2 = fract( float( ( q.y - q.x ) & 3 ) * 0.25 + 0.125 + uAo.y );
 
   // ---- ambient occlusion (GTAO)
-  float vis = 0.0;
+  float vis = 0.0, open = 0.0;
   float R = uAo.x;
   vec2 rUv = 0.5 * R / uTan;
   for ( int s = 0; s < PO_SLICES; s ++ ) {
@@ -182,7 +191,9 @@ void main() {
       float t = ( float( j ) + n2 ) / float( PO_STEPS );
       vec2 o = dir * rUv * ( t * t * 0.96 + 0.04 );
       vec2 u0 = vUv + o, u1 = vUv - o;
-      float a = abs( lin( u0 ) ) * k, b = abs( lin( u1 ) ) * k;
+      float a = lin( u0 ) * k, b = lin( u1 ) * k;
+      // (the floor does not shade itself)
+      if ( ! ground ) { a = abs( a ); b = abs( b ); }
       if ( a > 0.0 ) {
         vec3 d = pos( u0, a ) - P; float L = length( d );
         h0 = max( h0, mix( low0, dot( d, V ) / max( L, 1e-6 ), clamp( 1.6 - 1.6 * L / R, 0.0, 1.0 ) ) );
@@ -195,14 +206,20 @@ void main() {
     float a0 = - acos( clamp( h1, - 1.0, 1.0 ) ), a1 = acos( clamp( h0, - 1.0, 1.0 ) );
     float sn = sin( n );
     vis += pl * 0.25 * ( ( cn + 2.0 * a0 * sn - cos( 2.0 * a0 - n ) ) + ( cn + 2.0 * a1 * sn - cos( 2.0 * a1 - n ) ) );
+    a0 = - acos( clamp( low1, - 1.0, 1.0 ) ); a1 = acos( clamp( low0, - 1.0, 1.0 ) );
+    open += pl * 0.25 * ( ( cn + 2.0 * a0 * sn - cos( 2.0 * a0 - n ) ) + ( cn + 2.0 * a1 * sn - cos( 2.0 * a1 - n ) ) );
   }
-  vis = clamp( vis / float( PO_SLICES ), 0.0, 1.0 );
+  // (few slices at a grazing view miss the mean of the open floor: against its own value, or its horizon is a row of dark lines)
+  vis = clamp( ground ? vis / max( open, 1e-3 ) : vis / float( PO_SLICES ), 0.0, 1.0 );
 
   // ---- shadow of the key light
   float sh = 0.0;
   float nl = dot( N, uKey );
   if ( uAo.z > 0.0 && nl > 0.0 ) {
-    float len = ground ? uShadow.y * k : uShadow.x;
+    // (at arm's length a hand's breadth is more than the usual share of the distance; closer still the shadow of
+    // what stands out of the picture would come loose from it)
+    float arm = k / ( 1.0 + pow( k / 6.0, 4.0 ) );
+    float len = ground ? uShadow.y * k : clamp( 0.20 * arm, uShadow.x, 0.5 );
     const int M = 14;
     vec3 o = P + N * ( ground ? 0.002 : 0.004 + 0.012 * ( 1.0 - nl ) );
     float hit = 0.0;
@@ -216,7 +233,7 @@ void main() {
       float s = lin( u ) * k;
       if ( s <= 0.0 ) continue;
       float d = - p.z - s; // the ray is behind the surface by d
-      float thick = ground ? 0.28 * k : 0.10;
+      float thick = ground ? 0.28 * k : clamp( 0.12 * arm, 0.10, 0.35 );
       if ( d > 0.003 && d < thick ) { hit = ground ? 1.0 - 0.75 * t : 1.0 - 0.6 * t; break; }
     }
     sh = hit * smoothstep( 0.0, 0.3, nl );
@@ -226,8 +243,8 @@ void main() {
   vec2 mir = vec2( 0.0 );
   if ( ground && uAo.w > 0.0 ) {
     vec3 rd = reflect( - V, N );
-    float far = 1.9 * k, t0 = 0.0, t1 = 0.0, found = 0.0;
-    const int M = 22;
+    float far = 0.9 * k, t0 = 0.0, t1 = 0.0;
+    const int M = 20;
     for ( int j = 0; j < M; j ++ ) {
       t0 = t1;
       float f = ( float( j ) + 0.5 + 0.5 * n2 ) / float( M );
@@ -238,16 +255,18 @@ void main() {
       if ( u.x < 0.0 || u.y < 0.0 || u.x > 1.0 || u.y > 1.0 ) break;
       float s = lin( u ) * k;
       float d = - p.z - s;
-      if ( s > 0.0 && d > 0.0 && d < 0.35 * k ) { found = 1.0; break; }
-    }
-    if ( found > 0.0 ) {
-      for ( int j = 0; j < 5; j ++ ) {
-        float tm = 0.5 * ( t0 + t1 );
-        vec3 p = P + rd * tm;
-        float s = lin( project( p ) ) * k;
-        if ( s > 0.0 && - p.z > s ) t1 = tm; else t0 = tm;
+      if ( s <= 0.0 || d <= 0.0 || d > 0.35 * k ) continue;
+      float a = t0, b = t1, e = d;
+      for ( int i = 0; i < 5; i ++ ) {
+        float tm = 0.5 * ( a + b );
+        vec3 q = P + rd * tm;
+        float g = lin( project( q ) ) * k;
+        if ( g > 0.0 && - q.z > g ) { b = tm; e = - q.z - g; } else a = tm;
       }
-      mir = clamp( project( P + rd * t1 ), 0.001, 0.999 );
+      // (a ray that only passes behind an outline has not met the surface: it drew curtains under the toes)
+      if ( e > 0.02 * k ) continue;
+      mir = clamp( project( P + rd * b ), 0.001, 0.999 );
+      break;
     }
   }
   gl_FragColor = vec4( vis, 1.0 - sh, mir );
@@ -299,9 +318,36 @@ uniform vec3 uUp;
 uniform vec3 uCam;      // camera: x, height above the floor (<= 0: no floor), z
 uniform mat3 uRot;      // view -> world
 uniform vec4 uK;        // AO exponent, shadow share, inside, floor light
-uniform vec2 uFloor;    // radius of the pool of light, mirror
+uniform vec3 uFloor;    // radius of the pool of light, mirror, contact line
+uniform vec2 uPool;     // middle of the pool of light (world x, z)
 ${LINEAR_DEPTH}
 ${SRGB}
+float hash( vec2 p ) { vec3 q = fract( vec3( p.xyx ) * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }
+float noise( vec2 p ) {
+  vec2 i = floor( p ), f = p - i;
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( hash( i ), hash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( hash( i + vec2( 0.0, 1.0 ) ), hash( i + 1.0 ), f.x ), f.y );
+}
+vec2 project( vec3 p ) { return ( p.xy / ( - p.z * uTan ) ) * 0.5 + 0.5; }
+// height of what hangs over the floor point P (view space), up to top; none: 1e3
+float overhang( vec3 P, float top ) {
+  float h0 = 0.0, h1 = 0.0;
+  for ( int j = 1; j <= 7; j ++ ) {
+    h0 = h1;
+    h1 = top * float( j * j ) / 49.0;
+    vec3 p = P + uUp * h1;
+    float s = texture2D( tLin, project( p ) ).r;
+    if ( s <= 0.0 || - p.z < s || - p.z > s + 0.12 ) continue;
+    for ( int i = 0; i < 4; i ++ ) {
+      float h = 0.5 * ( h0 + h1 );
+      p = P + uUp * h;
+      s = texture2D( tLin, project( p ) ).r;
+      if ( s > 0.0 && - p.z > s ) h1 = h; else h0 = h;
+    }
+    return h1;
+  }
+  return 1e3;
+}
 void main() {
   vec4 src = texture2D( tSrc, vUv );
   ivec2 size = textureSize( tDepth, 0 );
@@ -321,14 +367,16 @@ void main() {
   vec4 occ = vec4( 0.0 );
   float W = 0.0;
   vec4 best = vec4( 1.0, 1.0, 0.0, 0.0 );
-  float bd = 1e9;
+  float bd = 1e9, mirror = 0.0;
   for ( int y = 0; y < 2; y ++ ) for ( int x = 0; x < 2; x ++ ) {
     vec2 u = ( i0 + vec2( float( x ), float( y ) ) + 0.5 ) / uHalf;
     float l = texture2D( tLin, u ).r;
     vec4 o = texture2D( tOcc, u );
     float e = l * w > 0.0 ? abs( abs( l ) - abs( w ) ) / abs( w ) : 10.0;
-    if ( e < bd ) { bd = e; best = o; }
-    float g = ( x == 0 ? 1.0 - f.x : f.x ) * ( y == 0 ? 1.0 - f.y : f.y ) * exp( - 60.0 * e ) + 1e-6;
+    if ( e < bd ) { bd = e; best.xy = o.xy; }
+    float near = ( x == 0 ? 1.0 - f.x : f.x ) * ( y == 0 ? 1.0 - f.y : f.y );
+    if ( l < 0.0 && o.z > 0.0 ) { mirror += near; best.zw = o.zw; }
+    float g = near * exp( - 60.0 * e ) + 1e-6;
     occ += o * g; W += g;
   }
   occ = bd < 0.2 && W > 1e-3 ? occ / W : best;
@@ -336,26 +384,37 @@ void main() {
   vec3 c = poToLinear( src.rgb );
   if ( ground ) {
     vec3 p = uRot * ( dir * - w ) + vec3( uCam.x, 0.0, uCam.z );
-    float r = length( p.xz - vec2( 0.0, 0.02 ) );
+    float r = length( p.xz - uPool );
     // polished dark floor: a pool of light under the body, lost in the backdrop farther out
     float pool = exp( - r * r / ( uFloor.x * uFloor.x ) );
     float fade = 1.0 - smoothstep( 1.6 * uFloor.x, 4.2 * uFloor.x, r );
     vec3 fl = vec3( 0.050, 0.058, 0.072 ) * ( pool * 0.95 + 0.05 * fade ) * uK.w * ( 1.0 - uK.z );
     float cosV = clamp( dot( uUp, normalize( - dir ) ), 0.0, 1.0 );
-    float fr = 0.16 + 0.84 * pow( 1.0 - cosV, 4.0 );
+    // a satin finish: faint clouds in the shine, gone where they would be finer than a pixel
+    float px = 2.0 * uTan.y * - w / uHalf.y, foot = px / max( cosV, 0.05 );
+    float satin = ( noise( p.xz * 9.0 ) - 0.5 ) * ( 1.0 - smoothstep( 0.03, 0.08, foot ) ) + 0.6 * ( noise( p.xz * 41.0 ) - 0.5 ) * ( 1.0 - smoothstep( 0.006, 0.018, foot ) );
+    fl *= 1.0 + 0.12 * satin;
+    float fr = ( 0.07 + 0.93 * pow( 1.0 - cosV, 5.0 ) ) * ( 1.0 + 0.35 * satin );
     float vis = pow( occ.x, uK.x * 1.15 );
+    if ( uFloor.z > 0.0 ) {
+      float fall = max( 0.006, px );
+      vis *= 1.0 - uFloor.z * exp( - overhang( dir * - w, 5.0 * fall ) / fall );
+    }
     c = ( c + fl ) * mix( 1.0, vis, 0.92 * fade ) * mix( vec3( 1.0 ), vec3( 0.34, 0.36, 0.42 ), ( 1.0 - occ.y ) * 0.9 * fade );
     if ( best.z > 0.0 && uFloor.y > 0.0 ) {
-      // the picture of the body in the floor: softer and fainter the higher the mirrored part
-      float up = abs( best.w - vUv.y );
+      // the picture of the body in the floor: softer and fainter the longer the mirrored ray
+      float hw = abs( texture2D( tLin, best.zw ).r );
+      float len = length( vec3( ( best.zw * 2.0 - 1.0 ) * uTan, - 1.0 ) * hw + dir * w );
+      vec2 R = ( 0.004 + 0.12 * len ) / ( 2.0 * uTan * max( hw, 1e-6 ) );
       vec3 m = vec3( 0.0 );
-      float mw = 0.0;
-      for ( int i = - 2; i <= 2; i ++ ) {
-        float o = float( i ), g = 1.0 / ( 1.0 + abs( o ) );
-        vec2 u = best.zw + vec2( o * 0.0022, abs( o ) * 0.0016 ) * ( 0.3 + 9.0 * up );
-        m += poToLinear( texture2D( tSrc, u ).rgb ) * g; mw += g;
+      for ( int i = 0; i < 9; i ++ ) {
+        float o = float( i ), a = o * 2.399963;
+        vec2 u = best.zw + R * sqrt( o / 9.0 ) * vec2( cos( a ), sin( a ) );
+        // (only what stands on the floor: the backdrop is in the floor's own light already)
+        float s = texture2D( tLin, u ).r;
+        if ( s > 0.0 && abs( s - hw ) < 0.15 ) m += poToLinear( texture2D( tSrc, u ).rgb );
       }
-      c += ( m / mw ) * uFloor.y * fr * exp( - 2.6 * up ) * ( 1.0 - uK.z ) * fade;
+      c += m / 9.0 * uFloor.y * fr * mirror * exp( - len / 0.2 ) * ( 1.0 - uK.z ) * fade;
     }
   } else {
     // (inside a tube every wall sees the opposite one: only what is darker than that is a fold)
@@ -508,7 +567,7 @@ export class PostFx {
       blur: make('blur', POST_BLUR_FRAG, { tSrc: tex(), tLin: tex(), uStep: v2() }),
       apply: make('apply', POST_APPLY_FRAG, {
         tSrc: tex(), tDepth: tex(), tOcc: tex(), tLin: tex(), uHalf: v2(), uLogFar: { value: 1 }, uTan: v2(), uUp: v3(), uCam: v3(),
-        uRot: { value: this.rot }, uK: v4(), uFloor: v2(),
+        uRot: { value: this.rot }, uK: v4(), uFloor: v3(), uPool: v2(),
       }),
       bright: make('bright', POST_BRIGHT_FRAG, { tSrc: tex(), uTexel: v2(), uFrom: { value: 0.6 } }),
       down: make('down', POST_DOWN_FRAG, { tSrc: tex(), uTexel: v2() }),
@@ -615,7 +674,9 @@ export class PostFx {
     a.uCam.value.set(e[12], camY, e[14]);
     this.rot.setFromMatrix4(cam.matrixWorld);
     a.uK.value.set((P.ao * out + P.aoInside * LOOK.inside) * share, P.shadow * out * (1 - 0.6 * LOOK.xray) * share, LOOK.inside, P.floorLight * (1 - 0.5 * LOOK.xray));
-    a.uFloor.value.set(P.floorPool, this.detail > 0 ? P.floorMirror : 0);
+    a.uFloor.value.set(P.floorPool, this.detail > 0 ? P.floorMirror : 0, P.contact * share);
+    // the pool of light lies a little towards the key light
+    a.uPool.value.set(0.3 * k.x, 0.02 + 0.3 * k.z);
     this.run(this.mat.apply, rt.full);
     return rt.full;
   }

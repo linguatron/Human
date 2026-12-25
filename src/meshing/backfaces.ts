@@ -17,7 +17,7 @@ import * as THREE from 'three';
 import type { LayerId } from '../anatomy/types';
 
 /** Layers that may cull back faces (all solid ones; glass membranes are seen from both sides). */
-export const CULLABLE: readonly LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'muscles'];
+export const CULLABLE: readonly LayerId[] = ['body', 'skeleton', 'organs', 'vessels', 'nervous', 'muscles', 'gut'];
 
 /**
  * … but this one goes on drawing them: a sulcus of the brain is shallower in a coarser mesh by several of its cells, so

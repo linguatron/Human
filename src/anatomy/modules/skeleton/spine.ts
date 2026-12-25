@@ -148,7 +148,12 @@ function vertebra(i: number): SdfNode {
   }
 
   // ── body
-  parts.push(ellipticSlab(v.c, axis, [1, 0, 0], v.rx, v.rz, v.h, 0.0016, T));
+  // (waisted: a narrower core between the rims of the two end plates, as wide as the discs)
+  const rim = Math.min(0.0030, v.h * 0.3);
+  parts.push(S.smooth(0.0032,
+    ellipticSlab(v.c, axis, [1, 0, 0], v.rx * 0.86, v.rz * 0.88, v.h - 0.0026, 0.0010, T),
+    ...[1, -1].map((s) => ellipticSlab(P(0, s * (v.h - rim), 0), axis, [1, 0, 0], v.rx, v.rz, rim, 0.0016, T)),
+  ));
   if (i === 1) {
     // dens (odontoid process) of the axis rises into the atlas ring
     parts.push(S.cone(P(0, v.h * 0.6, 0.0006), add(VERTEBRAE[0].c, mul(axis, 0.0072)), 0.0055, 0.0040, T));
@@ -163,15 +168,25 @@ function vertebra(i: number): SdfNode {
     parts.push(S.capsule(P(s * v.rx * 0.55, v.h * 0.25, -v.rz * 0.72), K(s * (RC + ped * 0.9), v.h * 0.25, 0.0035), ped, T));
   }
 
-  // ── laminae (two stacked arcs around the back of the canal)
+  // ── laminae (stacked arcs around the back of the canal)
   const archH = R === 'C' ? 0.0026 : R === 'T' ? 0.0034 : 0.0040;
-  for (const dv of [-archH, archH]) {
+  for (const dv of [-archH, 0, archH]) {
     parts.push(S.arc(K(0, v.h * 0.05 + dv, 0), RC + lam, lam, 1.72, { m: archM, ...T }));
   }
 
-  // ── articular process columns (facet joints with the neighbours)
   const segUp = i > 0 ? Math.abs(VERTEBRAE[i - 1].c[1] - v.c[1]) : 0.02;
   const segDn = i < VERTEBRAE.length - 1 ? Math.abs(v.c[1] - VERTEBRAE[i + 1].c[1]) : 0.022;
+  // below them the plates of the laminae: arcs narrowing towards the spinous process and moving back, so that
+  // the lower edge of each arch lies behind the upper edge of the next one like a shingle (nearly closed in
+  // the chest, with wider gaps between the cervical and the lumbar arches)
+  const ext = segDn * (R === 'C' ? 0.44 : R === 'T' ? 0.56 : 0.42) - archH, back0 = 0.25;
+  const rowsN = Math.max(1, Math.ceil(ext / (lam * 1.3)));
+  for (let q = 1; q <= rowsN; q++) {
+    const t = q / rowsN;
+    parts.push(S.arc(K(0, v.h * 0.05 - archH - ext * t, 0), RC + lam + back0 * ext * t, lam * (1 - 0.12 * t), R === 'T' ? 1.25 - 0.90 * t : 1.35 - 0.55 * t, { m: archM, ...T }));
+  }
+
+  // ── articular process columns (facet joints with the neighbours)
   const fr = R === 'C' ? 0.0031 : R === 'T' ? 0.0028 : 0.0036;
   const fu = RC + (R === 'L' ? 0.0042 : 0.0034);
   for (const s of [1, -1]) {
@@ -247,7 +262,7 @@ function discs(): SdfNode {
     const c = lerp(botA, topB, 0.5);
     const hh = Math.max(0.0015, (botA[1] - topB[1]) * 0.5 + 0.0006);
     const rx = b ? (a.rx + b.rx) * 0.5 : a.rx, rz = b ? (a.rz + b.rz) * 0.5 : a.rz;
-    out.push(ellipticSlab(c, norm(sub(botA, topB)), [1, 0, 0], rx * 0.985, rz * 0.98, hh, 0.0012, { t: DISC, l: 'skel_disc' }));
+    out.push(ellipticSlab(c, norm(sub(botA, topB)), [1, 0, 0], rx * 0.965, rz * 0.965, hh, 0.0012, { t: DISC, l: 'skel_disc' }));
   }
   return S.subtract(S.tag(S.union(...out), DISC, 'skel_disc'), S.tag(S.tube(canalLine(), CANAL_CORE), DISC, 'skel_disc'));
 }

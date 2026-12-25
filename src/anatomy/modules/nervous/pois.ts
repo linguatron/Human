@@ -58,17 +58,17 @@ export function nervousPois(): Poi[] {
     {
       id: 'nerv_spinal_cord', name: 'Спинной мозг', group: 'nervous',
       pos: [0.17, 1.27, -0.42], look: [0, 1.25, -0.095], scale: 0.03,
-      layers: { body: false, skeleton: false, organs: false, vessels: false },
+      layers: { body: false, skeleton: false, organs: false, vessels: false, glass: false },
       desc: 'Спинной мозг (позвоночник скрыт), корешки спинномозговых нервов и симпатические стволы.',
     },
     {
       id: 'nerv_cauda_equina', name: 'Конский хвост', group: 'nervous',
-      pos: [0.11, 1.01, -0.24], look: [0, 0.98, -0.080], scale: 0.01, layers: { body: false, skeleton: false, organs: false },
+      pos: [0.11, 1.01, -0.24], look: [0, 0.98, -0.080], scale: 0.01, layers: { body: false, skeleton: false, organs: false, glass: false },
       desc: 'Корешки поясничных и крестцовых нервов ниже конца спинного мозга.',
     },
     {
       id: 'nerv_brachial_plexus', name: 'Плечевое сплетение', group: 'nervous',
-      pos: [0.25, 1.52, 0.22], look: [0.095, 1.44, -0.02], scale: 0.02, layers: { body: false, organs: false },
+      pos: [0.25, 1.52, 0.22], look: [0.095, 1.44, -0.02], scale: 0.02, layers: { body: false, organs: false, glass: false },
       desc: 'Нервы C5–Th1 сплетаются над первым ребром и дают срединный, локтевой и лучевой нервы руки.',
     },
     {
