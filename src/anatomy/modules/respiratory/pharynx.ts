@@ -23,7 +23,11 @@ export const PHARYNX = {
    * back and down at ≈ 50° to the uvula above the oropharynx (≈ 31 mm + 8.5 mm uvula).
    */
   softPalate: { c: [0, 1.5743, 0.0203] as V3, dir: norm([0, -0.0240, -0.0200]) as V3, r: [0.0165, 0.0044, 0.0156] as V3 },
-  uvula: { a: [0, 1.5630, 0.0118] as V3, b: [0, 1.5545, 0.0122] as V3, r: 0.0027 },
+  /** A cone a little curved backwards, down to a blunt tip. */
+  uvula: {
+    pts: [[0, 1.5655, 0.0128], [0, 1.5605, 0.0113], [0, 1.5568, 0.0112], [0, 1.5536, 0.0118]] as V3[],
+    r: [0.0036, 0.0030, 0.0024, 0.0016],
+  },
   /**
    * Fauces part of the oropharynx: reaches forward under the soft palate to meet the oral cavity and
    * dips ≈ 1 mm below the floor of the faucial isthmus (digestive mouth.ts) in front of the tongue
@@ -94,12 +98,10 @@ export function pharynxLumen(): SdfNode {
     ...[1, -1].map((s) => S.ellipsoid([s * 0.0118, 1.5030, 0.0155], [0.0028, 0.0150, 0.0050], { t: 'pharynx_mucosa', l: 'resp_piriform' })),
   );
 
-  const sp = PHARYNX.softPalate;
   const ae = aryepiglotticFoldL();
   const cuts = S.union(
     // soft palate + uvula (separate the nasopharynx from the oral cavity)
-    S.ellipsoid(sp.c, sp.r, { m: frameZ(sp.dir, [0, 1, 0]), t: 'oral_mucosa', l: 'resp_soft_palate' }),
-    S.capsule(PHARYNX.uvula.a, PHARYNX.uvula.b, PHARYNX.uvula.r, { t: 'oral_mucosa', l: 'resp_soft_palate' }),
+    softPalateBody({ t: 'oral_mucosa', l: 'resp_soft_palate' }),
     // palatine tonsils on the lateral walls of the oropharynx
     S.ellipsoid([0.0145, 1.5490, 0.0150], [0.0050, 0.0072, 0.0050], { t: 'pharynx_mucosa', l: 'resp_tonsil' }),
     S.ellipsoid([-0.0145, 1.5490, 0.0150], [0.0050, 0.0072, 0.0050], { t: 'pharynx_mucosa', l: 'resp_tonsil' }),
@@ -179,6 +181,14 @@ export function tubalTorusL(): SdfNode {
   );
 }
 
+/** The soft palate running out into the uvula. */
+export function softPalateBody(tags: { t?: string; l?: string } = {}): SdfNode {
+  const sp = PHARYNX.softPalate, uv = PHARYNX.uvula;
+  return S.smooth(0.004,
+    S.ellipsoid(sp.c, sp.r, { m: frameZ(sp.dir, [0, 1, 0]), ...tags }),
+    S.tube(uv.pts, uv.r, { smooth: 8, ...tags }));
+}
+
 /**
  * Muscular body of the soft palate and uvula (body layer, like the airway walls). The lumens only
  * leave a 2 mm wall around themselves, so without this filling the palate would look hollow in
@@ -186,12 +196,8 @@ export function tubalTorusL(): SdfNode {
  */
 export function softPalateFill(): SdfNode {
   const sp = PHARYNX.softPalate;
-  const T = { t: 'muscle', l: 'resp_soft_palate' };
   return S.inter(
-    S.union(
-      S.ellipsoid(sp.c, sp.r, { ...T, m: frameZ(sp.dir, [0, 1, 0]) }),
-      S.capsule(PHARYNX.uvula.a, PHARYNX.uvula.b, PHARYNX.uvula.r, T),
-    ),
+    softPalateBody({ t: 'muscle', l: 'resp_soft_palate' }),
     S.box([0, sp.c[1], sp.c[2]], [0.0140, 0.020, 0.025]),
   );
 }

@@ -14,6 +14,7 @@ import * as S from '../src/sdf/build';
 import { buildAnatomy } from '../src/anatomy/registry';
 import type { AnatomyModule } from '../src/anatomy/types';
 import { PROCEDURAL } from './lib/scan';
+import { LOOK } from '../src/render/post';
 
 // ── synthetic anatomy: gut tube (villi), artery (rbc), airway (cilia) inside a skin box ──
 const GUT_Y = 1.0, ART_Y = 1.2, AIR_Y = 0.8;
@@ -482,6 +483,25 @@ describe('MicroSystem (synthetic anatomy)', () => {
     expect(before.length).toBeGreaterThan(50);
     expect(after.length).toBeGreaterThan(50);
     expect(before.slice(0, 10).map(String)).not.toEqual(after.slice(0, 10).map(String));
+  });
+
+  it('the light of a vessel: its radius around the observer; none where the vessels are hidden or it is passed through', () => {
+    const was = { blood: LOOK.blood, vessel: LOOK.vessel, bore: LOOK.bore };
+    try {
+      const r = run([0.01, ART_Y, 0.0053], 2e-3, 60);
+      expect(LOOK.vessel).toBeCloseTo(1, 2);
+      expect(LOOK.blood).toBeCloseTo(1, 2);
+      expect(LOOK.bore).toBeGreaterThan(0.8 * ART_R);
+      expect(LOOK.bore).toBeLessThan(1.3 * ART_R);
+      const settle = () => { for (let i = 0; i < 240; i++) r.ms.update(r.cam, 1 / 60); };
+      r.state.setLayer('vessels', false);
+      settle();
+      expect(LOOK.vessel + LOOK.blood).toBeLessThan(0.01);
+      r.state.setLayer('vessels', true);
+      r.state.effectiveScale = 0.05;
+      settle();
+      expect(LOOK.vessel).toBeLessThan(0.01);
+    } finally { Object.assign(LOOK, was); }
   });
 
   it('inactive above 2 mm, and hidden layers remove their structures', () => {

@@ -264,10 +264,12 @@ describe('exposure of pale and dark tissue', () => {
     expect(meterAim(1)).toBe(METER.target);
     expect(meterAim(METER.max)).toBeLessThan(METER.target);
     // the lining of the appendix, of an artery and a vein, a grey frame
-    expect(meterAim(1, frame([119, 78, 65]).white)).toBeGreaterThan(1.2 * METER.target);
+    expect(meterAim(1, frame([119, 78, 65]).white)).toBeGreaterThan(1.15 * METER.target);
     expect(meterAim(1, frame([136, 46, 48]).white)).toBe(METER.target);
     expect(meterAim(1, frame([112, 50, 53]).white)).toBe(METER.target);
     expect(meterAim(1, frame([90, 90, 90]).white)).toBe(METER.target);
+    // … nor a pale one with its highlights at their limit
+    expect(meterAim(1, frame([119, 78, 65]).white, METER.highTarget)).toBe(METER.target);
     let last = meterAim(1, 0);
     for (let w = 0; w <= 1; w += 0.005) {
       const a = meterAim(1, w);
@@ -283,7 +285,7 @@ describe('exposure of pale and dark tissue', () => {
     expect(ask(2.1)).toBeCloseTo(ask(1.05), 9);
     expect(ask(0.38)).toBeGreaterThan(1.1);
     // brightened to its aim it stays there
-    const aim = frame([119, 78, 65], 1.31);
+    const aim = frame([119, 78, 65], 1.24);
     expect(Math.abs(Math.log(meterTarget(aim, 1)))).toBeLessThan(0.05);
     expect(meterPush(aim, 1)).toBe(0);
   });

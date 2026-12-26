@@ -10,7 +10,7 @@
  */
 import type { SdfNode, V3, M3 } from '../../../sdf/types';
 import * as S from '../../../sdf/build';
-import { add, sub, mul, dot, cross, norm, len, lerp, catmullRom, catmullRomRadii, frame, frameZ } from '../../../sdf/math';
+import { add, sub, mul, dot, cross, norm, len, lerp, catmullRom, catmullRomRadii, frame } from '../../../sdf/math';
 import { compile } from '../../../sdf/compile';
 import { evalD } from '../../../sdf/evalScalar';
 import { arcLengths, pointAt, tangentAt, toWorld, halfSpace } from './util';
@@ -20,7 +20,7 @@ import {
   UPPER_TIPS, LOWER_TIPS_OCC, jawRest, jawRestDir,
 } from './layout';
 import { DIGESTIVE } from '../../landmarks';
-import { PHARYNX } from '../respiratory/pharynx';
+import { PHARYNX, softPalateBody } from '../respiratory/pharynx';
 import { surfacePoint } from './gut';
 
 // ───────────────────────── oral complex lift ─────────────────────────
@@ -65,8 +65,6 @@ const FAUCES = {
  * (above the horizontal) from the soft palate (thTop, zTop) down to the side of the tongue (thBottom, zBottom).
  */
 const ARCH = { y: 1.5560, thTop: 1.15, thBottom: -1.0, zTop: 0.0200, zBottom: 0.0265 };
-/** Soft palate + uvula keep-out: the respiratory module's own geometry. */
-const PALATE_PROXY = { softPalate: PHARYNX.softPalate, uvula: PHARYNX.uvula };
 /**
  * How far the oral lumen carved from the body layer (MouthParts.bodyLumen) reaches into the teeth, gums and
  * tongue (m). The cavity's wall is the body layer, and the lumen cut by those solids gave the body their
@@ -553,11 +551,7 @@ export function buildMouth(): MouthParts {
   );
 
   // soft palate + uvula of the respiratory module: keep our cavity just under them
-  const P = PALATE_PROXY;
-  const softPalate = S.tag(S.offset(S.union(
-    S.ellipsoid(P.softPalate.c, P.softPalate.r, { m: frameZ(P.softPalate.dir, [0, 1, 0]) }),
-    S.capsule(P.uvula.a, P.uvula.b, P.uvula.r),
-  ), 0.0008), 'oral_mucosa', 'dig_soft_palate');
+  const softPalate = S.tag(S.offset(softPalateBody(), 0.0008), 'oral_mucosa', 'dig_soft_palate');
 
   const rugae = lifted(S.union(...palatalRugae()));
   /** The cavity less the structures facing it; those another layer draws shrunk by `inset`. */

@@ -35,18 +35,23 @@ describe('view links', () => {
     expect(encodeViewHash(view({ pos: [-0.0000001, 2, 0] }))).toContain('#v=0,2,0,');
   });
 
-  it('the bowels hidden alone take a third digit; every other view keeps the flags it had before the gut layer', () => {
+  it('bowels unlike the skin take a third digit; the views of older links show what they showed', () => {
     const flags = (v: SavedView) => encodeViewHash(v).split(',')[6];
     expect(flags(view())).toBe('3f');
-    expect(flags(view({ layers: { ...ALL, organs: false, gut: false } }))).toBe('3b');
+    expect(flags(view({ layers: { ...ALL, organs: false, gut: false } }))).toBe('13b');
+    expect(flags(view({ layers: { ...ALL, body: false, muscles: false } }))).toBe('13e');
     expect(flags(view({ layers: { ...ALL, gut: false } }))).toBe('13f');
     expect(decodeViewHash(encodeViewHash(view({ layers: { ...ALL, gut: false } })))!.layers).toEqual({ ...ALL, gut: false });
-    // old links: the bowels follow the organs
-    expect(decodeViewHash('#v=0,1,0,0,0,0.1,3b')!.layers).toEqual({ ...ALL, organs: false, gut: false });
-    expect(decodeViewHash('#v=0,1,0,0,0,0.1,be')!.layers).toEqual({ ...ALL, body: false });
+    for (const v of [{ body: false }, { organs: false }, { organs: false, gut: false }, { body: false, gut: false }]) {
+      expect(decodeViewHash(encodeViewHash(view({ layers: { ...ALL, ...v } })))!.layers).toEqual({ ...ALL, ...v });
+    }
+    // old links: the walls of the bowels were part of the skin's layer
+    expect(decodeViewHash('#v=0,1,0,0,0,0.1,3b')!.layers).toEqual({ ...ALL, organs: false });
+    expect(decodeViewHash('#v=0,1,0,0,0,0.1,be')!.layers).toEqual({ ...ALL, body: false, gut: false });
     // … and so do old bookmarks
     const { gut: _, ...old } = { ...ALL, organs: false };
-    expect(parseView({ ...view(), layers: old })!.layers.gut).toBe(false);
+    expect(parseView({ ...view(), layers: old })!.layers.gut).toBe(true);
+    expect(parseView({ ...view(), layers: { ...old, body: false, organs: true } })!.layers.gut).toBe(false);
   });
 
   it('finds v= among other hash parameters and builds full links', () => {

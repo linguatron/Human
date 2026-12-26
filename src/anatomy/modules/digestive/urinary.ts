@@ -64,6 +64,7 @@ function adrenalShape(f: KidneyFrame, extra = 0): SdfNode {
  * and below the renal vessels (vein in front, artery between), continuing as the ureter.
  */
 const PELVIS_OUT: V3 = [-KIDNEY.r[0] - 0.004, -0.017, -0.004];
+const URETER_R = 0.0025;
 
 /** Left ureter centreline from the renal pelvis to the bladder (right one is derived). */
 function ureterPath(f: KidneyFrame, right: boolean): V3[] {
@@ -115,7 +116,15 @@ export function urinary(): UrinaryOut {
   const pIn = W([-r[0] * 0.35, 0.000, -0.002]);
   const pOut = W(PELVIS_OUT);
   const sinusFat = S.ellipsoid(W([-r[0] + 0.0070, -0.0030, 0.0010]), [0.0062, 0.0135, 0.0078], { m: f.m });
-  const pelvisOut = S.cone(pIn, pOut, 0.0075, 0.0030);
+  // (one curved funnel down into the ureter: a straight cone met the ureter at an angle, with a ring round the joint)
+  const neck = ureterPath(f, false)[1], from = lerp(pIn, pOut, 0.55), to = lerp(pOut, neck, 0.40);
+  const funnel: V3[] = [pIn, lerp(pIn, pOut, 0.28)], wide = [0.0075, 0.0064];
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    funnel.push(lerp(lerp(from, pOut, t), lerp(pOut, to, t), t));
+    wide.push(URETER_R + (0.0053 - URETER_R) * (1 - t) ** 1.6);
+  }
+  const pelvisOut = S.tube(funnel, wide);
   // (each side is trimmed to its own dome: the right kidney is mirrored first)
   const hilum = (k: SdfNode, fat: SdfNode, pel: SdfNode, l: string) => S.smooth(0.0030,
     S.tag(trim(k), 'kidney', l), S.tag(fat, 'fat', l), S.tag(pel, 'ureter', 'dig_renal_pelvis'));
@@ -136,8 +145,12 @@ export function urinary(): UrinaryOut {
   const adrL = adrenalShape(f);
   const adrenals = S.tag(S.union(trim(adrL), trim(mirrorDrop(adrL))), 'adrenal', 'dig_adrenal');
 
-  const ureterL = S.tube(catmullRom(ureterPath(f, false), 4), 0.0025, { t: 'ureter', l: 'dig_ureter' });
-  const ureterR = S.tube(catmullRom(ureterPath(f, true), 4), 0.0025, { t: 'ureter', l: 'dig_ureter' });
+  // (from the end of the funnel on, straight down from it first: the pelvis brings the bend)
+  const ureter = (right: boolean) => {
+    const p = ureterPath(f, right);
+    return S.tube(catmullRom([lerp(p[0], p[1], 0.38), lerp(p[0], p[1], 0.62), ...p.slice(1)], 4), URETER_R, { t: 'ureter', l: 'dig_ureter' });
+  };
+  const ureterL = ureter(false), ureterR = ureter(true);
   const ureters = S.union(ureterL, ureterR);
 
   // bladder: rounded, slightly flattened on top (empty-ish), trigone + neck below

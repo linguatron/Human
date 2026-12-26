@@ -168,6 +168,8 @@ export const SCAN_POI_OVERRIDES: Readonly<Record<string, { pos: number[]; look: 
   //    clear gap of the anterior chamber behind it.
   eye_tour_outside: { pos: [0.04801, 1.61913, 0.10945], look: [0.02986, 1.61337, 0.09436] },
   eye_tour_cornea: { pos: [0.04846, 1.61314, 0.10217], look: [0.03226, 1.61434, 0.09717] },
+  // Through W the palm was seen edge-on, past the thumb: from behind the thigh, square to the open hand.
+  body_palm: { pos: [0.217, 0.792, -0.149], look: [0.296, 0.755, 0.037] },
 };
 
 /**

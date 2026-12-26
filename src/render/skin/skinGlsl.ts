@@ -54,6 +54,7 @@ vec3 tsHairT = vec3( 0.0, 1.0, 0.0 ); // strand direction (view space)
 float tsHairS = 0.0;                // hair share of the fragment, strand noise in tsHairJ
 float tsHairJ = 0.0;
 float tsHairK = 1.0;                // root to tip along tsHairT: 1, against it: -1, across the comb: 0
+float tsHairQ = 0.0;                // soft shine: the sides and the back of the head
 float tsDull = 0.0;                // no gloss and no down: the skin under the edge of the hair
 vec3 tsHairC = vec3( 0.0 );
 
@@ -112,11 +113,16 @@ void tsSkinDirect( IncidentLight L, vec3 n, vec3 v, vec3 albedo, vec3 spec0, vec
     vec3 t1 = normalize( tsHairT + tsHairK * ( - 0.10 + 0.22 * tsHairJ ) * tsSkinN );
     vec3 t2 = normalize( tsHairT + tsHairK * ( 0.14 + 0.30 * tsHairJ ) * tsSkinN );
     float a = dot( t1, h ), b = dot( t2, h );
-    float k1 = pow( max( 1.0 - a * a, 0.0 ), 70.0 );
-    float k2 = pow( max( 1.0 - b * b, 0.0 ), 14.0 );
+    // (the narrow one drew a pale line wherever the streaks turn: hardly any at the sides and the back)
+    float k1 = pow( max( 1.0 - a * a, 0.0 ), 70.0 ) * ( 1.0 - 0.8 * tsHairQ );
+    float k2 = pow( max( 1.0 - b * b, 0.0 ), mix( 14.0, 7.0, tsHairQ ) );
+    // (strands that point at the light still scatter it from one to the next: no black hole on the crown)
+    k2 = mix( k2, 0.21 + 0.62 * k2, tsHairQ );
     float lit = smoothstep( - 0.1, 0.8, ds ) * ( 1.0 - 0.5 * bk );
     vec3 sp = L.color * lit * ( vec3( 0.050, 0.043, 0.036 ) * k1 * tsHairJ * tsHairJ * 1.6 + 0.85 * tsHairC * k2 * ( 0.35 + 0.9 * tsHairJ ) );
     vec3 df = L.color * albedo * RECIPROCAL_PI * mix( saturate( 0.35 + 0.65 * d0 ), sqrt( max( 1.0 - pow2( dot( tsHairT, L.direction ) ), 0.0 ) ), 0.35 ) * smoothstep( - 0.35, 0.6, ds );
+    // light from behind comes through the outer hairs (warm: a cool one turned them grey at the temples)
+    sp += L.color * tsHairC * vec3( 0.55, 0.42, 0.30 ) * pow( saturate( dot( - v, L.direction ) ), 6.0 ) * ( 0.4 + 0.6 * tsHairJ );
     r.directSpecular = mix( r.directSpecular, spec0 + sp, tsHairS );
     r.directDiffuse = mix( r.directDiffuse, diff0 + df, tsHairS );
   }
@@ -186,19 +192,25 @@ if ( ! tsBall ) {
   // -- the scan's maps put right (its shape stays): light, brows, lashes and mist painted into the colour --
   float isBrow = smoothstep( 0.060, 0.070, p.z ) * smoothstep( 1.652, 1.646, p.y ) * head;
   float ear = smoothstep( 0.068, 0.076, ax ) * smoothstep( 1.560, 1.572, p.y ) * smoothstep( 1.640, 1.625, p.y ) * smoothstep( 0.04, 0.02, abs( p.z + 0.005 ) );
-  float fu = tsFur * ( 1.0 - isBrow ), hl = 0.0;
+  // (the back of the left ear is painted and classed as hair; on the right the same place holds real hair)
+  float earB = smoothstep( 0.0775, 0.0815, p.x ) * smoothstep( 0.002, - 0.005, p.z ) * smoothstep( 1.562, 1.570, p.y ) * smoothstep( 1.632, 1.6265, p.y );
+  float fu = tsFur * ( 1.0 - isBrow ) * ( 1.0 - earB ), hl = 0.0;
 #if defined( TS_SKIN_MASK ) && defined( USE_MAP )
   // hl: beside the hair (the class mask, some 9 mm wide); dark texels there are hair, not skin
   // (none below the nape's hair, lowest at 1.545: there the blurred mask only picks up a neighbouring chart)
-  hl = head * ( 1.0 - isBrow ) * ( 1.0 - ear ) * smoothstep( 1.528, 1.541, p.y ) * textureLod( uTsSkinMask, vMapUv, 3.5 ).a;
+  hl = head * ( 1.0 - isBrow ) * ( 1.0 - ear ) * ( 1.0 - earB ) * smoothstep( 1.528, 1.541, p.y ) * textureLod( uTsSkinMask, vMapUv, 3.5 ).a;
   #ifdef USE_ROUGHNESSMAP
   // (hair is rough in the scan's own map, 0.9 against 0.4 of the skin: finds what the classes left out at the hairline)
-  fu = max( fu, smoothstep( 0.66, 0.82, tsRough ) * smoothstep( 1.600, 1.615, p.y ) * ( 1.0 - isBrow ) * ( 1.0 - ear ) );
+  fu = max( fu, smoothstep( 0.66, 0.82, tsRough ) * smoothstep( 1.600, 1.615, p.y ) * ( 1.0 - isBrow ) * ( 1.0 - ear ) * ( 1.0 - earB ) );
 #endif
+  // (holes in the class, where a light painted on the hair passed for skin)
+  fu = max( fu, smoothstep( 0.60, 0.80, hl ) );
   tsDull = smoothstep( 0.02, 0.30, hl );
 #endif
   // (a sum: the larger of the two dips to a half where the classes meet and drew the brow's outline as a line)
-  float skin = min( tsClsW.x + tsFur * isBrow, 1.0 ) * ( 1.0 - fu ), lips = tsClsW.y;
+  float skin = min( tsClsW.x + tsFur * max( isBrow, earB ), 1.0 ) * ( 1.0 - fu ), lips = tsClsW.y;
+  c = mix( c, HUE * 0.33, 0.92 * earB * skin );
+  lu = dot( c, LUM );
   // (its yellow-green stains on the shoulders and the neck take the skin's hue)
   float ye = skin * smoothstep( 0.66, 0.52, c.b / max( c.g, 1e-3 ) );
   c = mix( c, vec3( 1.70, 0.838, 0.567 ) * mix( lu, 0.40, 0.45 * smoothstep( 0.10, 0.22, lu ) ), 0.8 * ye );
@@ -256,15 +268,35 @@ if ( ! tsBall ) {
   }
   tsSkinN = normalize( mix( nonPerturbedNormal, normal, 0.35 ) );
 
+  // the hollows of the ear are painted crimson and black: skin, the light does the rest
+  {
+    float er = skin * smoothstep( 0.062, 0.070, ax ) * smoothstep( 1.554, 1.566, p.y ) * smoothstep( 1.642, 1.630, p.y ) * smoothstep( 0.035, 0.020, p.z ) * smoothstep( - 0.045, - 0.030, p.z );
+    float l = max( dot( c, LUM ), 1e-3 );
+    c = mix( c, HUE * max( l, 0.18 + 0.36 * l ), 0.75 * er );
+  }
+
+  // -- the body: light and brush strokes are painted into its colour. One warm tone; what is truly dark (nipples,
+  // navel, soles, deep folds) keeps its depth --
+  float foot = smoothstep( 0.10, 0.05, p.y );
+  float body = skin * ( 1.0 - head * smoothstep( - 0.005, 0.045, p.z ) );
+  float hand = smoothstep( 0.86, 0.80, p.y ) * smoothstep( 0.20, 0.23, ax );
+  {
+    float l = max( dot( c, LUM ), 1e-3 ), d = l - 0.32;
+    // (scabs and soot painted between fingers and toes: there the light alone makes the depth)
+    float dp = smoothstep( 0.07, 0.24, - d );
+    c = mix( c, mix( c / l, HUE, mix( 0.55, 0.20, dp ) ) * max( 0.32 + d * mix( 0.38, 1.0, dp ), 0.21 * max( foot, hand ) ), body );
+  }
+
   // -- zones of the face and the body --
   float cheek = tsBlob( pm, vec3( 0.047, 1.572, 0.088 ), vec3( 0.021, 0.018, 0.035 ) );
   float nose = tsBlob( pm, vec3( 0.0, 1.578, 0.137 ), vec3( 0.016, 0.014, 0.022 ) );
   float wing = tsBlob( pm, vec3( 0.017, 1.574, 0.120 ), vec3( 0.008, 0.010, 0.012 ) );
   float brow = tsBlob( pm, vec3( 0.0, 1.663, 0.110 ), vec3( 0.045, 0.022, 0.040 ) );
   float chin = tsBlob( pm, vec3( 0.0, 1.513, 0.116 ), vec3( 0.018, 0.013, 0.022 ) );
-  float hand = smoothstep( 0.86, 0.80, p.y ) * smoothstep( 0.20, 0.23, ax );
-  float foot = smoothstep( 0.10, 0.05, p.y );
   float knee = tsBlob( pm, vec3( 0.105, 0.485, 0.05 ), vec3( 0.045, 0.045, 0.06 ) );
+  float elbow = tsBlob( pm, vec3( 0.245, 1.085, - 0.080 ), vec3( 0.035, 0.040, 0.030 ) );
+  float knuck = tsBlob( pm, vec3( 0.315, 0.775, 0.035 ), vec3( 0.022, 0.016, 0.050 ) );
+  float shoul = tsBlob( pm, vec3( 0.205, 1.385, - 0.035 ), vec3( 0.060, 0.055, 0.080 ) );
   float oil = head * saturate( 0.30 + 0.75 * brow + 0.95 * nose + 0.55 * chin + 0.5 * wing );
   // the thin skin of the lids and the hollow beside the nose: a breath of red
   vec3 ol = ( pm - vec3( 0.032, 1.6155, 0.100 ) ) / vec3( 0.022, 0.0105, 0.030 );
@@ -273,8 +305,14 @@ if ( ! tsBall ) {
   // -- colour --
   vec4 m1 = tsBand( 6.0, ivec3( 0 ), pl, tw, TS_LOD( 6.0 ) );
   vec4 m2 = tsBand( 8.0, ivec3( 0 ), pl, tw, TS_LOD( 8.0 ) );
-  float red = 0.62 * cheek + 0.75 * nose + 0.6 * wing + 0.55 * ear + 0.25 * chin + 0.12 * hand + 0.28 * foot + 0.10 * knee + 0.42 * lid;
+  float red = 0.62 * cheek + 0.75 * nose + 0.6 * wing + 0.55 * max( ear, earB ) + 0.25 * chin + 0.12 * hand + 0.28 * foot + 0.42 * lid;
+  red += body * ( 0.30 * knee + 0.38 * elbow + 0.30 * knuck + 0.16 * shoul );
+  // (right at the skin the blush of a whole region would fill the view)
+  float nr = mix( 0.35, 1.0, smoothstep( 0.03, 0.12, length( vTsRel ) ) );
+  red *= nr;
   red += 0.32 * m1.x + 0.22 * m2.x;
+  // blood under the skin of the body: patches of a hand's breadth
+  if ( body > 0.0 ) red += body * ( 0.42 * tsBand( 4.0, ivec3( 0 ), pl, tw, TS_LOD( 4.0 ) ).x + ( 0.16 + 0.35 * ( knee + elbow + knuck ) ) * m1.x );
   vec3 cs = c * mix( vec3( 1.0 ), vec3( 1.10, 0.76, 0.72 ), clamp( red, - 0.6, 1.0 ) );
   cs *= 1.0 + 0.10 * m1.x + 0.10 * m2.x;
   // the shaved beard: follicles under the skin, a cool shade over jaw, chin and upper lip
@@ -290,10 +328,15 @@ if ( ! tsBall ) {
   float f9 = smoothstep( 1.6, 4.0, exp2( - 9.0 ) / px );
   float f11 = smoothstep( 1.8, 4.0, exp2( - 11.0 ) / px );
   float f12 = smoothstep( 1.8, 4.0, exp2( - 12.0 ) / px );
+  // (the coarse grain that breaks the shine of the body from a step or two away)
+  float f7 = body * smoothstep( 1.2, 3.0, exp2( - 7.0 ) / px ) * smoothstep( 0.15, 0.40, length( vTsRel ) );
+  if ( f7 > 0.0 ) g += f7 * ( 0.030 * tsBand( 7.0, ivec3( 0 ), pl, tw, TS_LOD( 7.0 ) ).yzw + 0.020 * m2.yzw );
+  float gr = m2.x;
   if ( f9 > 0.0 && skin > 0.0 ) {
     vec4 b9 = tsBand( 9.0, ivec3( 0 ), pl, tw, TS_LOD( 9.0 ) );
     g += 0.050 * f9 * b9.yzw;
     cs *= 1.0 + 0.10 * f9 * b9.x;
+    gr += 0.6 * b9.x;
   }
   if ( f11 > 0.0 && skin > 0.0 ) {
     // (hardly any on the lids)
@@ -325,13 +368,15 @@ if ( ! tsBall ) {
     g -= lips * fl * 0.11 * lr.yzw;
     c *= mix( vec3( 1.0 ), vec3( 0.96, 0.80, 0.80 ) * ( 1.0 - 0.22 * fl * lr.x ), lips );
   }
-  // -- the film of oil --
-  tsWet = mix( tsWet, clamp( 0.07 + 0.34 * oil + 0.05 * m2.x, 0.0, 1.0 ) * ( 1.0 - 0.6 * lid ) * ( 1.0 - smoothstep( 0.0, 0.3, hl ) ), skin );
-  roughnessFactor = mix( roughnessFactor, clamp( 0.60 - 0.12 * oil + 0.07 * m2.x + 0.04 * ( 1.0 - cav ) + 0.25 * smoothstep( 0.0, 0.3, hl ), 0.3, 1.0 ), skin );
+  // -- the film of oil: the face by zones; on the body a satin sheen over the shoulders, the chest and the shins --
+  // (less on the back, where it brought out the facets of the scan)
+  float sat = body * max( smoothstep( 1.16, 1.32, p.y ) * smoothstep( 1.50, 1.45, p.y ) * mix( 0.4, 1.0, smoothstep( - 0.07, 0.0, p.z ) ), 0.8 * smoothstep( 0.10, 0.18, p.y ) * smoothstep( 0.44, 0.36, p.y ) * smoothstep( - 0.03, 0.01, p.z ) );
+  tsWet = mix( tsWet, clamp( 0.07 + 0.34 * oil + 0.05 * m2.x + sat * ( 0.07 + 0.06 * gr ), 0.0, 1.0 ) * ( 1.0 - 0.6 * lid ) * ( 1.0 - smoothstep( 0.0, 0.3, hl ) ), skin );
+  roughnessFactor = mix( roughnessFactor, clamp( 0.60 - 0.12 * oil - 0.09 * sat + 0.07 * m2.x + 0.06 * sat * gr + 0.04 * ( 1.0 - cav ) + 0.25 * smoothstep( 0.0, 0.3, hl ), 0.3, 1.0 ), skin );
   tsWet = mix( tsWet, 0.42, lips );
   roughnessFactor = mix( roughnessFactor, 0.42, lips );
   tsSss = skin + 0.8 * lips;
-  tsThin = vec3( 0.80, 0.16, 0.07 ) * ( 0.24 * ear + 0.08 * wing );
+  tsThin = vec3( 0.80, 0.16, 0.07 ) * ( 0.24 * max( ear, earB ) + 0.08 * wing ) * nr;
   tsOccE *= 1.0 - 0.30 * skin * smoothstep( 0.05, 0.5, hl );
   // (light bounced from the nose and the cheek into the inner corner of the orbit: no lamp of the studio reaches it)
   tsOccE *= 1.0 + 0.75 * skin * head * tsBlob( pm, vec3( 0.0165, 1.6205, 0.102 ), vec3( 0.0095, 0.0105, 0.018 ) );
@@ -351,15 +396,17 @@ if ( ! tsBall ) {
       tsOccE *= 1.0 - 0.5 * smoothstep( 17.6, 15.4, em.z ) * smoothstep( 1.0, 0.8, el ) * smoothstep( 0.75, 0.35, nw.z );
       tsOccE *= 1.0 - 0.35 * saturate( 1.4 * ca );
       // the inner corner's pocket is a handful of facets in the scan; behind the glass of the cornea it looked like
-      // a cut stone: one soft slope, in the shade
-      float pk = smoothstep( - 2.6, - 4.2, em.x ) * smoothstep( 1.25, 0.9, pow2( ( em.x + 3.0 ) / 5.5 ) + pow2( ( em.y - 1.2 ) / 4.2 ) ) * smoothstep( 17.4, 15.8, em.z );
+      // a cut stone: one soft bowl, skin at the nose's side, moist and in the shade towards the eyeball
+      float pk = smoothstep( - 2.6, - 4.2, em.x ) * smoothstep( 1.45, 0.60, pow2( ( em.x + 3.0 ) / 6.2 ) + pow2( ( em.y - 1.2 ) / 4.4 ) ) * smoothstep( 17.4, 15.4, em.z );
       if ( pk > 0.0 ) {
-        vec3 pn = normalize( mat3( viewMatrix ) * vec3( 0.35 * sd, 0.15, 0.92 ) );
+        float pt = smoothstep( - 8.5, - 4.0, em.x );
+        vec3 pn = normalize( mat3( viewMatrix ) * vec3( mix( 0.10, 0.75, pt ) * sd, 0.15 - 0.10 * ( em.y - 1.2 ), 0.92 ) );
         normal = normalize( mix( normal, pn, 0.92 * pk ) );
         nonPerturbedNormal = normalize( mix( nonPerturbedNormal, pn, 0.92 * pk ) );
         tsSkinN = normalize( mix( tsSkinN, pn, 0.92 * pk ) );
-        c = mix( c, vec3( 0.58, 0.262, 0.182 ), 0.75 * pk );
-        tsOccE *= 1.0 - 0.45 * pk;
+        c = mix( c, mix( HUE * 0.30, vec3( 0.60, 0.265, 0.205 ), pt ), 0.85 * pk );
+        tsWet = mix( tsWet, 0.35, pk * pt );
+        tsOccE *= 1.0 - 0.55 * pk * pt;
       }
       roughnessFactor = mix( roughnessFactor, 0.45, wetr );
     }
@@ -384,16 +431,51 @@ if ( ! tsBall ) {
       tsSss *= 1.0 - 0.4 * dn;
     }
   }
+  // -- nails: a pink plate under a glaze, pale at the free edge and at the half-moon, a groove around it --
+  float nail = tsClsW.w * ( 1.0 - tsFur ) * max( hand, foot );
+#if defined( TS_SKIN_MASK ) && defined( USE_MAP ) && defined( USE_NORMALMAP_TANGENTSPACE )
+  if ( nail > 0.01 ) {
+    // how far inside its class the point lies, and whether the near edge is the tip's (fingers hang down, toes
+    // point forward): the slope of the blurred mask along the finger (per metre; the texture spans 1.57 m)
+    #define TS_NAIL( o ) dot( textureLod( uTsSkinMask, vMapUv + o, 2.5 ).rgb, vec3( 1.0 ) )
+    float m0 = TS_NAIL( vec2( 0.0 ) ), in0 = saturate( 1.0 - m0 );
+    vec2 dm = ( m0 - vec2( TS_NAIL( vec2( 0.001, 0.0 ) ), TS_NAIL( vec2( 0.0, 0.001 ) ) ) ) / ( 0.001 * 1.57 );
+    #undef TS_NAIL
+    vec3 fd = foot > 0.5 ? vec3( 0.0, 0.0, 1.0 ) : vec3( 0.0, - 1.0, 0.0 );
+    fd = mat3( viewMatrix ) * ( fd - dot( fd, nw ) * nw );
+    float sl = dm.x * dot( tbn[ 0 ], fd ) - dm.y * dot( tbn[ 1 ], fd );
+    float ed = smoothstep( 0.85, 0.45, in0 ), tip = ed * smoothstep( 20.0, 160.0, - sl ), moon = ed * smoothstep( 20.0, 160.0, sl );
+    vec3 nc = vec3( 0.66, 0.345, 0.275 ) * ( 0.92 + 0.35 * ( lu - 0.40 ) );
+    nc = mix( nc, vec3( 0.72, 0.55, 0.43 ), 0.70 * tip );
+    nc = mix( nc, vec3( 0.68, 0.47, 0.40 ), 0.45 * moon );
+    nc *= 1.0 - 0.35 * smoothstep( 0.5, 0.15, nail ) * ( 1.0 - tip );
+    c = mix( c, nc, nail );
+    // (the toes' nails are a few facets of the scan: a glaze would draw them)
+    tsWet = mix( tsWet, mix( 0.22, 0.07, foot ), nail );
+    roughnessFactor = mix( roughnessFactor, mix( 0.34, 0.52, foot ), nail );
+    tsSss = max( tsSss, 0.6 * nail );
+  }
+#endif
   // -- hair --
   if ( fu > 0.01 ) {
     // (the comb, over the head from the forehead back and down the nape: tells root from tip)
     vec3 q = p - vec3( 0.0, 1.622, 0.008 );
     vec3 T = mat3( viewMatrix ) * normalize( vec3( - 0.25 * q.x, q.z, - q.y ) + 1e-5 );
-    float st = 0.0;
+    vec3 Ts = T;
+    float st = 0.0, sure = 1.0;
     // (the scan paints orange skin and grey mist into the hairline: one hue for all the hair)
     float lh = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
-    c *= min( 1.0, ( 0.10 + 0.13 * lh ) / max( lh, 1e-3 ) ) * fu + 1.0 - fu;
-    c = mix( c, vec3( 1.36, 0.945, 0.60 ) * min( lh, 0.066 + 0.13 * lh ), 0.75 * fu );
+    // (and light and shade: with half their contrast the locks stay, the blotches go)
+    const vec3 HH = vec3( 1.36, 0.945, 0.60 );
+    // (smudges and a tuft painted across the comb at the left temple and on the nape: no picture and no strands from
+    // them, only the locks in space)
+    float odd = saturate( 1.7 * max( max( tsBlob( p, vec3( 0.084, 1.668, 0.002 ), vec3( 0.020, 0.017, 0.010 ) ), tsBlob( p, vec3( 0.0740, 1.6365, 0.0365 ), vec3( 0.012 ) ) ),
+      max( tsBlob( p, vec3( 0.080, 1.634, - 0.013 ), vec3( 0.009, 0.007, 0.009 ) ), tsBlob( p, vec3( 0.0075, 1.6085, - 0.086 ), vec3( 0.008 ) ) ) ) );
+    lh = mix( lh, 0.020, odd );
+    lh = min( lh, 0.10 + 0.13 * lh );
+    lh = max( lh, 2e-3 ) / 0.034;
+    lh = 0.034 * pow( lh, lh < 1.0 ? mix( 0.75, 1.0, smoothstep( - 0.01, 0.04, p.z ) ) : mix( 0.38, 0.60, smoothstep( 0.02, 0.07, p.z ) ) );
+    c = mix( c, HH * lh, fu );
 #if defined( USE_MAP ) && defined( USE_NORMALMAP_TANGENTSPACE )
     // The scan's colour paints the locks; the strands between its texels follow the same streaks (hairField.ts).
     // Tiles of ~9 mm, each with straight strands along the axis at its centre, blend into each other.
@@ -421,20 +503,56 @@ if ( ! tsBall ) {
     }
     float nrm = inversesqrt( max( w2, 1e-3 ) );
     st = nrm * dot( sn * am, vec3( 0.42, 0.95, 0.80 ) );
-    vec2 h2 = texture2D( uTsHairDir, vMapUv ).xy * 2.0 - 1.0;
+    vec4 hd = texture2D( uTsHairDir, vMapUv );
+    // (the streaks were not found everywhere: no strands across the comb there)
+    sure = smoothstep( 0.15, 0.40, hd.w ) * ( 1.0 - odd );
+    st *= sure;
+    vec2 h2 = hd.xy * 2.0 - 1.0;
     float ha = 0.5 * atan( h2.y, h2.x );
     vec3 Td = tbn[ 0 ] * cos( ha ) - tbn[ 1 ] * sin( ha );
     // (an axis has no sign: where the locks lie across the comb the highlights' shift passes through zero; choosing
     // a side there cut the shine off along a jagged edge over the temple)
     tsHairK = clamp( 2.2 * dot( Td, T ), - 1.0, 1.0 );
+    if ( odd > 0.0 ) {
+      vec3 Tc = mat3( viewMatrix ) * normalize( vec3( - 0.25 * q.x, q.z - 0.05, - q.y ) );
+      Td *= dot( Td, Tc ) < 0.0 ? - 1.0 : 1.0;
+      tsHairK = mix( clamp( 2.2 * dot( Td, T ), - 1.0, 1.0 ), 1.0, odd );
+      Td = normalize( mix( Td, Tc, odd ) );
+    }
+    // The shine follows the comb, bent towards the streaks as far as they run with it: over the whorl of the crown
+    // the streaks turn about within a centimetre, and a shine that turned with them ended there along a hard edge.
+    {
+      float al = dot( Td, T ), up = al < 0.0 ? - 1.0 : 1.0;
+      tsHairQ = smoothstep( 0.070, 0.025, p.z );
+      Ts = normalize( mix( Td * up, normalize( T + al * Td ), tsHairQ ) );
+      tsHairK = mix( tsHairK * up, 1.0, tsHairQ );
+    }
     T = Td;
-    normal = normalize( mix( normal, normalize( normal - nrm * ( tbn[ 0 ] * sg.x - tbn[ 1 ] * sg.y ) ), fu ) );
+    normal = normalize( mix( normal, normalize( normal - sure * nrm * ( tbn[ 0 ] * sg.x - tbn[ 1 ] * sg.y ) ), fu ) );
 #endif
+    T = normalize( T - dot( T, tsSkinN ) * tsSkinN );
+    tsHairT = normalize( Ts - dot( Ts, tsSkinN ) * tsSkinN );
+    // Locks (2-4 mm), what is left of the strands at a portrait's distance: noise in space, drawn out along the
+    // comb - it runs on over the joins of the charts, which the strands' tiles cannot.
+    {
+      vec3 Tw = ( vec4( T, 0.0 ) * viewMatrix ).xyz;
+      vec4 lk = vec4( 0.0 );
+      float a8 = smoothstep( 1.2, 3.0, exp2( - 8.0 ) / px );
+      if ( a8 > 0.0 ) for ( int i = - 2; i <= 2; i ++ ) {
+        float w = exp( - 0.36 * float( i * i ) );
+        lk += w * tsBand( 8.0, ivec3( 0 ), pl + Tw * ( 0.0033 * float( i ) ), tw, TS_LOD( 8.0 ) );
+      }
+      lk *= 0.90 * a8;
+      st += 0.55 * lk.x;
+      vec3 gl = lk.yzw - dot( lk.yzw, Tw ) * Tw;
+      gl = mat3( viewMatrix ) * gl;
+      normal = normalize( normal - 0.16 * fu * ( gl - dot( gl, normal ) * normal ) );
+    }
     c *= mix( 1.0, clamp( 1.0 + st, 0.42, 1.75 ), fu );
     tsHairS = fu;
-    tsHairT = normalize( T - dot( T, tsSkinN ) * tsSkinN );
     tsHairJ = saturate( 0.5 + 0.8 * st );
-    tsHairC = c;
+    // (the highlight's tint is the hair's own, not the light painted into it)
+    tsHairC = vec3( 1.46, 0.915, 0.54 ) * 0.036 * ( 0.55 + 0.9 * tsHairJ );
     roughnessFactor = mix( roughnessFactor, 0.78, fu );
     tsWet *= 1.0 - fu;
   }

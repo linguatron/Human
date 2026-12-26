@@ -94,7 +94,7 @@ export const TISSUES: TissueDef[] = [
   { key: 'gi_wall', name: 'Стенка пищеварительного тракта', color: '#d9a893', rough: 0.25, wet: 0.7, bump: 0.25, pattern: P.smooth, vary: { to: '#c58674', size: 0.015, amount: 0.5 } },
   { key: 'colon_wall', name: 'Стенка толстой кишки', color: '#d3ab8d', rough: 0.3, wet: 0.65, bump: 0.3, pattern: P.smooth, vary: { to: '#bf8a70', size: 0.018, amount: 0.5 } },
   { key: 'stomach_wall', name: 'Стенка желудка', color: '#d59f8c', rough: 0.25, wet: 0.7, bump: 0.25, pattern: P.smooth, vary: { to: '#bd7a6a', size: 0.02, amount: 0.5 } },
-  { key: 'airway_wall', name: 'Стенка дыхательных путей', color: '#e0beb4', rough: 0.35, wet: 0.5, bump: 0.3, pattern: P.fibers },
+  { key: 'airway_wall', name: 'Стенка дыхательных путей', color: '#cd988c', rough: 0.35, wet: 0.5, bump: 0.3, pattern: P.fibers },
 
   // ── nervous ──
   { key: 'brain_gray', name: 'Серое вещество (кора мозга)', color: '#d2a798', rough: 0.4, wet: 0.6, bump: 0.4, pattern: P.brain, micro: 'neurons', vary: { to: '#bd8274', size: 0.012, amount: 0.5 } },

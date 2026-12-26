@@ -464,6 +464,9 @@ float tsBloodless( vec3 c ) {
 }
 vec3 tsScatter( float nl, vec3 albedo ) {
   vec3 w = mix( vec3( 0.55, 0.16, 0.10 ), vec3( 0.34, 0.24, 0.20 ), vTsPatB.x );
+  // (skin: the horny layer over the blood, far less red than bare flesh: the wings of the nose, seen from the
+  // nostril in half-shade, were crimson plastic next to the scan's face)
+  w = mix( w, vec3( 0.20, 0.15, 0.12 ), vTsPatA.x );
   w = mix( w, vec3( 0.24 ), tsBloodless( albedo ) ) * uTsScatter * ( 1.0 - 0.65 * ( vTsPatA.z + vTsPatB.w ) );
   return max( ( vec3( nl ) + w ) / ( 1.0 + w ), 0.0 ) - max( nl, 0.0 );
 }
@@ -880,6 +883,8 @@ export const TISSUE_FRAG_MATERIAL = /* glsl */ `
 #ifdef USE_CLEARCOAT
   // (tissue under water mirrors little of its own: both glosses together made a milky veil round every highlight)
   material.specularColor *= 1.0 - 0.6 * tsFilm;
+  // (three reads this one for the lamp)
+  material.specularColorBlended *= 1.0 - 0.6 * tsFilm;
   material.specularF90 *= 1.0 - 0.6 * tsFilm;
   material.clearcoat = saturate( tsWet * uTsCoat );
   material.clearcoatRoughness = min( max( mix( 0.4, mix( 0.12, 0.10, tsFilm ), tsWet ), 0.045 ) + geometryRoughness, 1.0 );

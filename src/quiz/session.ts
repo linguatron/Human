@@ -134,6 +134,8 @@ export class QuizSession {
   surveyMs = 0;
   private readonly waiters: (() => void)[] = [];
   private worker: Worker | null = null;
+  /** The survey's answer until the quiz is first opened (makeBank). */
+  private survey: SurveyResult | null = null;
   private task: Generator<void, SurveyResult> | null = null;
   private readonly budget = { ms: SLICE_MS };
   private dwellT = 0;
@@ -155,41 +157,47 @@ export class QuizSession {
 
   // ───────────────────────────── survey ─────────────────────────────
 
-  /** Prepare the question bank in the background; `onReady` once it is done (or failed). */
-  prepare(onReady?: () => void): void {
-    if (onReady) {
-      if (this.surveyState === 'ready' || this.surveyState === 'failed') { onReady(); } else this.waiters.push(onReady);
-    }
-    if (this.surveyState !== 'idle') return;
-    this.surveyState = 'running';
-    const A = this.host.anatomy;
-    const t0 = performance.now();
-    if (typeof Worker !== 'undefined') {
+  /** Give the anatomy to the survey's worker (≈ 0.1 s of copying on this thread): behind the loading screen, not in flight. */
+  load(): void {
+    if (!this.worker && this.surveyState === 'idle' && typeof Worker !== 'undefined') {
+      const A = this.host.anatomy;
       try {
         const w = new Worker(new URL('./survey.worker.ts', import.meta.url), { type: 'module', name: 'quiz-survey' });
         w.onmessage = (e: MessageEvent<FromSurvey>) => {
           const m = e.data;
           w.terminate();
           this.worker = null;
-          if (m.type === 'done') { this.surveyMs = performance.now() - t0; this.ready(m.result); } else this.fallback(m.message);
+          if (m.type === 'done') { this.surveyMs = performance.now() - this.surveyMs; this.ready(m.result); } else this.fallback(m.message);
         };
-        w.onerror = (e: ErrorEvent) => { e.preventDefault?.(); w.terminate(); this.worker = null; this.fallback(e.message || 'worker error'); };
+        // (failed before the survey: prepare tries once more)
+        w.onerror = (e: ErrorEvent) => { e.preventDefault?.(); w.terminate(); this.worker = null; if (this.surveyState === 'running') this.fallback(e.message || 'worker error'); };
         const labels = A.labels.map((l): LabelDef => ({ key: l?.key ?? '', name: l?.name ?? '', system: l?.system ?? 'general', desc: '' }));
         const layers = Object.fromEntries(Object.entries(A.layers).map(([k, L]) =>
           [k, { id: L.id, root: L.root, geo: L.geo, solid: L.solid, leaves: L.leaves }])) as Anatomy['layers'];
         const pois = this.host.pois.map((p) => ({ ...p }));
         w.postMessage({
-          type: 'run', anatomy: { layers, hull: A.hull, hullGeo: A.hullGeo, lumens: A.lumens, labels, paths: A.paths }, pois,
+          type: 'load', anatomy: { layers, hull: A.hull, hullGeo: A.hullGeo, lumens: A.lumens, labels, paths: A.paths }, pois,
           grids: gridBuffers(),
           maps: restMapSpecs(),
         } satisfies ToSurvey);
         this.worker = w;
-        return;
       } catch (e) {
         console.warn('[quiz] survey worker unavailable', e);
       }
     }
-    this.task = surveyTask(A, this.host.pois, this.budget);
+  }
+
+  /** Prepare the questions in the background; `onReady` once the bank is there (or has failed). */
+  prepare(onReady?: () => void): void {
+    if (onReady) {
+      if (this.surveyState === 'ready' || this.surveyState === 'failed') { this.makeBank(); onReady(); } else this.waiters.push(onReady);
+    }
+    if (this.surveyState !== 'idle') return;
+    this.load();
+    this.surveyState = 'running';
+    this.surveyMs = performance.now();
+    if (this.worker) this.worker.postMessage({ type: 'run' } satisfies ToSurvey);
+    else this.task = surveyTask(this.host.anatomy, this.host.pois, this.budget);
   }
 
   private fallback(why: string): void {
@@ -198,15 +206,24 @@ export class QuizSession {
   }
 
   private ready(r: SurveyResult): void {
+    this.survey = r;
+    this.surveyState = 'ready';
+    console.info(`[quiz] ${r.views.length} views, ${r.rays} rays, ${r.ms.toFixed(0)} ms`);
+    if (this.waiters.length) this.makeBank();
+    for (const f of this.waiters.splice(0)) f();
+  }
+
+  /** The question bank of the survey's answer: when the quiz is opened (≈ 20 ms would drop a frame in flight). */
+  private makeBank(): void {
+    const r = this.survey;
+    if (!r) return;
+    this.survey = null;
     try {
       this.bank = new QuizBank(this.host.anatomy.labels, this.host.pois, r.views, r.skin);
-      this.surveyState = 'ready';
-      console.info(`[quiz] ${r.views.length} views, ${r.rays} rays, ${r.ms.toFixed(0)} ms`);
     } catch (e) {
       console.warn('[quiz] question bank failed', e);
       this.surveyState = 'failed';
     }
-    for (const f of this.waiters.splice(0)) f();
   }
 
   /** Synchronous bank (tests / automation): runs the survey on this thread. */
@@ -216,6 +233,7 @@ export class QuizSession {
     let s = it.next();
     while (!s.done) s = it.next();
     this.ready(s.value);
+    this.makeBank();
     return this.bank!;
   }
 

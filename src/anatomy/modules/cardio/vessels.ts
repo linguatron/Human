@@ -265,14 +265,15 @@ function intercostals(): Vessel[] {
   return out;
 }
 
-/** Length of the solid end of an intercostal artery, its bend into the cartilage, its tip radius, the wall of its lumen (cardio.ts SYSTEMS), m. */
-const TAIL = { len: 0.034, bend: 0.018, tip: 0.0003, wall: 0.0011 };
+/** Length of the solid end of an intercostal artery, its bend into the cartilage, how much of its own direction it keeps there, its tip radius, the wall of its lumen (cardio.ts SYSTEMS), m. */
+const TAIL = { len: 0.015, bend: 0.018, straight: 0.7, tip: 0.0005, wall: 0.0011 };
 /** … of the 6th, which would run on in front of the heart and read as a branch of its coronary artery. */
-const TAIL_6 = 0.018;
+const TAIL_6 = 0.012;
 
 /**
  * The lumens of the intercostal arteries stop at the front ends of the ribs, where they stood in the open chest as cut
- * rods. A solid cone carries each on in its groove, along the rest of the rib and its cartilage, and lets it run out.
+ * rods. A short solid tail carries each on, nearly straight, and lets it run out (longer and up along the cartilage the
+ * tails stood in a row of sharp Vs; full at first: a plain cone read as a needle).
  * Ending at the joint it leaves in the direction of the artery and bends in: the corner between rib and cartilage showed as a broken line.
  */
 function intercostalTails(arteries: Vessel[]): SdfNode[] {
@@ -294,13 +295,15 @@ function intercostalTails(arteries: Vessel[]): SdfNode[] {
     const k = pts.length - 1;
     if (L < 0.7 * whole) pts.push(add(pts[k], mul(k ? norm(sub(pts[k], pts[k - 1])) : along, 0.7 * whole - L)));
     let line = Array.from({ length: 18 }, (_, i) => alongPolyline(pts, i / 17)), b = Math.min(17, Math.round((17 * TAIL.bend) / whole));
-    const out = norm(sub(end, v.pts[v.pts.length - 2])), c = add(end, mul(out, 0.45 * len(sub(line[b], end))));
+    const out = norm(sub(end, v.pts[v.pts.length - 2]));
+    if (n < 7) line = line.map((p, i) => lerp(p, add(end, mul(out, (whole * i) / 17)), TAIL.straight));
+    const c = add(end, mul(out, 0.45 * len(sub(line[b], end))));
     // (from the 7th on the artery stops short of the joint: there the cone keeps to the groove)
     if (n < 7) for (let i = 1; i < b; i++) line[i] = lerp(lerp(end, c, i / b), lerp(c, line[b], i / b), i / b);
     // (the corner between rib and cartilage, and the joint of the bend with the groove)
     for (let k = 0; k < 8; k++) line = line.map((p, i) => (i > 1 && i < 17 ? lerp(p, lerp(line[i - 1], line[i + 1], 0.5), 0.5) : p));
     let l = 0;
-    const R = line.map((p, i) => { if (i) l += len(sub(p, line[i - 1])); return l; }).map((x) => r + (TAIL.tip - r) * (x / l));
+    const R = line.map((p, i) => { if (i) l += len(sub(p, line[i - 1])); return l; }).map((x) => r + (TAIL.tip - r) * (x / l) ** 1.7);
     return S.tube(line, R, { t: 'artery', l: v.l });
   });
 }

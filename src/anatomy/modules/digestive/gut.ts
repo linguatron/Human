@@ -66,12 +66,15 @@ function projectToSurface(root: ReturnType<typeof compile>, p0: V3): { p: V3; n:
  * Returns tubes (to be subtracted from the lumen). A ridge is broken where its ray finds no wall
  * (surfacePoint null) or jumps to another wall (neighbouring points > 3·step apart); runs shorter than
  * 3 points are dropped. Every end (ridge ends and breaks) tapers and sinks into the wall.
+ * `sink` > 0 lifts a ridge off the wall, < 0 sets it into it. `relax`: that many passes even out the
+ * course of a ridge (its rays, one by one, jog over a wall that turns away from them) before the points go
+ * back to the wall, and the tube runs through them as a curve. `swell`: the radius varies along it by this share.
  */
 function surfaceRidges(
   lumen: SdfNode, centre: V3[], opts: {
     count: number; s0: number; s1: number; step: number; r: (u: number) => number; wobble: number;
     wobbleFreq: number; seed: number; sink: number; tags: { t: string; l: string } | ((u: number) => { t: string; l: string });
-    pieces?: number; maxR?: number; phase?: number;
+    pieces?: number; maxR?: number; phase?: number; relax?: number; swell?: number;
   },
 ): SdfNode[] {
   const C = compile(lumen, RES);
@@ -112,10 +115,19 @@ function surfaceRidges(
       run = !P[i] ? 0 : i === n || start[i + 1] || !P[i + 1] ? 0 : run + 1;
       toEnd[i] = Math.min(toEnd[i], run);
     }
+    for (let q = 0; q < (opts.relax ?? 0); q++) {
+      const Q = P.slice();
+      for (let i = 1; i < n; i++) {
+        const a = Q[i - 1], b = Q[i], c = Q[i + 1];
+        if (!a || !b || !c || start[i] || start[i + 1]) continue;
+        const w = projectToSurface(C, add(mul(b, 0.5), mul(add(a, c), 0.25)));
+        if (w && len(sub(w.p, b)) < opts.step) { P[i] = w.p; D[i] = w.n; }
+      }
+    }
     // the ends thin out over ≈ 10 mm (at most a fifth of the ridge, at least 3 points)
     const taper = Math.max(3, Math.min(Math.round(0.010 / opts.step), Math.round(n / 5)));
     const ridge = (i: number): { p: V3; r: number } => {
-      const r0 = opts.r(U[i]);
+      const r0 = opts.r(U[i]) * (1 + (opts.swell ?? 0) * Math.sin(U[i] * L * 70 + 3 * ph2));
       const e = smooth01(Math.min(1, i / taper, (n - i) / taper, toEnd[i] / 3));
       // the ends get thinner and sink into the wall (no knobs, no blunt caps)
       const p = add(P[i] as V3, mul(D[i], (1 - e) * 0.6 * r0 - e * opts.sink));
@@ -127,8 +139,17 @@ function surfaceRidges(
       let cur: number[] = [];
       const flush = () => {
         if (cur.length >= 3) {
-          const q = cur.map(ridge);
-          out.push(S.tube(q.map((x) => x.p), q.map((x) => x.r), tg));
+          if (opts.relax) {
+            // one point more at either side: the curves of neighbouring pieces meet without a kink
+            const a = cur[0], b = cur[cur.length - 1];
+            const lead = a > 0 && P[a - 1] && !start[a] ? 1 : 0, tail = b < n && P[b + 1] && !start[b + 1] ? 1 : 0;
+            const q = [...(lead ? [a - 1] : []), ...cur, ...(tail ? [b + 1] : [])].map(ridge);
+            const cut = <T>(x: T[]) => x.slice(2 * lead, x.length - 2 * tail);
+            out.push(S.tube(cut(catmullRom(q.map((x) => x.p), 2)), cut(catmullRomRadii(q.map((x) => x.r), 2)), tg));
+          } else {
+            const q = cur.map(ridge);
+            out.push(S.tube(q.map((x) => x.p), q.map((x) => x.r), tg));
+          }
         }
         cur = [];
       };
@@ -146,19 +167,19 @@ function surfaceRidges(
  * A crescent shelf (semilunar fold) to subtract from a tubular lumen: in the cross-section plane
  * through the axis point `c` (tangent `t`), the part of the lumen disk (radius r) on the side `e`
  * that lies outside a larger disk shifted to the opposite side — depth `h` at its middle, tapering
- * to nothing `alpha` radians to either side; thickness 2·rho, free edge rounded by `kc`.
+ * to nothing `alpha` radians to either side; thickness 2·rho, free edge rounded by `kc`. The shelf goes on
+ * `root` into the wall: 1.5 mm by default, for at a tight flexure it must not cut the neighbouring limb.
  */
 function crescentFold(
   c: V3, t: V3, e: V3, r: number, h: number, alpha: number, rho: number, kc: number,
-  tags: { t: string; l: string },
+  tags: { t: string; l: string }, root = 0.0015,
 ): SdfNode {
   const d = ((r - h) ** 2 - r * r) / (2 * (r * Math.cos(alpha) - (r - h)));
   const Rf = r - h + d;
   const o = add(c, mul(e, -d));
   // the disk is long along the axis so that its caps never bound the distance (exact field near the axis)
   const reach = rho + 0.03;
-  // the slab reaches only 1.5 mm into the wall: at a tight flexure it must not cut the neighbouring limb
-  const slab = S.cylinder(add(c, mul(t, -rho)), add(c, mul(t, rho)), r + 0.0015);
+  const slab = S.cylinder(add(c, mul(t, -rho)), add(c, mul(t, rho)), r + root);
   const disk = S.cylinder(add(o, mul(t, -reach)), add(o, mul(t, reach)), Rf);
   return S.tag(S.subtract(slab, disk, kc), tags.t, tags.l);
 }
@@ -261,20 +282,21 @@ export function stomach(eso?: EsophagusOut): StomachOut {
     l: u < 0.12 ? 'dig_cardia' : u < 0.62 ? 'dig_stomach_body' : 'dig_antrum',
   });
   const rugae = surfaceRidges(envelope, path, {
-    count: 11, s0: 0.10, s1: 0.86, step: 0.0045, r: (u) => (u < 0.6 ? 0.0016 : 0.0012), wobble: 0.22,
-    wobbleFreq: 75, seed: 7, sink: 0.0003, tags: regionTag, pieces: 4, maxR: 0.05,
+    // full rounded folds half sunk in the wall, lower towards the antrum
+    count: 16, s0: 0.10, s1: 0.86, step: 0.0045, r: (u) => (u < 0.45 ? 0.0029 : Math.max(0.0018, 0.0029 - 0.0034 * (u - 0.45))), wobble: 0.20,
+    wobbleFreq: 75, seed: 7, sink: -0.0004, tags: regionTag, pieces: 4, maxR: 0.05, relax: 8, swell: 0.12,
   });
   // a few folds radiating into the fundus from the cardia region
   const fc = STOMACH.fundus.c;
   const fundusFolds = surfaceRidges(envelope, [add(STOMACH.path[1], [0, -0.004, 0]), add(fc, [0.004, 0.006, -0.002])], {
-    count: 7, s0: 0.15, s1: 0.95, step: 0.004, r: () => 0.0013, wobble: 0.3, wobbleFreq: 90,
-    seed: 5, sink: 0.0003, tags: { t: 'stomach_mucosa', l: 'dig_fundus' }, maxR: 0.04,
+    count: 8, s0: 0.15, s1: 0.95, step: 0.004, r: () => 0.0025, wobble: 0.3, wobbleFreq: 90,
+    seed: 5, sink: -0.0004, tags: { t: 'stomach_mucosa', l: 'dig_fundus' }, maxR: 0.04, relax: 8, swell: 0.12,
   });
   // the abdominal end of the oesophagus merges smoothly into the cardia (no rim where the two lumens meet)
   const body = eso ? S.smooth(0.005, envelope, eso.tail) : envelope;
   const ring = pyloricRing();
   const lumen = S.subtract(
-    S.subtract(body, S.union(...rugae, ...fundusFolds, ...(eso?.tailFolds ?? [])), 0.0009),
+    S.subtract(S.subtract(body, S.union(...rugae, ...fundusFolds), 0.0018), S.union(...(eso?.tailFolds ?? [])), 0.0009),
     ring, 0.0008);
 
   // pyloric sphincter: thick muscular ring around the pyloric canal
@@ -451,8 +473,9 @@ export function colon(): ColonOut {
     const t = norm(sub(pts[j + 1], pts[j - 1]));
     const e = norm(sub(sides[i], mul(t, dot(sides[i], t))));
     const r = radii[j];
-    valves.push(crescentFold(pts[j], t, e, r, r * (i === 1 ? 0.46 : 0.38), deg(i === 1 ? 80 : 72), 0.0011, 0.0009,
-      { t: 'colon_mucosa', l: 'dig_rectum' }));
+    valves.push(crescentFold(pts[j], t, e, r, r * (i === 1 ? 0.46 : 0.38), deg(i === 1 ? 80 : 72), 0.0014, 0.0013,
+      // (the ampulla is wider than its radius there: a shorter root ended short of the wall, a slit along the fold)
+      { t: 'colon_mucosa', l: 'dig_rectum' }, 0.004));
   }
 
   // ileocecal valve (ileal papilla): an upper and a lower lip projecting from the medial cecal wall
@@ -488,6 +511,7 @@ export function colon(): ColonOut {
 
   let lumen = S.subtract(body, S.union(...folds), 0.0016);
   lumen = S.subtract(lumen, S.union(...bandsIn), 0.0020);
+  // (hardly rounded into the wall: a wider fillet, wet, mirrors the lamp as a broad ragged white band)
   lumen = S.subtract(lumen, S.union(...valves), 0.0008);
   lumen = S.subtract(lumen, S.union(...lips, ...frenula), 0.0018);
   lumen = S.subtract(lumen, S.union(...columns), 0.0006);

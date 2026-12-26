@@ -437,7 +437,8 @@ export function updateCavity(camera: THREE.Camera, state: AppState, xray: number
   // term and the hull term fade out (the atlas lumen there lies deeper below the scanned hull than below the
   // atlas's own carved hull, and would be shaded as deep cavity)
   let op = 1;
-  const lift = 1 - CAVITY.openingLift * openingAhead(tmp, camera.getWorldDirection(tmpD)).share;
+  // (looked into by the lamp from outside as well)
+  const lift = state.headlamp ? 1 - CAVITY.openingLift * openingAhead(tmp, camera.getWorldDirection(tmpD)).share : 1;
   for (let i = 0; i < MAX_OPENINGS; i++) {
     const k = CAVITY_UNIFORMS.uTsOpC.value[i].w > 0 ? openingStrength(i, tmp) * lift : 0;
     CAVITY_UNIFORMS.uTsOpD.value[i].w = k;

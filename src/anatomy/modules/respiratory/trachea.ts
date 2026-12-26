@@ -22,59 +22,76 @@ export const TRACHEA = {
   /** Common origin of the main bronchi (inside the trachea above the carina). */
   bifurcation: add(AIRWAY.carina, mul(TRACHEA_DIR, -0.0075)) as V3,
   ringPeriod: 0.0045,
-  ringAmp: -0.08,
   /** Ring phase: ridges where (s0 + s) / ringPeriod is an integer → s = 1 mm, 5.5 mm, 10 mm, … */
   s0: 0.0035,
 };
 
+/**
+ * Relief of the rings in the lumen: bands `width` wide and `height` high round the front and the sides, with
+ * grooves between them; from `full` to `end` degrees from the front they sink into the wall (the ends of
+ * the C-shaped cartilages, trachealCartilages()).
+ */
+const RING = { width: 0.0030, height: 0.0005, full: 98, end: 126, blend: 0.0005 };
+
+/** A fixed irregularity of ring k (−1 … 1; `c`: which). */
+const vary = (k: number, c: number): number => { const x = Math.sin(k * 12.9898 + c * 78.233) * 43758.5453; return 2 * (x - Math.floor(x)) - 1; };
+
 /** Trachea lumen (ringed). */
 export function tracheaLumen(): SdfNode {
-  const T = { t: 'airway_mucosa', l: 'resp_trachea' };
-  const C = { t: 'airway_mucosa', l: 'resp_carina' };
+  const L = len(sub(TRACHEA.end, TRACHEA.top)), at = (s: number): V3 => add(TRACHEA.top, mul(TRACHEA_DIR, s));
+  const T = { t: 'airway_mucosa' }, B = { t: 'airway_ring' };
+  const back = mul(TRACHEA_FWD, -1), o = dot(TRACHEA_FWD, TRACHEA.top);
+  // the inner faces of the bands: a tube RING.height inside the wall and one set back, which leaves it at
+  // `full` and meets the wall at `end` (a cut across the bands ended them in tongues)
+  const cf = Math.cos((RING.full * Math.PI) / 180), ce = Math.cos((RING.end * Math.PI) / 180);
+  const e = RING.height / (cf - ce), Rb = R + e * ce;
+  // posterior membranous wall (trachealis): the lumen is cut flat MEMBRANE.flat·R behind the axis: a
+  // D-shaped lumen with a flat posterior wall on which the oesophagus lies, with faint lengthwise folds
+  const wall = -(o - MEMBRANE.flat * R);
+  const P = TRACHEA.ringPeriod, gap = P - RING.width;
   // the last 14 mm above the bifurcation carry the "carina" label (same geometry, continuous rings)
-  const L = len(sub(TRACHEA.end, TRACHEA.top));
-  const split = add(TRACHEA.top, mul(TRACHEA_DIR, L - 0.014));
-  const ring = { ringAmp: TRACHEA.ringAmp, ringPeriod: TRACHEA.ringPeriod };
-  // posterior membranous wall (trachealis): no cartilage there, so behind the ends of the C-shaped
-  // cartilages (MEMBRANE.ringEnd·R behind the axis, the ≈ 100° gap of trachealCartilages) the wall is
-  // smooth, without ridges, and the lumen is cut flat MEMBRANE.flat·R behind the
-  // axis: a D-shaped lumen with a flat posterior wall on which the oesophagus lies.
-  // (The cutting planes carry the part's tags: inside an intersection the label comes from the child
-  // nearest to its surface, which near the axis is the flat posterior plane.)
-  const o = dot(TRACHEA_FWD, TRACHEA.top);
-  const back = mul(TRACHEA_FWD, -1);
-  const part = (a: V3, b: V3, s0: number, tags: { t: string; l: string }, flat: boolean): SdfNode => {
-    // the ringed tube lies inside the smooth one, so the half-space behind the ring ends only takes the ridges
-    // away: between them the wall is the smooth tube itself, whole across the ends. (A smooth union of the two
-    // halves widened the lumen by k/4 all along the joint: two thin dark grooves down to the bifurcation.)
-    const cs = S.inter(
-      S.tube([a, b], [R, R], tags),
-      S.smooth(MEMBRANE.blend, S.tube([a, b], [R, R], { ...tags, ...ring, s0 }), S.plane(TRACHEA_FWD, o - MEMBRANE.ringEnd * R, tags)),
-    );
-    if (flat) return S.inter(cs, S.plane(back, -(o - MEMBRANE.flat * R), tags));
-    // towards the carina the flat wall recedes until the lumen is round where the main bronchi begin:
-    // dot(p − a, back) < flat·R + slope·dot(p − a, DIR)
-    const slope = ((MEMBRANE.round - MEMBRANE.flat) * R) / len(sub(b, a));
+  const split = L - 0.014;
+  const part = (s0: number, s1: number, l: string, flat: boolean): SdfNode => {
+    const a = at(s0), b = at(s1), tube = (r: number, d: number, t: { t: string }) => {
+      const q = mul(back, d);
+      return S.tube([add(a, q), add(b, q)], [r, r], t);
+    };
+    // the grooves: discs between the bands (which lie where (TRACHEA.s0 + s) / P is an integer)
+    const discs: SdfNode[] = [];
+    for (let k = Math.floor((TRACHEA.s0 + s0 - 0.010) / P); ; k++) {
+      const s = (k + 0.5) * P - TRACHEA.s0;
+      if (s > s1 + 0.010) break;
+      if (s < s0 - 0.010) continue;
+      // (no two rings alike: a little off in width, place and tilt — even ones looked turned on a lathe)
+      const w = (gap / 2) * (1 + 0.28 * vary(k, 0)), m = s + 0.0003 * vary(k, 1);
+      const tilt: V3 = [w * 0.055 * vary(k, 2), 0, 0], lean = mul(back, w * 0.055 * vary(k, 3)), q = add(tilt, lean);
+      discs.push(S.cylinder(sub(at(m - w), q), add(at(m + w), q), R + 0.0014, T));
+    }
+    const cs = S.smoothInter(RING.blend, tube(R, 0, T),
+      S.smooth(RING.blend, tube(R - RING.height, 0, B), tube(Rb, e, B), S.union(...discs)));
+    // (over the last 14 mm the flat wall recedes until the lumen is round where the main bronchi begin —
+    // a flat cut down to the carina left two posterior horns where the bronchi bulge behind it:
+    // dot(p − a, back) < flat·R + slope·dot(p − a, DIR))
+    const slope = flat ? 0 : ((MEMBRANE.round - MEMBRANE.flat) * R) / (s1 - s0);
     const n = sub(back, mul(TRACHEA_DIR, slope));
-    return S.inter(cs, S.plane(mul(n, 1 / len(n)), (dot(n, a) + MEMBRANE.flat * R) / len(n), tags));
+    let w: SdfNode = S.smoothInter(0.0025, cs, S.plane(mul(n, 1 / len(n)), flat ? wall : (dot(n, a) + MEMBRANE.flat * R) / len(n), T));
+    if (flat) w = S.subtract(w, S.union(...[-0.62, -0.30, 0.04, 0.33, 0.60].map((x, i) => {
+      const c = add([x * MEMBRANE.flat * 0.7 * R, 0, 0], mul(back, MEMBRANE.flat * R + 0.0006));
+      return S.capsule(add(at(s0 - 0.004), c), add(at(s1 - 0.002), c), 0.0007 + 0.00008 * (i % 3), T);
+    })), 0.0018);
+    return S.tag(w, undefined, l);
   };
-  // over the last 14 mm above the carina the flat wall gives way to the round backs of the main
-  // bronchi (a flat cut down to the carina left two posterior horns where the bronchi bulge behind it)
-  const lumen = S.smooth(MEMBRANE.join,
-    part(TRACHEA.top, split, TRACHEA.s0, T, true),
-    part(split, TRACHEA.end, TRACHEA.s0 + L - 0.014, C, false),
-  );
+  const lumen = S.union(part(0, split, 'resp_trachea', true), part(split, L, 'resp_carina', false));
   // aortic impression: the arch passes just left of the trachea; keep the wall ≥ CLEARANCE outside
   // the aorta corridor (corridor r + clearance + wall)
   return S.subtract(lumen, S.tag(aortaKeepOut(AORTA_KEEP + 0.002), 'airway_mucosa', 'resp_trachea'), 0.002);
 }
 
 /**
- * Posterior membranous wall of the trachea: the ringed lumen ends ringEnd·R behind the axis (the ends
- * of the C-shaped cartilages), the flat posterior wall lies flat·R behind it (D-shaped lumen); over
- * the last 14 mm it recedes to round·R (no cut) at the carina. The ridges run out over the last ≈ `blend` before their ends.
+ * Posterior membranous wall of the trachea: the flat posterior wall lies flat·R behind the axis (D-shaped
+ * lumen); over the last 14 mm it recedes to round·R (no cut) at the carina.
  */
-export const MEMBRANE = { ringEnd: 0.63, flat: 0.85, round: 1.05, blend: 0.0035, join: 0.004 };
+export const MEMBRANE = { flat: 0.85, round: 1.05 };
 
 /** Aorta corridor radius + clearance (+ small margin). */
 const AORTA_KEEP = VESSELS.aortaRadius + 0.002 + CLEARANCE + 0.0003;

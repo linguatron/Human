@@ -27,42 +27,42 @@ describe('muscles layer: view links', () => {
   // a link made by iteration 4: flags = layers 0–5 + x-ray at bit 6
   const oldLink = (flags: number) => `#v=0.1,1.2,0.5,10,-5,0.03,${flags.toString(16)}`;
 
-  it('old links keep their layers and x-ray; the muscles follow the skin', () => {
+  it('old links keep their layers and x-ray; the muscles and the bowels follow the skin', () => {
     // everything visible
     let v = decodeViewHash(oldLink(0x3f))!;
     expect(v.layers).toEqual(ALL);
     expect(v.xray).toBe(false);
     // skin hidden (a view of the organs): the muscles are hidden too
     v = decodeViewHash(oldLink(0x3e))!;
-    expect(v.layers).toEqual({ ...ALL, body: false, muscles: false });
+    expect(v.layers).toEqual({ ...ALL, body: false, muscles: false, gut: false });
     // x-ray (bit 6) with everything visible
     v = decodeViewHash(oldLink(0x7f))!;
     expect(v.xray).toBe(true);
     expect(v.layers).toEqual(ALL);
     // skin and skeleton hidden, x-ray off
     v = decodeViewHash(oldLink(0x3c))!;
-    expect(v.layers).toEqual({ ...ALL, body: false, skeleton: false, muscles: false });
+    expect(v.layers).toEqual({ ...ALL, body: false, skeleton: false, muscles: false, gut: false });
   });
 
-  it('new links round-trip every combination of skin and muscles in two hex digits', () => {
-    for (const body of [true, false]) for (const muscles of [true, false]) for (const xray of [true, false]) {
-      const layers = { ...ALL, body, muscles, nervous: false };
+  it('new links round-trip every combination of skin, muscles and bowels: two hex digits, a third where the bowels are unlike the skin', () => {
+    for (const body of [true, false]) for (const muscles of [true, false]) for (const gut of [true, false]) for (const xray of [true, false]) {
+      const layers = { ...ALL, body, muscles, gut, nervous: false };
       const view: SavedView = { pos: [0, 1, 0.3], yaw: 0, pitch: 0, scale: 0.1, layers, xray };
       const h = encodeViewHash(view);
-      expect(h).toMatch(/,[0-9a-f]{1,2}$/);
+      expect(h).toMatch(gut === body ? /,[0-9a-f]{1,2}$/ : /,1[0-9a-f]{2}$/);
       const d = decodeViewHash(h)!;
       expect(d.layers).toEqual(layers);
       expect(d.xray).toBe(xray);
     }
   });
 
-  it('links that equal the old format stay identical (muscles = skin: no bit 7)', () => {
+  it('links that equal the old format stay identical (muscles and bowels = skin: no bits 7 and 8)', () => {
     expect(layerFlags(ALL, false)).toBe(0x3f);
     expect(layerFlags(ALL, true)).toBe(0x7f);
-    expect(layerFlags({ ...ALL, body: false, muscles: false }, false)).toBe(0x3e);
+    expect(layerFlags({ ...ALL, body: false, muscles: false, gut: false }, false)).toBe(0x3e);
     // the muscle teleport points: skin hidden, muscles shown
-    expect(layerFlags({ ...ALL, body: false }, false)).toBe(0xbe);
-    for (let f = 0; f < 256; f++) expect(layerFlags(flagLayers(f).layers, flagLayers(f).xray)).toBe(f);
+    expect(layerFlags({ ...ALL, body: false, gut: false }, false)).toBe(0xbe);
+    for (let f = 0; f < 512; f++) expect(layerFlags(flagLayers(f).layers, flagLayers(f).xray)).toBe(f);
   });
 
   it('bookmarks saved before the layer: the muscles follow the skin', () => {
@@ -125,6 +125,29 @@ describe('muscles layer: saved settings', () => {
     const c = new AppState();
     c.load();
     expect(c.layers.muscles).toBe(true);
+  });
+
+  it('the bowels, hidden by a point that looks behind them, come back with the skin or the organs', () => {
+    const point = { ...ALL, body: false, muscles: false, gut: false };
+    for (const l of ['body', 'organs'] as const) {
+      const s = new AppState();
+      for (const [k, on] of Object.entries(point)) s.setLayer(k as keyof typeof point, on);
+      expect(s.layers).toEqual(point);
+      s.setLayer(l, true);
+      expect(s.layers.gut, l).toBe(true);
+    }
+    const s = new AppState();
+    s.setLayer('organs', false);
+    s.setLayer('body', true);
+    expect(s.layers.gut).toBe(false);
+  });
+
+  it('«Физиология»: switched on when it was off by default, it is the choice of the player', () => {
+    vi.stubGlobal('localStorage', ls);
+    const saved = (v: object) => { store.set('hv-settings', JSON.stringify(v)); const s = new AppState(); s.load(); return [s.physio, s.physioChosen]; };
+    expect(saved({ physio: true })).toEqual([true, true]);
+    expect(saved({ physio: false })[1]).toBe(false);
+    expect(saved({ physio: false, physioChosen: true })).toEqual([false, true]);
   });
 });
 

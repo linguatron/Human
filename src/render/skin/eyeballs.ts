@@ -175,6 +175,9 @@ function ballGeometry(g: EyeGrid, f: EyeFrame): THREE.BufferGeometry {
   const n = use.length, pos = new Float32Array(3 * n), uv = new Float32Array(2 * n), tan = new Float32Array(4 * n);
   use.forEach((o, i) => {
     for (let k = 0; k < 3; k++) pos[3 * i + k] = g.p[3 * o + k] * f.mm;
+    // (in the inner corner the tucked border dives: level, it came out through the pocket's facets in crumbs)
+    const t = Math.min(Math.max((-3 - f.side * g.p[3 * o]) / 1.5, 0), 1);
+    pos[3 * i + 2] += 2 * t * Math.min(g.up[o], g.low[o], 0) * f.mm;
     uv[2 * i] = -(2 + g.up[o] / LID_UV); uv[2 * i + 1] = g.low[o] / LID_UV;
     tan.set([1, 0, 0, 1], 4 * i);
   });

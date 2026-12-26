@@ -236,7 +236,8 @@ void main() {
       float thick = ground ? 0.28 * k : clamp( 0.12 * arm, 0.10, 0.35 );
       if ( d > 0.003 && d < thick ) { hit = ground ? 1.0 - 0.75 * t : 1.0 - 0.6 * t; break; }
     }
-    sh = hit * smoothstep( 0.0, 0.3, nl );
+    // (nearer than a hand to the lens it is gone: the row of lashes drew a grey arc across the lid)
+    sh = hit * smoothstep( 0.0, 0.3, nl ) * ( 1.0 - smoothstep( 8.0, 16.0, k ) );
   }
 
   // ---- floor: where the mirrored view ray meets the body

@@ -451,7 +451,7 @@ export class Lighting {
     this.ambient.intensity = inside * THREE.MathUtils.lerp(LIGHT.ambientLampOff, LIGHT.ambientLampOn, this.lampOn);
     // highlights: the lamp's disc, the fill's share, no studio highlights inside an eyeball
     // (nor on the walls of a nostril looked into: they shone sky-blue)
-    LAMP_SPEC.value.set(LIGHT.lampSpecSize * s, LIGHT.fillSpec, Lighting.studioSpecFor(this.tmpV, s) * (1 - 0.8 * into.share), 0);
+    LAMP_SPEC.value.set(LIGHT.lampSpecSize * s, LIGHT.fillSpec, Lighting.studioSpecFor(this.tmpV, s) * (1 - 0.8 * into.share * this.lampOn), 0);
     // lights below LIGHT.setEps of their full intensity are compiled out of the tissue programs
     setLightSet(oto > LIGHT.setEps ? LIGHT_SETS.ALL : Lighting.lightSetFor(inside, this.lampOn));
 
@@ -460,8 +460,9 @@ export class Lighting {
     const tube = LOOK.bore > 0 ? LOOK.vessel : 0;
     if (tube > 0) clear *= Math.pow(Math.min(1, LIGHT.fogBore * LOOK.bore / clear), tube);
     this.fog.density = inside / clear;
-    LUMEN_HAZE.value = tube > 0 ? tube * inside / (LIGHT.hazeBore * LOOK.bore) : 0;
-    const deep = this.fog.color.copy(IN_FOG).lerp(BLOOD_FOG, LOOK.blood);
+    // (it is the lamp's light that glows in the blood: none without it)
+    LUMEN_HAZE.value = tube > 0 ? this.lampOn * tube * inside / (LIGHT.hazeBore * LOOK.bore) : 0;
+    const deep = this.fog.color.copy(IN_FOG).lerp(BLOOD_FOG, LOOK.blood * this.lampOn);
     LOOK.depth.copy(deep);
     const top = this.tmpC.copy(OUT_TOP).lerp(deep, inside);
     const hor = this.tmpC2.copy(OUT_HORIZON).lerp(deep, inside);

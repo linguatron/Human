@@ -20,7 +20,7 @@ import { ILIAC_CREST } from '../skeleton/pelvis';
 import { torsoSection } from '../skeleton/util';
 import {
   add, sub, mul, norm, lerp, cross, dot, len, halfSpace, fanApex, GAP, spindle, roundSpindle, flatTendon, tendon, skinClip, muscle, assemble, envOf, band, sheet, sheetPoly,
-  APONEUROSIS, MUSCLE, INSET, FLOOR_K, LABEL_EPS, PRUNE_SAFETY, floorNear, nodeBox, frameYZ, pruneNode, type MPart, type Seg, type AssembleOpts,
+  APONEUROSIS, MUSCLE, INSET, LABEL_EPS, PRUNE_SAFETY, floorNear, nodeBox, frameYZ, pruneNode, type MPart, type Seg, type AssembleOpts,
 } from './util';
 import { skinProjector, skinRegions, type SkinRegions } from './skin';
 import { backDiaphragmKeepout, diaphragmKeepout, spinalCanalSegs, ribCageKeepout, clavicleKeepout, scapulaCostal, intercostalFace, icLines, lineAt, fromPolar, CAGE_OUT } from './keepouts';
@@ -303,36 +303,14 @@ function externalIntercostals(over: SdfNode | null): MPart {
 }
 
 /**
- * The rectus abdominis and the anterior wall of its sheath (abdomen()) at the costal margin, and copies
- * of them moved out along the skin normal by up to CM_LIFT: the intercostal sheet yields to them and does
- * not reach out over them (the face of the sheet, set out along the steep cartilages, lay up to 1.7 mm
- * over their outer faces there). They carve the sheet unclipped: they are clipped together with it
- * (assemble(), one group), so the wall stays closed where the sheet gives way to them. (Grown by 1 mm,
- * the rectus took the sheet away where its clipped edge is gone: a hole through the wall in space 6;
- * the fleshy oblique — its own group, in its band — cut out by a box left a square notch, seen from the
- * chest, and moved out it left sub-mm slivers of the sheet beside it.) Boxed: the mesher evaluates them
- * only at the costal margin.
+ * The aponeurotic sheet of the abdominal wall (abdomen()) at the costal margin, as it lies in its band: the
+ * intercostal sheet, whose face comes up to the same depth over the steep cartilages, yields to it (they
+ * broke into red and white specks there). Boxed: the mesher evaluates it only at the costal margin.
  */
-const CM_LIFT = 0.002, CM_STEPS = 4;
-function costalMarginOver(ab: ReturnType<typeof abdomen>): SdfNode | null {
-  const sheath = ab.parts.find((p) => p.label === 'musc_rectus_sheath')?.tendons ?? [];
-  const q = [0.015, 1.17, 0.05, 0.11, 1.285, 0.125];
-  const rect = pruneNode(envOf(ab.parts[0]), q, 0.004), sh = sheath.length ? pruneNode(S.union(...sheath), q, 0.004) : null;
-  if (!rect && !sh) return null;
-  // (moved out in steps of 0.5 mm, thinner than the clipped end of the sheath, along the skin normal at the
-  // top of the rectus; the sheath tilted medially, over its medial edge)
-  const nr = skinN(trunkPt(0.060, 1.225, 'front')), ns = norm([nr[0] - 0.6, nr[1], nr[2]]);
-  const exact: SdfNode[] = [], moved: SdfNode[] = [];
-  if (rect) exact.push(rect);
-  if (sh) exact.push(sh);
-  for (let j = 1; j <= CM_STEPS; j++) {
-    if (rect) moved.push(S.translate(rect, mul(nr, (CM_LIFT * j) / CM_STEPS)));
-    if (sh) moved.push(S.translate(sh, mul(ns, (CM_LIFT * j) / CM_STEPS)));
-  }
-  return S.union(
-    S.inter(S.box([0.0625, 1.2275, 0.0875], [0.0475, 0.0575, 0.0375]), exact.length > 1 ? S.union(...exact) : exact[0]),
-    S.inter(S.box([0.080, 1.2175, 0.0875], [0.02, 0.0375, 0.0275]), S.union(...moved)),
-  );
+function costalMarginOver(ab: ReturnType<typeof abdomen>, sk: SkinRegions): SdfNode | null {
+  const q = [-0.005, 1.13, 0.03, 0.105, 1.255, 0.125];
+  const sh = pruneNode(ab.apo[0].tendons![0], q, 0.004), b = pruneNode(band(sk.trunk, INSET, INSET + APO_IN + APO_T), q, PRUNE_SAFETY);
+  return sh && b ? S.inter(S.box([0.050, 1.1925, 0.0775], [0.055, 0.0625, 0.0475]), sh, b) : null;
 }
 
 // ───────────────────────── chest ─────────────────────────
@@ -463,58 +441,43 @@ function chest(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] }, cage
 
 // ───────────────────────── abdomen ─────────────────────────
 
-function abdomen(P: Proj): { parts: MPart[]; deep: MPart[]; eo: MPart } {
-  // rectus abdominis: four segments between the tendinous intersections (pubis → cartilages V–VII)
-  const recSeg = (y0: number, y1: number, x0: number, x1: number, d = 0.012, t = 0.013) => {
-    const a = P(trunkPt((x0 + x1) / 2, y0, 'front'), d), b = P(trunkPt((x0 + x1) / 2, y1, 'front'), d);
-    return spindle(a, b, x1 - x0, t, skinN(lerp(a, b, 0.5)), 0.006);
-  };
-  const intersections = [1.212, 1.150, 1.082];
-  const rectus = muscle('musc_rectus_abdominis', [S.union(
-    recSeg(1.272, 1.207, 0.010, 0.082, 0.0095, 0.0090), recSeg(1.212, 1.146, 0.010, 0.078, 0.0110, 0.0115), recSeg(1.150, 1.078, 0.010, 0.072),
-    recSeg(1.085, 0.985, 0.010, 0.064), recSeg(1.000, 0.885, 0.008, 0.044),
-  )], {
-    tendons: intersections.map((y) => {
-      const x0 = 0.010, x1 = y > 1.2 ? 0.080 : y > 1.12 ? 0.076 : 0.070;
-      const a = P(trunkPt(x0, y, 'front'), 0.0122), b = P(trunkPt(x1, y, 'front'), 0.0122);
-      // (fibrous like the sheath: one tissue, one clip for the aponeuroses of the abdominal wall)
-      return flatTendon(a, b, 0.004, 0.012, skinN(lerp(a, b, 0.5)), APONEUROSIS);
-    }),
-  });
-  // external oblique: fleshy fascicles from ribs V–XII down and forward to its aponeurosis and the iliac crest
-  const eoRib = (n: number): V3 => {
-    const R = ribPath(n, 1);
-    const lat = R.reduce((a, b) => (b[0] > a[0] ? b : a));
-    return n <= 8 ? R.filter((p) => p[2] > lat[2]).reduce((a, b) => (Math.abs(b[0] - 0.9 * lat[0]) < Math.abs(a[0] - 0.9 * lat[0]) ? b : a), lat) : lat;
-  };
+/** Outline points of the front of the abdominal wall, (x, y) on the skin (projected to the depth of their band). */
+const FRONT = (...q: [number, number][]): V3[] => q.map(([x, y]) => trunkPt(x, y, 'front'));
+/**
+ * The rectus abdominis lies in a band RECT_T thick under the skin. The aponeurotic front of the wall (linea
+ * alba, rectus sheath, aponeurosis of the external oblique) is one sheet APO_T thick APO_IN deeper than the
+ * outer face of the muscles: it closes the wall under both recti, their tendinous intersections and the free
+ * border of the external oblique, whose rounded edges end on it. (Thin plates side by side left slits
+ * between them, and their rims thinned to nothing: ragged white strips and holes into the abdomen.)
+ */
+const RECT_T = 0.0105, APO_IN = 0.0024, APO_T = 0.0048;
+const apoBand = (sk: SkinRegions): SdfNode => band(sk.trunk, INSET + APO_IN, INSET + APO_IN + APO_T);
+/** Tendinous intersections of the rectus: height at the medial and at the lateral border. */
+const INTERSECTIONS: [number, number][] = [[1.2040, 1.2120], [1.1480, 1.1430], [1.0800, 1.0880]];
+
+function abdomen(P: Proj): { rectus: MPart; apo: MPart[]; deep: MPart[]; eo: MPart } {
+  const em = INSET + EO_T / 2, am = INSET + APO_IN + APO_T / 2;
+  // rectus abdominis (pubis → cartilages V–VII): one outline, the two muscles 2 cm apart over the navel and
+  // 1 cm below it, its bellies parted by a groove down to the sheet along every tendinous intersection
+  const rPoly = FRONT([0.0110, 1.285], [0.0850, 1.275], [0.0830, 1.200], [0.0765, 1.100], [0.0660, 1.000], [0.0500, 0.930], [0.0320, 0.884], [0.0045, 0.884], [0.0045, 1.050]);
+  const rect = sheetPoly('musc_rectus_abdominis', rPoly.map((p) => P(p, INSET + RECT_T / 2)), skinN, { fb: [0, 1, 0] });
+  const cuts = INTERSECTIONS.map(([y0, y1]) =>
+    S.tube([0, 0.022, 0.040, 0.058, 0.092].map((x, i) => P(trunkPt(x, y0 + (y1 - y0) * [0.3, -0.3, 0.7, 0.4, 1][i], 'front'), 0.0040)), 0.0059));
+  const rectus: MPart = { ...rect, geom: [S.subtract(S.inter(...rect.geom), S.union(...cuts), 0.0040)] };
   const semilunar = (y: number): V3 => trunkPt(0.090 - 0.035 * Math.max(0, (1.20 - y) / 0.30), y, 'front');
-  // (a sheet in its own band: rays from the ribs down and forward, ending short of the semilunar line
-  // and the iliac crest by about their radius)
-  const em = INSET + EO_T / 2;
-  const eoRays: V3[][] = [];
-  for (let n = 5; n <= 12; n++) {
-    const o = eoRib(n);
-    const end = n <= 9 ? add(semilunar(1.16 - 0.04 * (n - 5)), [0.016, 0, 0]) : add(lerp(ILIAC_CREST[1], ILIAC_CREST[3], (n - 10) / 2), [0, 0.016, 0]);
-    eoRays.push([P(o, em), P(lerp(o, end, 0.5), em), P(end, em)]);
-  }
-  const eo = sheet('musc_external_oblique', eoRays, 0.0165, { k: 0.016 });
-  // its aponeurosis next to the rectus (the anterior wall of the rectus sheath) and the inguinal ligament
-  const sheath: SdfNode[] = [];
-  for (const [y0, y1] of [[1.24, 1.14], [1.14, 1.04], [1.04, 0.95], [0.95, 0.89]]) {
-    const d = y1 < 0.9 ? 0.0084 : 0.0077;
-    // (the top piece 24.5 mm wide and 1.25 mm medial: its medial edge covers the slit that opened through
-    // the wall between it, the top of the rectus and the costal margin, while its lateral edge stays
-    // where a wider piece would ruffle out over the intercostal sheet)
-    const top = y1 > 1.1, sx = top ? -0.00125 : 0;
-    const a = P(add(semilunar(y0), [sx, 0, 0]), d), b = P(add(semilunar(y1), [sx, 0, 0]), d);
-    sheath.push(flatTendon(a, b, top ? 0.0245 : 0.022, 0.0024, skinN(lerp(a, b, 0.5)), APONEUROSIS));
-  }
-  // the aponeurosis of the external oblique over the lower abdomen (between its fleshy part, the
-  // rectus sheath and the inguinal ligament)
-  const eoApo = ([[[0.082, 0.998], [0.047, 0.906], 0.030], [[0.106, 0.978], [0.070, 0.918], 0.026]] as [[number, number], [number, number], number][]).map(([a0, b0, w]) => {
-    const a = P(trunkPt(a0[0], a0[1], 'front'), 0.0096), b = P(trunkPt(b0[0], b0[1], 'front'), 0.0096);
-    return flatTendon(a, b, w, 0.0024, skinN(lerp(a, b, 0.5)), APONEUROSIS);
-  });
+  // external oblique: a sheet in its own band from ribs V–XII to the iliac crest, with one free border: down
+  // beside the semilunar line and round to the anterior superior iliac spine; its fibres down and medially
+  const eoPoly: V3[] = [...FRONT([0.0840, 1.275], [0.0895, 1.130], [0.0925, 1.050], [0.0950, 1.018], [0.1025, 0.997]), [0.1160, 0.985, 0.066], [0.1450, 1.004, 0.012],
+    [0.1420, 1.014, -0.044], [0.1490, 1.100, -0.030], [0.1540, 1.196, -0.024], [0.1520, 1.222, 0.024], [0.1310, 1.262, 0.068]];
+  const eo = sheetPoly('musc_external_oblique', eoPoly.map((p) => P(p, em)), skinN, { fb: S.fan([-0.030, 0.800, 0.140]) });
+  // the aponeurotic sheet: over the midline, up to the costal margin, under the free border of the external
+  // oblique, down to the inguinal ligament; named by its parts on either side of the semilunar line
+  const apoPoly = (q: V3[]): SdfNode => S.tag(S.inter(...sheetPoly('', q.map((p) => P(p, am)), skinN, { fb: EO_APO_FIBRES }).geom), APONEUROSIS);
+  const sheath = apoPoly([...FRONT([-0.0030, 1.250], [0.0850, 1.225], [0.0980, 1.150], [0.1050, 1.050], [0.1080, 0.975], [0.0260, 0.8800], [-0.0030, 0.8800])]);
+  const eoApo = apoPoly([...FRONT([0.0700, 1.150], [0.0980, 1.150], [0.1050, 1.050]), [0.1140, 0.968, 0.064], ...FRONT([0.0260, 0.8800])]);
+  const sA = P(semilunar(1.12), am), sB = P(semilunar(0.92), am);
+  let sn = norm(cross(sub(sB, sA), skinN(lerp(sA, sB, 0.5))));
+  if (sn[0] < 0) sn = mul(sn, -1);
   const inguinal = tendon([P(ILIAC_CREST[0], 0.0090), P(lerp(ILIAC_CREST[0], [0.025, 0.8815, 0.0760], 0.5), 0.0092), P([0.0280, 0.8830, 0.0780], 0.0090)],
     0.0026, APONEUROSIS);
   // internal oblique and transversus abdominis (deep layers of the lateral wall)
@@ -530,13 +493,12 @@ function abdomen(P: Proj): { parts: MPart[]; deep: MPart[]; eo: MPart } {
     ta.push(fascicle(P, [lat2, lerp(lat2, med2, 0.5), med2], 0.0215, 0.042, 0.0045));
   }
   return {
-    parts: [
-      rectus,
-      // (the anterior wall of the sheath and the aponeurosis continue the fibres of the external
-      // oblique: down and medially)
-      muscle('musc_rectus_sheath', [], { tendons: sheath, tendonFb: EO_APO_FIBRES }),
+    rectus,
+    // (the sheath and the aponeurosis continue the fibres of the external oblique: down and medially)
+    apo: [
+      muscle('musc_rectus_sheath', [], { tendons: [sheath], tendonFb: EO_APO_FIBRES, labelParts: [halfSpace(sn, sA), S.plane([-1, 0, 0], -LINEA_HW)] }),
+      muscle('musc_external_oblique', [], { tendons: [eoApo], tendonFb: EO_APO_FIBRES, labelParts: [halfSpace(mul(sn, -1), sA)] }),
       muscle('musc_inguinal_ligament', [], { tendons: [inguinal] }),
-      muscle('musc_external_oblique', [], { tendons: eoApo, tendonFb: EO_APO_FIBRES }),
     ],
     // (the deep layers of the lateral wall, ≥ 13 mm under the skin)
     deep: [fan('musc_internal_oblique', io), fan('musc_transversus', ta)],
@@ -546,14 +508,18 @@ function abdomen(P: Proj): { parts: MPart[]; deep: MPart[]; eo: MPart } {
 
 /** Fibres of the aponeurosis of the external oblique (left side): down, medially and a little forward. */
 const EO_APO_FIBRES: V3 = [-0.55, -0.80, 0.20];
+/** Half-width of the linea alba (its name; the sheet of the abdominal wall runs on under both recti). */
+const LINEA_HW = 0.009;
 
-/** Midline aponeuroses (not mirrored): the linea alba. */
+/** Midline aponeuroses (not mirrored): the linea alba, in the band of the sheet of the abdominal wall. */
 export function midlineTrunk(sk: SkinRegions): SdfNode[] {
   const { P } = skinProjector(sk.trunk);
-  const a = P(trunkPt(0, 1.205, 'front'), 0.0068), m = P(trunkPt(0, 1.045, 'front'), 0.0068), b = P(trunkPt(0, 0.885, 'front'), 0.0068);
+  const at = (y: number) => P(trunkPt(0, y, 'front'), INSET + APO_IN + APO_T / 2);
+  const ys = [1.245, 1.125, 1.005, 0.883];
   return assemble([muscle('musc_linea_alba', [], {
-    tendons: [flatTendon(a, m, 0.016, 0.0022, [0, 0, 1], APONEUROSIS), flatTendon(m, b, 0.007, 0.0022, [0, 0, 1], APONEUROSIS)],
-  })], { clip: skinClip(sk.trunk) });
+    tendons: ys.slice(1).map((y, i) => S.tag(S.box(lerp(at(ys[i]), at(y), 0.5), [LINEA_HW, (ys[i] - y) / 2 + 0.002, 0.009]), APONEUROSIS)),
+    tendonFb: [0, 1, 0],
+  })], { clip: apoBand(sk) });
 }
 
 // ───────────────────────── back ─────────────────────────
@@ -612,7 +578,7 @@ function backSheets(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] },
   // infraspinatus: infraspinous fossa → greater tubercle (between the spine of the scapula, the teres
   // muscles and the latissimus; its lateral end under the deltoid; from the medial border of the blade,
   // where the trapezius does not cover it)
-  const isPoly: V3[] = [bk(0.072, 1.378), [0.150, 1.418, -0.060], [0.170, 1.392, -0.040], [0.140, 1.318, -0.068], bk(0.100, 1.268), bk(0.080, 1.292), bk(0.072, 1.335)];
+  const isPoly: V3[] = [bk(0.066, 1.390), [0.148, 1.434, -0.058], [0.172, 1.396, -0.036], [0.150, 1.318, -0.058], bk(0.100, 1.262), bk(0.070, 1.284), bk(0.062, 1.330)];
   // (not in front of the plane of the blade within 15 mm of its borders: the band under the skin turns
   // forward round the lateral border, where the sheet reached the ribs between the blade and the serratus)
   const infra = sheetPoly('musc_infraspinatus', isPoly.map((p) => P(p, bm)), skinN, {
@@ -627,9 +593,9 @@ function backSheets(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] },
   // (it reaches from the spinous processes to the medial edge of the latissimus' fleshy part; below the
   // latissimus it widens to the iliac crest, then narrows to the sacrum)
   const latBorder = (y: number) => 0.042 + (0.062 * (1.305 - y)) / 0.293;
-  // (the tapered rim of the outer plates reaches 2.5 mm under the rounded border of the latissimus: no
-  // groove opens between them)
-  const EDGE: [number, number][] = [[1.300, latBorder(1.300) - 0.0035], [1.030, latBorder(1.030) - 0.0035], [1.000, 0.112], [0.940, 0.050]];
+  // (the tapered rim of the outer plates reaches well under the border of the latissimus: over the last rib
+  // its bed leaves the sheet so thin there that it tore into a row of holes)
+  const EDGE: [number, number][] = [[1.300, latBorder(1.300) + 0.0070], [1.030, latBorder(1.030) + 0.0070], [1.000, 0.112], [0.940, 0.050]];
   const edge = (y: number) => {
     for (let i = 1; i < EDGE.length; i++) {
       const [ya, xa] = EDGE[i - 1], [yb, xb] = EDGE[i];
@@ -637,7 +603,7 @@ function backSheets(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] },
     }
     return EDGE[EDGE.length - 1][1];
   };
-  const TLF_T = 0.016;
+  const TLF_T = 0.024;
   for (const [y0, y1] of [[1.300, 1.240], [1.240, 1.180], [1.180, 1.120], [1.120, 1.060], [1.060, 1.000], [1.000, 0.940]]) {
     for (const f of [1 / 6, 1 / 2, 5 / 6]) {
       // three columns between the midline (the two sides overlap there) and the edge
@@ -653,9 +619,14 @@ function backSheets(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] },
   // (a smooth union fills the pits where the tapered corners of four plates meet)
   const tlf = [S.tag(S.smooth(0.008, ...plates), APONEUROSIS)];
   const canal = spinalCanalSegs();
+  // (the diaphragm ends at y ≈ 1.11 at the back: below it its keep-out only left a skin of the fascia, with
+  // holes over the spinous processes and beside them)
+  const diaphragm = S.subtract(backDiaphragmKeepout(), S.box([0, 1.062, -0.085], [0.105, 0.042, 0.032]), 0.004);
   // (the outer face of the fascia lies 0.8 mm under that of the band: where the latissimus and the
   // trapezius overlap it their surface is on top — coincident faces of two tissues broke into red and
-  // white specks — and the fascia yields their names to them)
+  // white specks — and the fascia yields their names to them; it goes 2.5 mm deeper than they do, into the
+  // erector spinae: under the scanned skin, which is slimmer, the bare band was thinner than a cell of the
+  // overviews and tore)
   return {
     // (their names only within their band: the cores reach centimetres deeper and named the erector
     // spinae, the rhomboids and the intercostals under them)
@@ -663,7 +634,7 @@ function backSheets(sk: SkinRegions, P: Proj, cor: { arm: Seg[]; chest: Seg[] },
     // (their floor: the bed of the rib cage and, over the scapula, the space on the costal side of the
     // blade from its costal face on — the sheets lie behind the blade, through the bone down to that face,
     // the subscapularis and the serratus in front of it)
-    opts: { clip: band(sk.trunk, INSET, INSET + BACK_T), segs: [...cor.arm, ...canal], carve: [backDiaphragmKeepout()], k: SHEET_K, tendonClip: band(sk.trunk, INSET + 0.0008, INSET + BACK_T), floor: S.union(cage, scapulaCostal(0.010, 0.003, BLADE_H - 0.0009)) },
+    opts: { clip: band(sk.trunk, INSET, INSET + BACK_T), segs: [...cor.arm, ...canal], carve: [diaphragm], k: SHEET_K, tendonClip: band(sk.trunk, INSET + 0.0008, INSET + BACK_T + 0.0025), floor: S.union(cage, scapulaCostal(0.010, 0.003, BLADE_H - 0.0009)) },
   };
 }
 
@@ -722,9 +693,26 @@ function cageGroups(sk: SkinRegions, cor: { arm: Seg[]; chest: Seg[] }) {
   return { P, cage, chest: chest(sk, P, cor, cage), sheets: backSheets(sk, P, cor, cage) };
 }
 
-/** The fleshy external oblique: a sheet in its band under the skin (as the pectoralis major: the intercostal nerves stay covered, no channels). */
+/** The fleshy external oblique: a sheet in its band under the skin (as the pectoralis major: the intercostal nerves stay covered; only the two ends that touch its inner face get a notch there). */
 const EO_OPTS = (sk: SkinRegions, cor: { leg: Seg[] }): AssembleOpts =>
-  ({ clip: band(sk.trunk, INSET, INSET + EO_T), segs: cor.leg, carve: [diaphragmKeepout()], k: SHEET_K });
+  ({ clip: band(sk.trunk, INSET, INSET + EO_T), segs: [...cor.leg, ...NERVE_ENDS], carve: [diaphragmKeepout()], k: SHEET_K });
+
+/** The ends of two intercostal nerves (nervous/nerves.ts) at the costal margin, against the inner faces of the oblique and the rectus. */
+const NERVE_ENDS: Seg[] = [
+  { a: [0.0900, 1.2386, 0.0841], b: [0.0840, 1.2361, 0.0884], r: 0.0022 },
+  { a: [0.0830, 1.2664, 0.0850], b: [0.0795, 1.2650, 0.0873], r: 0.0022 },
+];
+/**
+ * diaphragmKeepout() for the front of the abdominal wall: not below the costal margin, where the diaphragm lies
+ * ≥ 2 cm behind it (the keep-out left ≤ 5 mm of rectus and sheet there, less than a cell of the overviews:
+ * white flecks in the muscle).
+ */
+const frontDiaphragm = (): SdfNode => (frontDia ??= S.subtract(diaphragmKeepout(), S.box([0, 1.090, 0.100], [0.100, 0.066, 0.060]), 0.004));
+let frontDia: SdfNode | null = null;
+/** The rectus abdominis in its band under the skin; the aponeurotic sheet of the wall in its own, deeper one. */
+const RECTUS_OPTS = (sk: SkinRegions, cor: { leg: Seg[] }): AssembleOpts =>
+  ({ clip: band(sk.trunk, INSET, INSET + RECT_T), segs: [...cor.leg, ...NERVE_ENDS], carve: [frontDiaphragm()], k: 0.005 });
+const APO_OPTS = (sk: SkinRegions, cor: { leg: Seg[] }): AssembleOpts => ({ clip: apoBand(sk), segs: cor.leg, carve: [frontDiaphragm()] });
 
 /** All muscles of the left half of the trunk. */
 export function trunkL(sk: SkinRegions, cor: { arm: Seg[]; leg: Seg[]; chest: Seg[] }): SdfNode[] {
@@ -733,11 +721,13 @@ export function trunkL(sk: SkinRegions, cor: { arm: Seg[]; leg: Seg[]; chest: Se
   const ab = abdomen(P);
   // (the intercostal nerves run in the costal grooves between the layers of the intercostal muscles:
   // the muscles of the chest wall cover them — no channels, which would open the intercostal spaces)
-  const ic = externalIntercostals(costalMarginOver(ab));
-  const front = assemble([ic, ...ab.parts, ...ab.deep], { clip: skinClip(sk.trunk), segs: [...cor.arm, ...cor.leg], carve: [diaphragmKeepout()] });
+  const ic = externalIntercostals(costalMarginOver(ab, sk));
+  const front = assemble([ic, ...ab.deep], { clip: skinClip(sk.trunk), segs: [...cor.arm, ...cor.leg], carve: [diaphragmKeepout()] });
+  const rectus = assemble([namedOnBed(ab.rectus, cage)], RECTUS_OPTS(sk, cor));
+  const apo = assemble(ab.apo, APO_OPTS(sk, cor));
   const eo = assemble([namedOnBed(ab.eo, cage)], EO_OPTS(sk, cor));
   const eoName = eoUnderBed(ab.eo, sk, ic);
-  return [...assemble(ch.pec.parts, ch.pec.opts), ...assemble(ch.wall.parts, ch.wall.opts), ...front, ...eo, ...(eoName ? [eoName] : []), ...back(sk, P, cor, sheets)];
+  return [...assemble(ch.pec.parts, ch.pec.opts), ...assemble(ch.wall.parts, ch.wall.opts), ...front, ...rectus, ...apo, ...eo, ...(eoName ? [eoName] : []), ...back(sk, P, cor, sheets)];
 }
 
 /**
@@ -756,7 +746,9 @@ export function wallMuscles(): Map<string, SdfNode> {
     const n = all.filter((x) => !(x as { lo?: boolean }).lo);
     if (n.length) out.set(label, n.length === 1 ? n[0] : S.union(...n));
   };
-  for (const p of [externalIntercostals(costalMarginOver(ab)), ...ab.parts, ...ab.deep]) put(p.label, assemble([p], { clip: skinClip(sk.trunk), segs: [...cor.arm, ...cor.leg], carve: [diaphragmKeepout()] }));
+  for (const p of [externalIntercostals(costalMarginOver(ab, sk)), ...ab.deep]) put(p.label, assemble([p], { clip: skinClip(sk.trunk), segs: [...cor.arm, ...cor.leg], carve: [diaphragmKeepout()] }));
+  put(ab.rectus.label, assemble([ab.rectus], RECTUS_OPTS(sk, cor)));
+  for (const p of ab.apo) put(p.label, assemble([p], APO_OPTS(sk, cor)));
   put('musc_external_oblique_fleshy', assemble([ab.eo], EO_OPTS(sk, cor)));
   return out;
 }

@@ -227,8 +227,8 @@ export const LIMB_BOXES: readonly (readonly number[])[] = [
   ...LIMB_END_BOXES,
   [0.040, 0.480, -0.060, 0.170, 0.800, 0.110], [-0.170, 0.480, -0.060, -0.040, 0.800, 0.110],
 ];
-/** … where the cells are larger than this (m): low quality. On medium they hold at 5.2 mm, and the budget is full. */
-const COLLECTOR_CELL = 0.006;
+/** … on low quality (cells per chunk edge), where the cells are larger than this (m). On the others they hold at 5.2 mm, and the budget is full. */
+const COLLECTOR_RES = 16, COLLECTOR_CELL = 0.006;
 const SKELETON = LAYERS.indexOf('skeleton'), ORGANS = LAYERS.indexOf('organs');
 /** … and of these the nodes at the eyes with the skin off: the iris and the pupil came out as squares. */
 const EYE_ERR = 4;
@@ -1797,7 +1797,7 @@ export class LodManager {
   private resOf(L: number, n: LodNode): number {
     const size = n.size;
     if (size / this.res <= THIN_CELL) return this.res;
-    if (!(L === ORGANS ? this.xray && size / this.res > COLLECTOR_CELL && this.atLimb(n, L) : this.heldFine(L, n))) return this.res;
+    if (!(L === ORGANS ? this.xray && this.res <= COLLECTOR_RES && size / this.res > COLLECTOR_CELL && this.atLimb(n, L) : this.heldFine(L, n))) return this.res;
     let r = this.res;
     while (size / r > THIN_CELL && r < this.res * THIN_MAX) r *= 2;
     return r;

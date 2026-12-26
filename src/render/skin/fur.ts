@@ -76,7 +76,7 @@ export function lashes(rnd: () => number, skin?: (x: number, y: number) => numbe
   for (const e of LIDS) {
     for (const upper of [true, false]) {
       const line = upper ? e.up : e.low;
-      const n = upper ? 120 : 46, x0 = upper ? line[0][0] : 0, x1 = line[line.length - 1][0];
+      const n = upper ? 95 : 46, x0 = upper ? line[0][0] : 0, x1 = line[line.length - 1][0];
       let clump: V3 = [0, 0, 0], left = 0;
       for (let i = 0; i < n; i++) {
         const u = (i + rnd()) / n, x = x0 + (x1 - x0) * u;
@@ -89,7 +89,7 @@ export function lashes(rnd: () => number, skin?: (x: number, y: number) => numbe
         const dir = unit([fan, upper ? -0.09 : 0.02 - 0.2 * rnd(), 1]);
         const curl = upper ? 0.44 : -0.62;
         const p: V3[] = [];
-        const K = 7;
+        const K = 12;
         for (let k = 0; k <= K; k++) {
           const t = k / K;
           const q: V3 = [
@@ -103,7 +103,7 @@ export function lashes(rnd: () => number, skin?: (x: number, y: number) => numbe
           if (h > w[2] - 1e-4 * (1 + 2 * t) && h < e.c[2] + 0.021) w[2] = h + 1e-4 * (1 + 2 * t);
           p.push(w);
         }
-        out.push({ p, w: (upper ? 0.052e-3 : 0.030e-3) * (0.8 + 0.4 * rnd()), shade: 0.8 + 0.4 * rnd(), kind: 0 });
+        out.push({ p, w: (upper ? 0.036e-3 : 0.026e-3) * (0.8 + 0.4 * rnd()), shade: 0.8 + 0.4 * rnd(), kind: 0 });
       }
     }
   }
@@ -156,15 +156,15 @@ function brows(s: FurSurface, rnd: () => number): Hair[] {
       let x = ax, y = m.y + v * m.h - 0.0008;
       const len = (6.4 - 2.2 * b + 1.6 * (rnd() - 0.5)) * 1e-3 * (0.75 + 0.35 * rnd());
       let ang = (1 - b) * (1 - b) * 1.15 + 0.22 - 0.62 * b - 0.42 * v * (0.4 + b) + (rnd() - 0.5) * 0.36;
-      const lift = (0.25 + 0.5 * rnd()) * 1e-3, K = 5, p: V3[] = [];
+      const lift = (0.25 + 0.5 * rnd()) * 1e-3, K = 8, p: V3[] = [];
       for (let k = 0; k <= K; k++) {
         const t = k / K, h = z(side * x, y);
         if (!Number.isFinite(h)) break;
         p.push([side * x, y, h + lift * Math.sin(Math.PI * Math.min(t * 0.75, 1)) - (k ? 0 : 1e-4)]);
         x += (Math.cos(ang) * len) / K; y += (Math.sin(ang) * len) / K;
-        ang -= 0.10;
+        ang -= 0.0625;
       }
-      if (p.length === K + 1) out.push({ p, w: 0.042e-3 * (0.8 + 0.4 * rnd()), shade: 0.75 + 0.6 * rnd(), kind: 1 });
+      if (p.length === K + 1) out.push({ p, w: 0.030e-3 * (0.8 + 0.4 * rnd()), shade: 0.75 + 0.6 * rnd(), kind: 1 });
     }
   }
   return out;
@@ -228,6 +228,9 @@ function strands(s: FurSurface, count: number, rnd: () => number): Hair[] {
   return out;
 }
 
+/** The back of the left ear, which the scan's classes take for hair (the shader's `earB`); `m`: widened by (m). */
+const onEarBack = (x: number, y: number, z: number, m = 0): boolean => x > 0.0785 - m && z < 0.001 + m && y > 1.565 - m && y < 1.630 + m;
+
 /** Short hairs over the edge of the hair: they root in the skin just outside it and lie back over it. */
 function hairline(s: FurSurface, count: number, rnd: () => number): Hair[] {
   if (!s.hair) return [];
@@ -238,7 +241,7 @@ function hairline(s: FurSurface, count: number, rnd: () => number): Hair[] {
     if ((s.hair[a] > 0.5) === (s.hair[b] > 0.5)) continue;
     const [o, h] = s.hair[a] > 0.5 ? [b, a] : [a, b];
     // not the brows, not round the ears
-    if (P[3 * o + 1] < 1.60 || (P[3 * o + 2] > 0.06 && P[3 * o + 1] < 1.652)) continue;
+    if (P[3 * o + 1] < 1.60 || onEarBack(P[3 * o], P[3 * o + 1], P[3 * o + 2], 0.004) || (P[3 * o + 2] > 0.06 && P[3 * o + 1] < 1.652)) continue;
     const d = sum.get(o) ?? [0, 0, 0];
     sum.set(o, [d[0] + P[3 * h] - P[3 * o], d[1] + P[3 * h + 1] - P[3 * o + 1], d[2] + P[3 * h + 2] - P[3 * o + 2]]);
   }
@@ -272,7 +275,7 @@ function ribbons(list: Hair[], origin: V3): THREE.BufferGeometry {
     for (let k = 0; k < m; k++) {
       const a = h.p[Math.max(k - 1, 0)], b = h.p[Math.min(k + 1, m - 1)];
       const t = unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]), u = k / (m - 1);
-      const w = h.w * (1 - 0.85 * Math.pow(u, 1.6));
+      const w = h.w * (1 - (h.kind > 1 ? 0.85 : 0.97) * Math.pow(u, 1.6));
       for (const sd of [-1, 1]) {
         for (let c = 0; c < 3; c++) { pos[3 * v + c] = h.p[k][c] - origin[c]; tan[3 * v + c] = t[c]; }
         fur[4 * v] = sd; fur[4 * v + 1] = w; fur[4 * v + 2] = u; fur[4 * v + 3] = h.kind + Math.min(h.shade * 0.5, 0.99);
@@ -299,11 +302,12 @@ const VERT = /* glsl */ `
 attribute vec3 aTan;
 attribute vec4 aFur;      // side, half-width (m), 0 root .. 1 tip, kind + shade / 2
 uniform float uPx;        // size of a pixel at unit distance
-uniform vec3 uKey;        // key light, rim light (view space)
-uniform vec3 uRim;
 uniform vec2 uLash;       // the lashes of the left and the right eye: 1, 0 with the lens at the cornea
 uniform float uFade;      // the X-ray takes them away with the skin
-varying vec4 vC;
+varying vec4 vC;          // the hair's colour, opacity
+varying vec3 vT;          // along the hair, to the camera (view space)
+varying vec3 vV;
+varying vec4 vS;          // side, 0 root .. 1 tip, how many pixels wide, kind
 void main() {
   vec4 mvPosition = modelViewMatrix * vec4( position, 1.0 );
   vec3 T = normalize( mat3( modelViewMatrix ) * aTan );
@@ -311,35 +315,56 @@ void main() {
   float z = max( - mvPosition.z, 1e-6 );
   // never thinner than a pixel: it fades instead
   float mn = 0.55 * uPx * z, hw = max( aFur.y, mn );
-  float a = min( aFur.y / mn, 1.0 );
+  float kind = floor( aFur.w ), shade = 2.0 * fract( aFur.w );
+  // (from a portrait's distance lashes and brows keep the weight of the coarser hairs they had been drawn for)
+  float far = kind < 1.5 ? smoothstep( 0.05, 0.25, z ) : 0.0;
+  float a = min( aFur.y * ( 1.0 + 0.45 * far ) / mn, 1.0 );
   mvPosition.xyz += normalize( cross( V, T ) + 1e-6 ) * aFur.x * hw;
   gl_Position = projectionMatrix * mvPosition;
   #include <logdepthbuf_vertex>
   ${SKIN_PULL_VERT}
-  float kind = floor( aFur.w ), shade = 2.0 * fract( aFur.w );
-  vec3 base = kind < 0.5 ? vec3( 0.010, 0.0065, 0.005 ) : kind < 1.5 ? vec3( 0.030, 0.0175, 0.011 ) : vec3( 0.062, 0.041, 0.026 );
-  base *= shade;
-  // Kajiya-Kay: a lit cylinder, a highlight along it
-  float tl = dot( T, uKey ), tr = dot( T, uRim );
-  vec3 H = normalize( uKey + V ), R = normalize( uRim + V );
-  float sh = pow( max( 1.0 - pow2( dot( T, H ) ), 0.0 ), 40.0 ), sr = pow( max( 1.0 - pow2( dot( T, R ) ), 0.0 ), 30.0 );
-  float occ = kind > 1.5 ? 0.55 + 0.45 * aFur.z : 0.7 + 0.3 * aFur.z;
-  vec3 c = base * ( 0.35 + 0.85 * sqrt( max( 1.0 - tl * tl, 0.0 ) ) ) + ( vec3( 0.05, 0.043, 0.036 ) + base ) * 0.55 * sh;
-  c += ( vec3( 0.03, 0.034, 0.042 ) + 0.6 * base ) * ( kind > 1.5 ? 0.9 : 0.3 ) * sr;
+  vec3 base = kind < 0.5 ? vec3( 0.022, 0.013, 0.009 ) : kind < 1.5 ? vec3( 0.045, 0.026, 0.016 ) : vec3( 0.062, 0.041, 0.026 );
+  base *= shade * ( 1.0 - 0.40 * far );
   // near the lens the hairs give way: the lashes a whole row at once, evenly (no cut across them)
   a *= kind < 0.5 ? ( position.x > 0.0 ? uLash.x : uLash.y ) : smoothstep( 0.004, 0.010, z );
   a *= ( kind > 1.5 ? 0.85 : 1.0 ) * uFade;
-  vC = vec4( c * occ, a );
+  vC = vec4( base, a );
+  vT = T; vV = V;
+  vS = vec4( aFur.x, aFur.z, aFur.y / mn, kind );
 }
 `;
 
 const FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
+uniform vec3 uKey;        // key light, rim light (view space)
+uniform vec3 uRim;
 varying vec4 vC;
+varying vec3 vT;
+varying vec3 vV;
+varying vec4 vS;
 void main() {
   #include <logdepthbuf_fragment>
-  gl_FragColor = vC;
+  vec3 T = normalize( vT ), V = normalize( vV );
+  // the round of the hair across the ribbon (none left once it is a pixel wide)
+  float thick = smoothstep( 1.2, 3.0, vS.z ), s = vS.x * thick * 0.97;
+  vec3 Sd = normalize( cross( V, T ) + 1e-6 ), N = Sd * s + normalize( cross( T, Sd ) ) * sqrt( 1.0 - s * s );
+  if ( dot( N, V ) < 0.0 ) N = 2.0 * s * Sd - N;
+  // a lit cylinder, and a highlight along it (Kajiya-Kay), narrow across
+  float tl = sqrt( max( 1.0 - pow2( dot( T, uKey ) ), 0.0 ) ), tr = sqrt( max( 1.0 - pow2( dot( T, uRim ) ), 0.0 ) );
+  vec3 H = normalize( uKey + V ), R = normalize( uRim + V );
+  float sh = pow( max( 1.0 - pow2( dot( T, H ) ), 0.0 ), 40.0 ), sr = pow( max( 1.0 - pow2( dot( T, R ) ), 0.0 ), 30.0 );
+  sh *= mix( 1.0, 2.2 * pow( saturate( dot( N, H ) ), 12.0 ), thick );
+  sr *= mix( 1.0, 2.0 * pow( saturate( dot( N, R ) ), 8.0 ), thick );
+  bool loose = vS.w > 1.5;
+  vec3 base = vC.rgb * ( loose ? 1.0 : 1.0 + 0.3 * vS.y );
+  float lit = mix( tl, 1.25 * saturate( 0.30 + 0.70 * dot( N, uKey ) ), thick ), edge = mix( 0.0, saturate( dot( N, uRim ) ), thick );
+  vec3 c = base * ( 0.35 + 0.85 * lit + 0.5 * tr * edge ) + ( vec3( 0.05, 0.043, 0.036 ) + base ) * 0.55 * sh;
+  c += ( vec3( 0.03, 0.034, 0.042 ) + 0.6 * base ) * ( loose ? 0.9 : 0.3 ) * sr;
+  c *= loose ? 0.55 + 0.45 * vS.y : 0.7 + 0.3 * vS.y;
+  // soft sides; out of the skin without a cut end
+  float a = vC.a * ( 1.0 - thick * smoothstep( 0.80, 1.0, abs( vS.x ) ) ) * ( loose ? 1.0 : smoothstep( 0.0, 0.05, vS.y ) );
+  gl_FragColor = vec4( c, a );
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -418,7 +443,7 @@ export function headSurface(clusters: readonly { geometry: THREE.BufferGeometry;
           const u = Math.min(img.width - 1, Math.max(0, Math.floor(uv.getX(i) * img.width))), w = Math.min(img.height - 1, Math.max(0, Math.floor(uv.getY(i) * img.height)));
           h = img.data[(w * img.width + u) * 4 + 3] / 255;
         }
-        hair.push(h);
+        hair.push(onEarBack(x, y, z) ? 0 : h);
         const ax = field && uv && tg ? hairAxis(field, uv.getX(i), uv.getY(i)) : null;
         if (ax && tg) {
           // (u along the tangent, v — down — against the bitangent cross(n, t) w)

@@ -362,12 +362,17 @@ export class MicroSystem {
       const p: V3 = [this.camV.x, this.camV.y, this.camV.z];
       if (this.physio?.active) this.physio.rest(p[0], p[1], p[2], p);
       const { d, tid } = evalInfo(L, p[0], p[1], p[2], v.info), t = this.runtime.anatomy.tissues[tid];
-      v.blood = d < 0 && t?.micro === 'rbc' ? 1 : 0;
+      const tube = /^((artery|vein)_lumen|lymph_lining)$/.test(t?.key ?? '');
+      // (where the wall is hidden there is no vessel to see: the camera flies through its place)
+      const there = d < 0 && this.state.layers[tube ? 'vessels' : 'organs'];
+      v.blood = there && t?.micro === 'rbc' ? 1 : 0;
       // (chambers of the heart keep the plain fog)
-      v.tube = d < 0 && /^((artery|vein)_lumen|lymph_lining)$/.test(t?.key ?? '') ? 1 : 0;
+      v.tube = there && tube ? 1 : 0;
       if (v.tube) {
         const bore = boreAt(L, p, d);
         v.bore = v.bore > 0 && !jump && LOOK.vessel > 0.01 ? v.bore * Math.pow(bore / v.bore, 0.5) : bore;
+        // (an observer much larger than the vessel only passes through it)
+        v.tube = 1 - smooth(1, 2, s / v.bore);
       }
     }
     const k = jump ? 1 : 1 - Math.exp(-dt * 3);

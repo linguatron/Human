@@ -45,8 +45,12 @@ import { evalD } from '../sdf/evalScalar';
 const PROBE_PERIOD = 0.15;
 /** The quiz surveys the body in the background once the scene has stood complete this long (s): opening it then costs no wait. */
 const QUIZ_AHEAD = 3;
-/** The living motion stops by itself where frames come slower than `fps` for `hold` s with the scene complete (unless the player chose it). */
-const PHYSIO_GUARD = { fps: 32, hold: 5 } as const;
+/**
+ * The living motion stops by itself where frames come slower than `fps` for `hold` s with the scene complete (unless the
+ * player chose it). It comes back, for good, when they are not `gain` times faster `wait` s later: it was not the cause
+ * (a browser saving power draws 30 frames per second whatever the load).
+ */
+const PHYSIO_GUARD = { fps: 32, hold: 5, wait: 3, gain: 1.2 } as const;
 const PROBE_SLICE_MS = 0.35;
 /** A teleport waits this long at most for a view that is still coarse (s); before the first surfaces of the session are built, longer. */
 const HOLD_COARSE = 10;
@@ -101,6 +105,8 @@ export class App {
   /** Seconds of slow frames with the living motion on, and the guard switching it off (PHYSIO_GUARD). */
   private slowFor = 0;
   private guarding = false;
+  /** The guard's trial without the motion: seconds left (0: none) and the frame rate before it; done once per session. */
+  private trial = { left: 0, fps: 0, done: false };
   /** Seconds of a complete scene left before the quiz prepares its questions ahead (0: only when it is opened). */
   private quizAhead = 0;
   private hudTimer = 0;
@@ -243,6 +249,8 @@ export class App {
     // of main-thread time behind the loading screen; ready ≈ 30 ms later). Until then, and without
     // workers, the probe runs on the main thread in time slices.
     this.probe.startWorker();
+    // (the quiz's survey gets its copy here too, not in flight)
+    if (this.quizAhead > 0) this.quiz.load();
     this.timer.connect(document);
     this.renderer.setAnimationLoop((t) => this.frame(t));
     // the title shows the body from outside, where the scanned skin covers all of it: it needs the skin (never the
@@ -450,6 +458,25 @@ export class App {
     if (key === 'physio') { physio.setEnabled(s.physio); if (!s.physio) s.physioInfo = null; if (!this.guarding) s.physioChosen = true; }
     if (key === 'physioSpeed') physio.setSpeed(s.physioSpeed);
     if (['quality', 'layers', 'xray', 'collision', 'autoScale', 'headlamp', 'narration', 'stats', 'physio', 'physioSpeed'].includes(key)) s.save();
+  }
+
+  /** PHYSIO_GUARD, 10 times a second; `calm`: the scene is complete and the window in front. */
+  private guardMotion(calm: boolean): void {
+    const s = this.state, G = PHYSIO_GUARD, t = this.trial;
+    const set = (on: boolean) => { this.guarding = true; s.set('physio', on); this.guarding = false; };
+    if (t.left > 0) {
+      if (s.physioChosen) t.left = 0;
+      else if (calm && (t.left -= 0.1) <= 0) {
+        if (this.fps < t.fps * G.gain) set(true);
+        else this.ui.toast('Физиология выключена: так плавнее (J — включить)');
+      }
+      return;
+    }
+    this.slowFor = calm && physio.active && !t.done && !s.physioChosen && this.fps > 0 && this.fps < G.fps ? this.slowFor + 0.1 : 0;
+    if (this.slowFor <= G.hold) return;
+    this.slowFor = 0;
+    this.trial = { left: G.wait, fps: this.fps, done: true };
+    set(false);
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -674,12 +701,11 @@ export class App {
       const lod = this.lod.stats();
       this.ui.update({ fps: this.fps, position: [p.x, p.y, p.z], lod, forward: [f.x, f.y, f.z] });
       // a weak machine: smooth flight before the living motion
-      this.slowFor = physio.active && !s.physioChosen && lod.pending === 0 && document.hasFocus() && this.fps > 0 && this.fps < PHYSIO_GUARD.fps ? this.slowFor + 0.1 : 0;
-      if (this.slowFor > PHYSIO_GUARD.hold) { this.guarding = true; s.set('physio', false); this.guarding = false; this.slowFor = 0; }
+      this.guardMotion(lod.pending === 0 && document.hasFocus());
       // (not while the workers mesh, and not on machines with too few cores to spare one; the dialog asks for it anyway)
       if (this.quizAhead > 0 && this.quiz.surveyState === 'idle') {
         this.quizAhead = lod.pending > 0 ? QUIZ_AHEAD : this.quizAhead - 0.1;
-        if (this.quizAhead <= 0) this.quizActions().quizPrepare(() => {});
+        if (this.quizAhead <= 0) this.quiz.prepare();
       }
     }
   }

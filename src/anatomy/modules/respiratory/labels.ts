@@ -4,7 +4,9 @@ import { PATTERNS } from '../../tissues';
 
 export const RESP_TISSUES: TissueDef[] = [
   // pearly-white vocal fold mucosa over the vocal ligament
-  { key: 'resp_vocal_fold', name: 'Голосовая складка', color: '#efdcd2', rough: 0.2, wet: 0.85, bump: 0.15, pattern: PATTERNS.smooth, micro: 'epithelium' },
+  { key: 'resp_vocal_fold', name: 'Голосовая складка', color: '#fdeae2', rough: 0.2, wet: 0.85, bump: 0.15, pattern: PATTERNS.smooth, micro: 'epithelium' },
+  // the mucosa over the tracheal cartilages (stretched thin: paler and cooler than between them)
+  { key: 'airway_ring', name: 'Слизистая дыхательных путей', color: '#e6bab1', rough: 0.2, wet: 0.9, bump: 0.25, pattern: PATTERNS.mucosa, micro: 'cilia' },
 ];
 
 const R = 'respiratory' as const;

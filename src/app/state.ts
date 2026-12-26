@@ -156,6 +156,8 @@ export class AppState implements StateFields {
     this.layers = { ...this.layers, [layer]: on };
     // the stomach and the bowels are organs to the user (types.ts UNLISTED)
     if (layer === 'organs') this.layers.gut = on;
+    // (hidden by a point that looks behind them, they come back with the skin: no switch would show that they are off)
+    else if (layer === 'body' && on) this.layers.gut = this.layers.organs;
     for (const l of this.listeners) l('layers', this);
   }
 
@@ -183,8 +185,8 @@ export class AppState implements StateFields {
       this.autoScale = typeof s.autoScale === 'boolean' ? s.autoScale : true;
       this.headlamp = typeof s.headlamp === 'boolean' ? s.headlamp : true;
       this.stats = s.stats === true;
-      // (settings saved while the animation was off by default say nothing about the player's wish)
-      this.physioChosen = s.physioChosen === true;
+      // (settings saved while the animation was off by default: only «on» was the player's own wish)
+      this.physioChosen = s.physioChosen === true || (s.physioChosen === undefined && s.physio === true);
       this.physio = this.physioChosen ? s.physio === true : livingBody();
       this.physioSpeed = [0.25, 0.5, 1].includes(s.physioSpeed) ? s.physioSpeed : 1;
       if (s.layers && typeof s.layers === 'object') {

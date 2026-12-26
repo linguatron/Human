@@ -1,6 +1,7 @@
 /**
  * Survey Web Worker (see survey.ts): surveys the atlas for the quizzes off the main thread (4–17 s
- * of ray tracing, App starts it ahead). It receives the compiled trees once, answers once and is terminated. Created by
+ * of ray tracing, App starts it ahead). It receives the compiled trees once ('load', behind the loading screen: copying
+ * them stops the main thread for ≈ 0.1 s), surveys them on 'run', answers once and is terminated. Created by
  * QuizSession with
  *   new Worker(new URL('./survey.worker.ts', import.meta.url), { type: 'module' })
  */
@@ -15,9 +16,9 @@ import { registerRestMapSpecs, type RestMapSpec } from '../sdf/restMap';
  * (sdf/grid.ts, sdf/restMap.ts), registered first.
  */
 export type ToSurvey = {
-  type: 'run'; anatomy: Pick<Anatomy, 'layers' | 'hull' | 'hullGeo' | 'lumens' | 'labels' | 'paths'>; pois: Poi[];
+  type: 'load'; anatomy: Pick<Anatomy, 'layers' | 'hull' | 'hullGeo' | 'lumens' | 'labels' | 'paths'>; pois: Poi[];
   grids?: GridBuffer[]; maps?: RestMapSpec[];
-};
+} | { type: 'run' };
 export type FromSurvey = { type: 'done'; result: SurveyResult } | { type: 'error'; message: string };
 
 interface WorkerScope {
@@ -26,13 +27,16 @@ interface WorkerScope {
 }
 const scope = self as unknown as WorkerScope;
 
+let load: Extract<ToSurvey, { type: 'load' }> | null = null;
+
 scope.onmessage = (e) => {
   const m = e.data;
-  if (m.type !== 'run') return;
+  if (m.type === 'load') { load = m; return; }
   try {
-    registerGridBuffers(m.grids);
-    registerRestMapSpecs(m.maps);
-    scope.postMessage({ type: 'done', result: surveyNow(m.anatomy as Anatomy, m.pois) });
+    if (!load) throw new Error('no anatomy');
+    registerGridBuffers(load.grids);
+    registerRestMapSpecs(load.maps);
+    scope.postMessage({ type: 'done', result: surveyNow(load.anatomy as Anatomy, load.pois) });
   } catch (err) {
     scope.postMessage({ type: 'error', message: String((err as Error)?.message ?? err) });
   }

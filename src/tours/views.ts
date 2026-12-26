@@ -11,8 +11,8 @@
  *           bit 7 = muscles DIFFER from the skin ('body', bit 0). Links made before the muscles layer
  *           have no bit 7: the muscles follow the skin (hidden wherever the skin was hidden, so a
  *           link that showed the organs still shows them),
- *           bit 8 = the gut DIFFERS from the organs (bit 2): set only then, so the flags of every other view
- *           are those of the links made before the gut layer.
+ *           bit 8 = the gut DIFFERS from the skin ('body', bit 0). In links made before the gut layer the walls of
+ *           the stomach and the bowels were part of the skin's: without the bit they still go with it.
  */
 import { LAYERS, type LayerId } from '../anatomy/types';
 import type { V3 } from '../sdf/types';
@@ -118,7 +118,7 @@ export function layerFlags(layers: Record<LayerId, boolean>, xray: boolean): num
   HASH_LAYERS.forEach((l, i) => { if (layers[l]) f |= 1 << i; });
   if (xray) f |= XRAY_BIT;
   if (!!layers.muscles !== !!layers.body) f |= MUSCLES_XOR_BIT;
-  if (!!layers.gut !== !!layers.organs) f |= GUT_XOR_BIT;
+  if (!!layers.gut !== !!layers.body) f |= GUT_XOR_BIT;
   return f;
 }
 
@@ -128,7 +128,7 @@ export function flagLayers(flags: number): { layers: Record<LayerId, boolean>; x
   for (const l of LAYERS) layers[l] = true;
   HASH_LAYERS.forEach((l, i) => { layers[l] = (flags & (1 << i)) !== 0; });
   layers.muscles = layers.body !== ((flags & MUSCLES_XOR_BIT) !== 0);
-  layers.gut = layers.organs !== ((flags & GUT_XOR_BIT) !== 0);
+  layers.gut = layers.body !== ((flags & GUT_XOR_BIT) !== 0);
   return { layers, xray: (flags & XRAY_BIT) !== 0 };
 }
 
@@ -201,7 +201,7 @@ export function parseView(o: unknown): SavedView | null {
   for (const l of LAYERS) layers[l] = typeof L[l] === 'boolean' ? (L[l] as boolean) : true;
   // bookmarks saved before the muscles layer: the muscles follow the skin (see the hash header)
   if (typeof L.muscles !== 'boolean') layers.muscles = layers.body;
-  if (typeof L.gut !== 'boolean') layers.gut = layers.organs;
+  if (typeof L.gut !== 'boolean') layers.gut = layers.body;
   return normalizeView({ pos: [p[0], p[1], p[2]], yaw: v.yaw, pitch: v.pitch, scale: v.scale, layers, xray: v.xray === true });
 }
 

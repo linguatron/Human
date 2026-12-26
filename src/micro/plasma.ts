@@ -45,7 +45,7 @@ void main() {
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   // in a vessel seen whole the glow is the colour its walls sink into (Lighting's fog): no disc at the end of the tube
-  gl_FragColor.rgb = mix( gl_FragColor.rgb, linearToOutputTexel( vec4( uFar, 1.0 ) ).rgb, 0.8 * uDeep );
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, linearToOutputTexel( vec4( uFar * uMcLamp, 1.0 ) ).rgb, 0.8 * uDeep );
   // (dither against banding of the dark gradient)
   float n = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
   gl_FragColor.rgb += ( n - 0.5 ) / 255.0;

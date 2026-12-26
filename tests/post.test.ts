@@ -87,6 +87,13 @@ describe('finishing passes', () => {
       expect(1 / LUMEN_HAZE.value).toBeCloseTo(LIGHT.hazeBore * 0.003, 6);
       expect(LIGHT.hazeBore).toBeLessThan(LIGHT.fogBore / 2);
       expect(LOOK.depth.r).toBeGreaterThan(red);
+      // the glow is the lamp's light in the blood: none without it
+      state.headlamp = false;
+      for (let i = 0; i < 120; i++) L.update(camera, state, 1 / 30, 0);
+      expect(LUMEN_HAZE.value * LIGHT.hazeBore * 0.003).toBeLessThan(0.01);
+      expect(LOOK.depth.r).toBeCloseTo(red, 2);
+      state.headlamp = true;
+      for (let i = 0; i < 120; i++) L.update(camera, state, 1 / 30, 0);
       LOOK.vessel = 0;
       L.update(camera, state, 1 / 30, 0);
       expect(L.fog.density).toBeCloseTo(plain, 6);

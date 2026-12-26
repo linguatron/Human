@@ -33,9 +33,13 @@ export function thickenRows(rows: number[][], t: number): number[][] {
     return g ? [r[0] - r[3] * g, r[1] - r[4] * g, r[2] - r[5] * g, r[3], r[4], r[5], r[6], r[7] + 2 * g, r[8] - g] : r;
   });
 }
-/** Straps of the face that lie over bone or fat, and their thickness in the model (m). */
-const THICKENED = new Set(['corrugator', 'procerus', 'nasalis', 'lev_labii', 'zyg_minor', 'risorius', 'dao', 'dli']);
+/** Straps that lie over bone, cartilage or fat, and their thickness in the model (m). */
 const STRAP = 0.0021;
+const THICKENED = new Map<string, number>([
+  ...['corrugator', 'procerus', 'nasalis', 'lev_labii', 'zyg_minor', 'risorius', 'dao', 'dli'].map((id): [string, number] => [id, STRAP]),
+  // (in front of the larynx: under the scanned neck, slimmer than the atlas', they broke into rows of flecks)
+  ['sternohyoid', 0.0038], ['thyrohyoid', 0.0032],
+]);
 
 /**
  * Left-side belly of a strip: its baked ribbons (./ribbon.ts — smooth sweeps, one per run of stations), with the
@@ -45,7 +49,7 @@ const STRAP = 0.0021;
 export function stripL(id: string, t = MUSCLE): SdfNode | null {
   const st = STRIPS.find((s) => s.id === id);
   if (!st) throw new Error(`headneck: no strip '${id}'`);
-  const runs = RIBBONS[id]?.filter((r) => r.length >= 2).map((r) => (THICKENED.has(id) ? thickenRows(r, STRAP) : r));
+  const runs = RIBBONS[id]?.filter((r) => r.length >= 2).map((r) => (THICKENED.has(id) ? thickenRows(r, THICKENED.get(id)!) : r));
   if (!runs?.length) return null;
   const parts = runs.map((r) => {
     if (st.band) return S.fiber(band(r, st.band, t, st.key), st.fiber ?? ringFibres(runs, [0, 0, 1]));

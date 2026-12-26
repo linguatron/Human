@@ -41,8 +41,10 @@ export const METER = {
    * same view can settle at several (how much of it the reach has taken over depends on the way there). Green, as the
    * plum lining of a vein has blue enough to pass for pale.
    */
-  paleLift: 0.27,
+  paleLift: 0.2,
   pale: [0.51, 0.62, 0.82, 0.94] as [number, number, number, number],
+  /** … nor where the brightest twentieth of the picture is at this level (gone at the second): a nerve near the lens burnt out to white. */
+  paleHigh: [195, 232] as [number, number],
   /** Exponent from the sRGB ratio to the exposure change (≈ display gamma, partially). */
   gain: 1.6,
   /**
@@ -160,10 +162,10 @@ function smoothstep01(x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Mean brightness aimed for in a frame of the paleness `white` rendered with correction `c` (METER.darkFrom, METER.pale). */
-export function meterAim(c: number, white = 0): number {
-  const [a, b, d, e] = METER.pale;
-  const pale = smoothstep01((white - a) / (b - a)) * (1 - smoothstep01((white - d) / (e - d)));
+/** Mean brightness aimed for in a frame of the paleness `white`, its highlights at `high`, rendered with correction `c` (METER.darkFrom, METER.pale). */
+export function meterAim(c: number, white = 0, high = 0): number {
+  const [a, b, d, e] = METER.pale, [f, g] = METER.paleHigh;
+  const pale = smoothstep01((white - a) / (b - a)) * (1 - smoothstep01((white - d) / (e - d))) * (1 - smoothstep01((high - f) / (g - f)));
   // (a high correction says dark tissue only where the colour does not say pale)
   return METER.target * (1 + METER.paleLift * pale) * Math.pow(Math.max(c / METER.darkFrom, 1), -METER.darkKeep * (1 - pale));
 }
@@ -171,7 +173,7 @@ export function meterAim(c: number, white = 0): number {
 /** Correction factor a frame measured with `s` asks for, given the correction it was rendered with. */
 export function meterTarget(s: MeterSample, correctionAtCapture: number): number {
   // brighten / darken towards the mean target, but never beyond what keeps the highlights in range
-  const byMean = Math.pow(meterAim(correctionAtCapture, s.white) / Math.max(s.mean, 1), METER.gain);
+  const byMean = Math.pow(meterAim(correctionAtCapture, s.white, s.high) / Math.max(s.mean, 1), METER.gain);
   const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
   // one measurement moves at most ~1 stop
   const ratio = Math.min(Math.max(Math.min(byMean, byHigh), 0.5), 2);
@@ -187,7 +189,7 @@ export function meterTarget(s: MeterSample, correctionAtCapture: number): number
  * it settles instead of pumping. The signal (−1…1) grows with the error beyond the band (METER.pushSpan).
  */
 export function meterPush(s: MeterSample, c: number): number {
-  const byMean = Math.pow(meterAim(c, s.white) / Math.max(s.mean, 1), METER.gain);
+  const byMean = Math.pow(meterAim(c, s.white, s.high) / Math.max(s.mean, 1), METER.gain);
   const byHigh = Math.pow(METER.highTarget / Math.max(s.high, 1), METER.highGain);
   const span = Math.log(METER.pushSpan);
   if (byMean > 1.15 && (byHigh < byMean * 0.9 || c >= METER.max * 0.97)) return Math.min(1, Math.log(byMean / 1.15) / span);
