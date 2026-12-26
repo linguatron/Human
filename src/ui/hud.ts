@@ -43,11 +43,13 @@ export class Hud {
   // physiology animation (src/physio): phase of the heart and of breathing, only while it runs
   private physHeartDot = h('span', { class: 'hv-sys-dot', 'aria-hidden': 'true' });
   private physHeart = h('span', { class: 'hv-hud-v' });
+  private physHr = h('span', { class: 'hv-hud-speed' });
   private physBreathDot = h('span', { class: 'hv-sys-dot', 'aria-hidden': 'true' });
   private physBreath = h('span', { class: 'hv-hud-v' });
-  private phys = h('div', { class: 'hv-hud-metrics', hidden: true, 'aria-label': 'Физиология' },
-    h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Сердце'), this.physHeartDot, this.physHeart),
-    h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Дыхание'), this.physBreathDot, this.physBreath),
+  private physRr = h('span', { class: 'hv-hud-speed' });
+  private phys = h('div', { class: 'hv-hud-metrics hv-hud-phys', hidden: true, 'aria-label': 'Физиология' },
+    h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Сердце'), this.physHeartDot, this.physHeart, this.physHr),
+    h('div', { class: 'hv-hud-row' }, h('span', { class: 'hv-hud-k' }, 'Дыхание'), this.physBreathDot, this.physBreath, this.physRr),
   );
 
   constructor(private readonly state: AppState, toggle: (id: HudSwitch) => void) {
@@ -146,10 +148,13 @@ export class Hud {
     const P = this.state.physioInfo;
     setFlag(this.phys, 'hidden', !P);
     if (!P) return;
-    const sp = P.speed < 1 ? ` · ×${String(P.speed).replace('.', ',')}` : '';
-    setText(this.physHeart, `${P.heart} · ${P.hr}/мин${sp}`);
+    // (the slowed time stands with the breathing: the longest name of a heart phase fills its row)
+    const sp = P.speed < 1 ? `×${String(P.speed).replace('.', ',')} · ` : '';
+    setText(this.physHeart, P.heart);
+    setText(this.physHr, `${P.hr}/мин`);
     this.physHeart.title = P.heartSub;
-    setText(this.physBreath, `${P.breathName} · ${P.rr}/мин`);
+    setText(this.physBreath, P.breathName);
+    setText(this.physRr, `${sp}${P.rr}/мин`);
     // the dots beat / breathe: red flashes in systole, blue swells in inspiration
     const sys = P.cardiac === 'atrialSystole' || P.cardiac === 'isoContraction' || P.cardiac === 'ejection';
     this.physHeartDot.style.background = sys ? '#ff5a5a' : '#7a3b3b';

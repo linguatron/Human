@@ -188,6 +188,9 @@ let LO = 0, HI = 0;
  * decision above them then holds for either (a local map's certified interval is that union already).
  */
 let RAWCTX = false;
+/** cullNear(): margins are S distances at the warps, not warp values. */
+let NEAR = false;
+const NBOX: Box = [0, 0, 0, 0, 0, 0];
 /** Gap of the node of the last quickLo() call. */
 let QG = 0;
 
@@ -364,10 +367,10 @@ function recWarp(o: Extract<COp, { op: 'warp' }>, M: number, depth: number): Pru
   const map = warpMapOf(o);
   if (map.identity) return wrapWarp(o, rec(o.ch, M, depth + 1));
   const s0x = qx0, s0y = qy0, s0z = qz0, s1x = qx1, s1y = qy1, s1z = qz1, scx = cx, scy = cy, scz = cz, sr = qr;
-  const p = map.toP([qx0, qy0, qz0, qx1, qy1, qz1]);
-  setQuery(p);
-  const s = o.s;
-  const r = rec(o.ch, M / s, depth + 1);
+  const s = o.s, q: Box = [qx0, qy0, qz0, qx1, qy1, qz1];
+  const stretch = NEAR ? map.near(q, M, NBOX) : 0;
+  setQuery(stretch > 0 ? NBOX : map.toP(q));
+  const r = rec(o.ch, stretch > 0 ? M * Math.min(stretch, 1 / s) : M / s, depth + 1);
   qx0 = s0x; qy0 = s0y; qz0 = s0z; qx1 = s1x; qy1 = s1y; qz1 = s1z; cx = scx; cy = scy; cz = scz; qr = sr;
   const [lo, hi] = warpInterval(map, LO, HI, s);
   if (RAWCTX) {
@@ -794,6 +797,21 @@ function recThickOut(o: XSub, ra: CNode | typeof FULL, alo: number, ahi: number,
 export function cull(n: CNode, q: Box, margin: number): Pruned {
   setQuery(q);
   return rec(n, margin, 0);
+}
+
+/**
+ * cull() for meshing: what lies within `margin` of the box in S is kept, by the tight local bounds of the rest map
+ * (restMap.ts near). A warp's value understates the distance, up to 3× (σ, its local field), so its values are exact
+ * only at points within `margin` of the surface below it, not wherever |d| < margin: beyond, the reduced tree
+ * may give another value (never one of a point nearer than the margin). Trees without warps: as cull().
+ */
+export function cullNear(n: CNode, q: Box, margin: number): Pruned {
+  NEAR = true;
+  try {
+    return cull(n, q, margin);
+  } finally {
+    NEAR = false;
+  }
 }
 
 function setQuery(q: Box): void {

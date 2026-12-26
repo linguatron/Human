@@ -84,6 +84,7 @@ function syncPool(lod: LodManager): void {
   I.pool = {
     size: 1, perWorker: 1000, free: 1000, inflight: 0,
     submit(req: MeshRequest) { handle(req); return true; },
+    takes: () => true,
     cancel() {},
     dispose() {},
   } as unknown as Internals['pool'];

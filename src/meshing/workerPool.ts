@@ -15,11 +15,14 @@ interface Endpoint {
 interface Slot {
   ep: Endpoint;
   inflight: Map<number, MeshRequest>;
+  /** Of these, background ones (submit). */
+  back: number;
 }
 
 export class WorkerPool {
   private readonly slots: Slot[] = [];
   private readonly owner = new Map<number, Slot>();
+  private readonly backIds = new Set<number>();
   private disposed = false;
 
   constructor(
@@ -30,7 +33,7 @@ export class WorkerPool {
     readonly perWorker = 2,
   ) {
     for (let i = 0; i < Math.max(1, count); i++) {
-      const slot: Slot = { ep: null as unknown as Endpoint, inflight: new Map() };
+      const slot: Slot = { ep: null as unknown as Endpoint, inflight: new Map(), back: 0 };
       slot.ep = this.spawn(slot);
       slot.ep.post(this.init);
       this.slots.push(slot);
@@ -53,12 +56,33 @@ export class WorkerPool {
     return this.owner.size;
   }
 
-  /** Send a request to the least busy worker; false when every worker is saturated. */
-  submit(req: MeshRequest): boolean {
+  /** The worker for one more request: the least busy one (background work: of the last `lanes`; other work: of those without). */
+  private pick(lanes: number): Slot | null {
     let best: Slot | null = null;
-    for (const s of this.slots) if (s.inflight.size < this.perWorker && (!best || s.inflight.size < best.inflight.size)) best = s;
-    if (!best || this.disposed) return false;
+    const n = this.slots.length, from = lanes > 0 ? Math.max(0, n - lanes) : 0;
+    for (let i = from; i < n; i++) {
+      const s = this.slots[i];
+      if (s.inflight.size >= this.perWorker || (lanes === 0 && s.back > 0 && n > 1)) continue;
+      if (!best || s.inflight.size < best.inflight.size) best = s;
+    }
+    return best;
+  }
+
+  /** A request with these lanes (see submit) would be taken now. */
+  takes(lanes = -1): boolean {
+    return !this.disposed && this.pick(lanes) !== null;
+  }
+
+  /**
+   * Send a request to the least busy worker; false when every worker is saturated. `lanes` keeps a long queue
+   * of slow background requests out of the way of the urgent ones: > 0 marks a background request, which only
+   * that many workers take; 0 an urgent one, which never waits behind a background request; −1: no difference.
+   */
+  submit(req: MeshRequest, lanes = -1): boolean {
+    const best = this.disposed ? null : this.pick(lanes);
+    if (!best) return false;
     best.inflight.set(req.id, req);
+    if (lanes > 0) { best.back++; this.backIds.add(req.id); }
     this.owner.set(req.id, best);
     best.ep.post(req);
     return true;
@@ -88,6 +112,7 @@ export class WorkerPool {
     if (this.disposed || msg.type !== 'result') return;
     if (!slot.inflight.delete(msg.id)) return;
     this.owner.delete(msg.id);
+    if (this.backIds.delete(msg.id)) slot.back--;
     this.onResult(msg);
   }
 

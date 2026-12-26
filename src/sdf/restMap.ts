@@ -298,7 +298,7 @@ export abstract class RestMap {
     m[0] = x; m[1] = y; m[2] = z; m[3] = s;
     return s;
   }
-  private readonly stretchMemo = [NaN, NaN, NaN, 1];
+  protected readonly stretchMemo = [NaN, NaN, NaN, 1];
 
   /** Lattice spacing of stretchSmooth (0: stretchAt itself; a fitted map: its finest spline spacing). */
   protected stretchCell = 0;
@@ -340,6 +340,13 @@ export abstract class RestMap {
     if (!this.pyr || !this.pyr.query(q, out)) { out.du = 0; out.L = 1; out.smin = 1; }
     return out;
   }
+
+  /**
+   * Tight bounds for culling by S distance (meshing/cull.ts cullNear): a P box containing M(q) into `out`, and as
+   * the result the largest stretch σ_max(J_M) over q grown by M (≥ 1) — a P point farther than that · M from a
+   * surface is farther than M from it in S. 0: the map has no such bounds (the caller keeps toP and σ).
+   */
+  near(_q: Box, _M: number, _out: Box): number { return 0; }
 
   /** A P box containing M(q) (q an S box). */
   toP(q: Box): Box {
@@ -792,6 +799,118 @@ export class FittedMap extends RestMap {
     return H;
   }
 
+  /**
+   * The bounds of RestMap.near: M on a box of radius r round c lies within |J(c)|·half + ½·H·r² of M(c), and
+   * σ_max(J) changes by at most H per metre. A larger box is cut into parts of NEAR_PART first. H (the second
+   * derivatives) and the stretch are MEASURED on a lattice of NEAR_CELL, filled on demand, with some to
+   * spare: hessAt, the certified bound, is 10–100× the real curvature (median 4 / m, 99.9 % below 70 / m), and toP
+   * and σ, certified over whole regions, make a 31 mm box 102 mm wide in the chest (32–41 mm in truth) and
+   * ask for three times the margin — ten times the primitives.
+   */
+  override near(q: Box, M: number, out: Box): number {
+    const sup = this.support;
+    if (!this.local || !finiteBox(q)) return 0;
+    const m = this.nearMemo;
+    if (!(m[0] === q[0] && m[1] === q[1] && m[2] === q[2] && m[3] === q[3] && m[4] === q[4] && m[5] === q[5])) {
+      for (let a = 0; a < 6; a++) m[a] = q[a];
+      m[13] = -1;
+      if (!overlaps(q, sup)) for (let a = 0; a < 6; a++) m[6 + a] = q[a];
+      else this.nearBox(q, m);
+    }
+    for (let a = 0; a < 6; a++) out[a] = m[6 + a];
+    if (m[13] !== M) { m[12] = this.nearStretch(q, M); m[13] = M; }
+    return m[12];
+  }
+
+  /** The last box of near(): q, the P box, the stretch and its margin. */
+  private readonly nearMemo = new Float64Array(14).fill(NaN);
+  /** The lattice of near() in bricks of 8³ cells: per cell the largest stretch at its corners and the curvature between them. */
+  private readonly nearBricks = new Map<number, { k: Float32Array; H: Float32Array }>();
+  private nearLast: { key: number; b: { k: Float32Array; H: Float32Array } } | null = null;
+
+  private nearBrick(bi: number, bj: number, bk: number): { k: Float32Array; H: Float32Array } {
+    const key = bi + 1024 * (bj + 1024 * bk);
+    if (this.nearLast?.key === key) return this.nearLast.b;
+    let b = this.nearBricks.get(key);
+    if (!b) {
+      // J and the stretch at the 9³ corners
+      const s = this.support, J = new Float32Array(9 * 729), st = new Float32Array(729), h = NEAR_CELL;
+      for (let c = 0; c < 729; c++) {
+        // (stretchAt leaves J_M of a new point in STRETCH_J)
+        this.stretchMemo[0] = NaN;
+        st[c] = this.stretchAt(s[0] + (bi * 8 + (c % 9)) * h, s[1] + (bj * 8 + (Math.floor(c / 9) % 9)) * h, s[2] + (bk * 8 + Math.floor(c / 81)) * h);
+        J.set(STRETCH_J, 9 * c);
+      }
+      b = { k: new Float32Array(512), H: new Float32Array(512) };
+      const diff = (c: number, d: number): number => { let v = 0; for (let a = 0; a < 9; a++) v += (J[9 * d + a] - J[9 * c + a]) ** 2; return v; };
+      for (let e = 0; e < 512; e++) {
+        const c = (e & 7) + 9 * (((e >> 3) & 7) + 9 * (e >> 6));
+        let k = 0, h2 = 0;
+        for (let v = 0; v < 8; v++) {
+          const d = c + (v & 1) + 9 * ((v >> 1) & 1) + 81 * (v >> 2);
+          if (st[d] > k) k = st[d];
+        }
+        // (the edges of the cell, the steepest per axis)
+        for (let a = 0, step = 1; a < 3; a++, step *= 9) {
+          let m = 0;
+          for (let v = 0; v < 4; v++) {
+            const d = c + (a === 0 ? 9 * (v & 1) + 81 * (v >> 1) : a === 1 ? (v & 1) + 81 * (v >> 1) : (v & 1) + 9 * (v >> 1));
+            m = Math.max(m, diff(d, d + step));
+          }
+          h2 += m;
+        }
+        b.H[e] = (NEAR_SAFE * Math.sqrt(h2)) / h;
+        b.k[e] = Math.min(this.L, NEAR_STRETCH * k);
+      }
+      this.nearBricks.set(key, b);
+    }
+    this.nearLast = { key, b };
+    return b;
+  }
+
+  private nearBox(q: Box, m: Float64Array): void {
+    const part = Math.max(NEAR_PART, Math.max(q[3] - q[0], q[4] - q[1], q[5] - q[2]) / NEAR_PARTS);
+    const cut = (a: number): number => Math.max(1, Math.ceil((q[a + 3] - q[a]) / part - 1e-9));
+    const nx = cut(0), ny = cut(1), nz = cut(2), c = this.toP(q);
+    const hx = (q[3] - q[0]) / (2 * nx), hy = (q[4] - q[1]) / (2 * ny), hz = (q[5] - q[2]) / (2 * nz), r2 = hx * hx + hy * hy + hz * hz;
+    const P = STRETCH_P, J = STRETCH_J, sup = this.support;
+    const cell = (v: number, a: number): number => Math.max(0, Math.floor((Math.min(v, sup[a + 3]) - sup[a]) / NEAR_CELL));
+    m[6] = m[7] = m[8] = Infinity; m[9] = m[10] = m[11] = -Infinity;
+    for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const x = q[0] + (2 * i + 1) * hx, y = q[1] + (2 * j + 1) * hy, z = q[2] + (2 * k + 1) * hz;
+      const ci = cell(x, 0), cj = cell(y, 1), ck = cell(z, 2);
+      const e = 0.5 * this.nearBrick(ci >> 3, cj >> 3, ck >> 3).H[(ci & 7) + 8 * ((cj & 7) + 8 * (ck & 7))] * r2 + 1e-9;
+      this.jacobian(x, y, z, P, J);
+      for (let a = 0; a < 3; a++) {
+        const w = Math.abs(J[3 * a]) * hx + Math.abs(J[3 * a + 1]) * hy + Math.abs(J[3 * a + 2]) * hz + e;
+        if (P[a] - w < m[6 + a]) m[6 + a] = P[a] - w;
+        if (P[a] + w > m[9 + a]) m[9 + a] = P[a] + w;
+      }
+    }
+    // (the certified box holds M(q) too)
+    for (let a = 0; a < 3; a++) { m[6 + a] = Math.max(m[6 + a], c[a]); m[9 + a] = Math.min(m[9 + a], c[a + 3]); }
+  }
+
+  private nearStretch(q: Box, M: number): number {
+    const s = this.support, h = NEAR_CELL;
+    // a region this large needs no lattice of its own (its blocks fill what they touch)
+    if (Math.max(q[3] - q[0], q[4] - q[1], q[5] - q[2]) + 2 * M > NEAR_REACH) return this.L;
+    // the cells of q ⊕ M (outside the support M is the identity: 1)
+    const lo = (a: number): number => Math.floor((Math.max(q[a] - M, s[a]) - s[a]) / h);
+    const hi = (a: number): number => Math.floor((Math.min(q[a + 3] + M, s[a + 3]) - s[a]) / h);
+    const i0 = lo(0), i1 = hi(0), j0 = lo(1), j1 = hi(1), k0 = lo(2), k1 = hi(2);
+    let best = 1;
+    for (let bk = k0 >> 3; bk <= k1 >> 3; bk++) for (let bj = j0 >> 3; bj <= j1 >> 3; bj++) for (let bi = i0 >> 3; bi <= i1 >> 3; bi++) {
+      const v = this.nearBrick(bi, bj, bk).k;
+      const x0 = Math.max(i0, bi * 8), x1 = Math.min(i1, bi * 8 + 7);
+      for (let k = Math.max(k0, bk * 8); k <= Math.min(k1, bk * 8 + 7); k++) for (let j = Math.max(j0, bj * 8); j <= Math.min(j1, bj * 8 + 7); j++) {
+        const row = 8 * ((j & 7) + 8 * (k & 7));
+        for (let i = x0; i <= x1; i++) { const w = v[row + (i & 7)]; if (w > best) best = w; }
+      }
+    }
+    return best;
+  }
+
   /** Slope-limited kmin levels of the local σ field (null: σ only). */
   ks: KsLevel[] | null = null;
   /** Use the local σ field (tests may switch it off before registering a map to compare). */
@@ -847,6 +966,9 @@ export class FittedMap extends RestMap {
     return true;
   }
 }
+
+/** near(): edge of the parts a box is cut into (m) and their largest number per axis, the spacing of the lattice, the factors on the measured curvature and stretch, the widest region whose stretch is looked up. */
+const NEAR_PART = 0.008, NEAR_PARTS = 8, NEAR_CELL = 0.012, NEAR_SAFE = 1.5, NEAR_STRETCH = 1.1, NEAR_REACH = 0.24;
 
 const SEED = new Float64Array(3);
 

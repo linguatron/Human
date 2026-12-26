@@ -70,7 +70,7 @@ import { FIBER_RING, isCPrim } from '../sdf/types';
 import { BatchEvaluator, CH, NO_GAP, VARY } from '../sdf/evalBatch';
 import { vnoise } from '../sdf/prims';
 import { evalD } from '../sdf/evalScalar';
-import { cull, EMPTY, FULL, type XSub } from './cull';
+import { cull, cullNear, EMPTY, FULL, type XSub } from './cull';
 import { DistEvaluator } from './evalDist';
 import { thickenTree } from './thicken';
 import { inflateThin } from './inflate';
@@ -692,7 +692,7 @@ export class ChunkMesher {
     const lip = Math.max(treeGridLipschitzIn(sign, box), treeGridLipschitzIn(geo, box), treeWarpLipschitz(sign), treeWarpLipschitz(geo));
     this.margin = marginCells(lip) * cell;
     this.fill = this.margin;
-    const top = cull(sign, box, this.margin);
+    const top = cullNear(sign, box, this.margin);
     // (the culled tree: a grid far from this chunk — the hull around deep anatomy — is pruned away)
     this.gridCell = top === EMPTY || top === FULL ? 0 : treeGridFinestCell(top as CNode);
     const t1 = now();
@@ -754,14 +754,14 @@ export class ChunkMesher {
     // vertices are refined onto the un-inflated surface (thin solids keep their width)
     let geoTop: CNode = top;
     if (geo !== sign) {
-      const p = cull(geo, box, this.margin);
+      const p = cullNear(geo, box, this.margin);
       if (p !== EMPTY && p !== FULL) geoTop = p;
     }
     // materials come from the untouched tree: a thickened inner wall keeps its lining tissue (and
     // tissue-changing label copies, which the geometry trees do not have, apply)
     let matTop: CNode = geoTop;
     if (geo !== matRoot) {
-      const p = cull(matRoot, box, this.margin);
+      const p = cullNear(matRoot, box, this.margin);
       if (p !== EMPTY && p !== FULL) matTop = p;
     }
     this.softTop = null;
@@ -837,7 +837,7 @@ export class ChunkMesher {
    * edges, a few 1e-7 m after the Newton step.
    */
   private evalRange(tree: CNode, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void {
-    const p = cull(tree, this.rangeBox(x0, y0, z0, x1, y1, z1, 0), this.margin);
+    const p = cullNear(tree, this.rangeBox(x0, y0, z0, x1, y1, z1, 0), this.margin);
     if (p === EMPTY || p === FULL) {
       this.fillRange(x0, y0, z0, x1, y1, z1, p === EMPTY ? this.fill : -this.fill);
       return;
@@ -1001,7 +1001,7 @@ export class ChunkMesher {
   /** Cull, falling back to the parent tree when the box is provably surface-free (cannot happen
    *  for boxes around surface vertices unless bounds and samples disagree by rounding). */
   private cullOr(tree: CNode, box: Box): CNode {
-    const p = cull(tree, box, this.margin);
+    const p = cullNear(tree, box, this.margin);
     return p === EMPTY || p === FULL ? tree : p;
   }
 
@@ -1010,7 +1010,7 @@ export class ChunkMesher {
    * (Its margin: how far the points on the tangent plane lie off a surface curved as much as softR allows.)
    */
   private softTree(tree: CNode, box: Box): CNode | null {
-    const p = cull(tree, grown(box, this.softR), 0.6 * this.softR);
+    const p = cullNear(tree, grown(box, this.softR), 0.6 * this.softR);
     return p !== EMPTY && p !== FULL && mixedFibers(p, this.tissuePatterns) ? p : null;
   }
 

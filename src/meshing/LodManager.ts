@@ -375,6 +375,8 @@ const SPLIT_LAYERS_DEPTH = 2;
 /** The display balance stays off this long (ms) after a teleport's prefetch at most (see arriving()):
  *  PREFETCH_MS and the Teleporter's hold cap. */
 const ARRIVE_MS = 3200;
+/** …and goes on this long (ms) after each question for its progress (arrivalProgress) while the view is not complete. */
+const ARRIVE_POLL_MS = 2000;
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 /** The 26 neighbour offsets of an octree node (dx, dy, dz), in the order of o = 0…26 without 13. */
 const DIRS = new Int8Array(78);
@@ -422,6 +424,8 @@ interface Slot {
   /** Memo of covered(): frame stamp + value. */
   covFrame: number;
   covVal: boolean;
+  /** No result yet, and the display went on without it: out of sight at an arrival (see covered()). */
+  hole: boolean;
   /** Frame stamp: the display walk went past this node to its children in this layer. */
   dn: number;
   /** Memo of layerHidden(): valid for this occlusion set and chunk (both fixed between changes). */
@@ -542,7 +546,7 @@ class LodNode {
   ) {
     for (let i = 0; i < NL; i++)
       this.slots.push({
-        empty: false, res: 0, chunk: null, est: 0, pending: 0, pendingRes: 0, sel: -1, covFrame: -1, covVal: false,
+        empty: false, res: 0, chunk: null, est: 0, pending: 0, pendingRes: 0, sel: -1, covFrame: -1, covVal: false, hole: false,
         dn: -1, hidOcc: null, hidChunk: null, hidVal: false, wst: false, selRes: 0, miss: -1,
       });
     this.box = new THREE.Box3(
@@ -562,6 +566,8 @@ interface Need {
   node: LodNode;
   layers: number[];
   score: number;
+  /** Nothing on screen waits for it (collectNeeds): built on a part of the workers only. */
+  back?: boolean;
 }
 
 /** What the camera can see (see "Occlusion"). */
@@ -947,6 +953,8 @@ export class LodManager {
   private undecided = 0;
   /** arriving() at the start of this frame's walk (the display balance asks per node). */
   private arrNow = false;
+  /** The node where the last shownAt() met a layer that is not built yet (null: none). */
+  private shownGap: LodNode | null = null;
   private readonly leadCam = new THREE.PerspectiveCamera();
   private leadHull = 1;
   /** The LOD follows `lead` this frame (no merges; the display ignores the lead's occlusion). */
@@ -1446,10 +1454,14 @@ export class LodManager {
    */
   arrivalProgress(camPos?: { x: number; y: number; z: number }): number {
     if (this.disposed || !this.tops.length) return 1;
-    if (!this.readyDone || this.lead) return 0;
+    // (the arrival goes on while it is waited for: a first visit takes longer than ARRIVE_MS)
+    if (this.arriveUntil > 0) this.arriveUntil = Math.max(this.arriveUntil, now() + ARRIVE_POLL_MS);
+    if (this.lead) return 0;
     if (camPos && Math.hypot(camPos.x - this.eye.x, camPos.y - this.eye.y, camPos.z - this.eye.z) > 1e-7 + 1e-6 * this.eff()) return 0;
     // what the camera sees (the panorama of the walls around it), or else every shown chunk
     const share = this.coarseShare();
+    // (the rest of the body may follow later only where the panorama tells what is seen)
+    if (!this.readyDone && !(share >= 0 && this.blind())) return 0;
     let p: number;
     if (share >= 0) p = share <= READY_SHARE ? 1 : Math.max(0, Math.min(0.95, 1 - share / Math.max(this.sharePeak, share)));
     else p = this.coarse === 0 ? 1 : Math.max(0, Math.min(0.95, 1 - this.coarse / Math.max(this.coarsePeak, 1)));
@@ -1487,21 +1499,26 @@ export class LodManager {
     const e = this.qcam, c = sm.c;
     if (Math.hypot(c[0] - e.x, c[1] - e.y, c[2] - e.z) > 2 * this.eff()) return -1;
     const fr = this.prefetching ? this.frustum : this.eyeFrustum;
-    const p = this.hitP, v = this.hitV, lim = readyErr * this.theta, maxDepth = this.quality.maxDepth, f = this.frame;
+    const p = this.hitP, v = this.hitV, lim = readyErr * this.theta, maxDepth = this.quality.maxDepth;
     let seen = 0, bad = 0;
     for (let t = 0, n = sm.texels; t < n; t++) {
       if (!Number.isFinite(sm.hit(t, p))) continue;
       if (!fr.containsPoint(v.set(p[0], p[1], p[2]))) continue;
       seen++;
       const nd = this.shownAt(p);
+      // (nothing built there yet: what fills it is as urgent as any wall)
+      const gap = this.shownGap;
+      if (gap || (!nd && !this.readyDone)) {
+        bad++;
+        const up = gap && (gap.children ? gap : gap.up);
+        if (mark && up) this.markRay(up);
+        continue;
+      }
       if (!nd) continue;
       if (nd.err > lim && nd.depth < maxDepth && (!nd.children || nd.kidErr > this.theta)) bad++;
       // (a family completes the view only where its parent is too coarse — not one split for the
       // 2:1 balance or speculatively whose parent already is fine enough here)
-      if (mark && nd.children && nd.err > this.theta) {
-        if (nd.rayFrame !== f) { nd.rayFrame = f; nd.rays = 0; }
-        nd.rays++;
-      }
+      if (mark && nd.children && nd.err > this.theta) this.markRay(nd);
     }
     const share = seen ? bad / seen : 0;
     if (mark) {
@@ -1509,6 +1526,12 @@ export class LodManager {
       this.sharePeak = Math.max(this.sharePeak, share);
     }
     return share;
+  }
+
+  /** One more ray of the view waits for the children of n (schedule). */
+  private markRay(n: LodNode): void {
+    if (n.rayFrame !== this.frame) { n.rayFrame = this.frame; n.rays = 0; }
+    n.rays++;
   }
 
   /** The chunk shown at the camera is far too coarse to resolve the free space around it. */
@@ -1524,10 +1547,12 @@ export class LodManager {
    * The node that shows the surface at p this frame: of the chunks shown on the path from the top
    * node down to p whose geometry box (grown by a cell) contains p, the coarsest — p lies next to the
    * surface a ray sees, and a finer chunk of another layer there (bone under a coarse skin) does not
-   * make the wall fine. Without such a chunk, the deepest node showing any layer; null outside.
+   * make the wall fine. Without such a chunk, the deepest node showing any layer; null outside. A layer without
+   * any result where the display stops is noted (shownGap).
    */
   private shownAt(p: ArrayLike<number>): LodNode | null {
     const o = this.origin;
+    this.shownGap = null;
     const ix = Math.floor((p[0] - o[0]) / TOP_SIZE), iy = Math.floor((p[1] - o[1]) / TOP_SIZE), iz = Math.floor((p[2] - o[2]) / TOP_SIZE);
     if (ix < 0 || iy < 0 || iz < 0 || ix >= this.dims[0] || iy >= this.dims[1] || iz >= this.dims[2]) return null;
     let n: LodNode | undefined = this.nodes.get((ix * K + iy) * K + iz);
@@ -1538,6 +1563,7 @@ export class LodManager {
       for (const L of this.visibleIdx) {
         const s = n.slots[L];
         // (shown here: selected, or an empty layer the display walk stopped at — see selectRec)
+        if (!hasResult(s) && n.rchF === f && n.rchM & (1 << L) && s.dn !== f && !(n.hidMask & (1 << L))) this.shownGap ??= n;
         if (s.sel !== f && !(s.empty && n.rchF === f && n.rchM & (1 << L) && s.dn !== f && !(n.hidMask & (1 << L) && !this.prefetching))) continue;
         deepest = n;
         const bb = s.chunk?.geometry.boundingBox;
@@ -2588,10 +2614,11 @@ export class LodManager {
    * refinements, it never takes one back: no popping; its blockers are marked all the same, so the
    * neighbours follow first), and a teleport arrival behind the black screen (see arriving(): the
    * neighbour families of the deep target are heavy coarse chunks — waiting for them held the view
-   * black up to the 1.5 s cap; they come after the view, see rayPass).
+   * black up to the 1.5 s cap; they come after the view, see rayPass) — nor, in a cavity, before the whole
+   * body has its first surfaces: a wall the flight turns to would stay a coarse shard for ten seconds.
    */
   private balancedMask(n: LodNode, cand: number): number {
-    if (!n.inView || !n.los || this.arrNow) return cand;
+    if (!n.inView || !n.los || this.arrNow || (!this.readyDone && this.blind())) return cand;
     const f = this.frame, d = n.depth;
     // (layers without a result of their own cannot stay here: their children show)
     let test = 0, free = 0;
@@ -3092,6 +3119,11 @@ export class LodManager {
 
   // ───────────────────────── display ─────────────────────────
 
+  /** The camera stands in a cavity whose panorama tells what it can see (LodNode.los): opaque walls hide the rest. */
+  private blind(): boolean {
+    return !!this.sight && !!this.occ && this.tuning.los;
+  }
+
   /** All children (recursively) can stand in for this node in layer L. */
   private covered(n: LodNode, L: number): boolean {
     const s = n.slots[L];
@@ -3101,8 +3133,13 @@ export class LodManager {
       for (const c of n.children) {
         // (while prefetching, the display ignores the lead's occlusion: see prefetch)
         if (c.stHeld & (1 << L) && !this.prefetching) { ok = false; break; }
-        if (hasResult(c.slots[L])) continue;
+        const cs = c.slots[L];
+        if (hasResult(cs)) continue;
         if (c.children && this.covered(c, L)) continue;
+        // an arrival does not wait for what no straight line from the camera reaches: a hole there, filled
+        // right after (it stays one until then: going back to the coarse parent would be the worse sight)
+        if (this.arrNow && !this.prefetching) cs.hole = !c.los && this.blind();
+        if (cs.hole) continue;
         ok = false;
         break;
       }
@@ -3370,6 +3407,16 @@ export class LodManager {
     // back later: after the refinement.
     let base = missing ? (n.depth === 0 ? 0 : 1000) : 3000;
     if (missing && n.depth > 0 && n.children && this.childrenHaveResults(n, layers)) base = 2500;
+    // behind the black of an arrival: first what the target sees. What is out of its sight may stay a hole for
+    // a moment (covered), and the mesh of a coarse node already split is not shown at all — while the finer ones
+    // (cheap) stand in if the wait runs out before their children are done
+    let back = false;
+    if (missing && this.blind()) {
+      if (this.arrNow && n.children && n.depth <= SPLIT_LAYERS_DEPTH) base = 2500;
+      // (nor is the rest of the body waited for while the camera then looks round the cavity it stands in)
+      else if (!n.los && (this.arrNow || n.depth === 0)) base = 1800;
+      back = base === 1800 || base === 2500;
+    }
     // a missing node completes its parent's cover: it is as urgent as the most urgent sibling (the
     // whole family replaces the parent at once; last frame's errors)
     const up = missing ? n.up : null;
@@ -3377,7 +3424,7 @@ export class LodManager {
     const e = Math.max(sib ? up!.kidErr : n.err, 1e-3);
     const score = base + (n.inView || sib ? 0 : 500) + (n.hiddenNow ? 300 : 0) +
       Math.min(Math.max(200 - 25 * Math.log2(e), 0), 400) + n.depth * 0.5;
-    this.needs.push({ node: n, layers, score });
+    this.needs.push({ node: n, layers, score, back });
   }
 
   /** Every child has a result (or children of its own) in each of `layers`. */
@@ -3399,10 +3446,12 @@ export class LodManager {
     for (const nd of needs) {
       const up = nd.node.up;
       if (!up || (up.rayFrame !== f && up.blkFrame !== f)) continue;
+      if (this.arrNow && !nd.node.los && this.blind()) continue; // (not waited for, see covered)
       if (!nd.node.slots.some((s, L) => this.visible[L] && s.res === 0 && !s.empty)) continue;
       // (a family the display balance waits for: as urgent as the rays it holds back)
       const rays = Math.max(up.rayFrame === f ? up.rays : 0, up.blkFrame === f ? up.blkRays : 0);
       nd.score = Math.min(nd.score, RAY_SCORE - Math.min(rays, RAY_SCORE - 1));
+      nd.back = false;
     }
     needs.sort((a, b) => a.score - b.score);
     this.backlog = needs.slice();
@@ -3427,6 +3476,10 @@ export class LodManager {
       });
       if (!layers.length) continue;
       nd.layers = layers;
+      // in a cavity, what the picture does not wait for is built on a part of the workers only: the walls the
+      // flight comes to must not queue behind the big slow cubes of the rest of the body
+      const lanes = this.blind() ? (!nd.back ? 0 : this.arrNow ? Math.max(1, pool.size >> 2) : Math.max(1, pool.size >> 1)) : -1;
+      if (!pool.takes(lanes)) continue; // (asked again next frame)
       // heavy coarse chunk: one request per layer, on as many workers as are free; otherwise one
       // request per resolution (thin layers in X-ray). Layers not dispatched stay in the backlog.
       let groups: number[][] | null = null;
@@ -3442,23 +3495,23 @@ export class LodManager {
       }
       if (groups) {
         for (const g of groups) {
-          if (pool.free <= 0) { this.backlogPos--; break; }
-          this.dispatch({ node: n, layers: g, score: nd.score }, pool);
+          if (!pool.takes(lanes)) { if (pool.free <= 0) this.backlogPos--; break; }
+          this.dispatch({ node: n, layers: g, score: nd.score }, pool, lanes);
         }
         continue;
       }
-      this.dispatch(nd, pool);
+      this.dispatch(nd, pool, lanes);
     }
   }
 
-  private dispatch(nd: Need, pool: WorkerPool): void {
+  private dispatch(nd: Need, pool: WorkerPool, lanes: number): void {
     const n = nd.node, id = this.nextId++;
     // (all layers of a request have one resolution: pump splits the others)
     const res = this.resOf(nd.layers[0], n);
     const req: MeshRequest = {
       type: 'mesh', id, min: n.min, size: n.size, res, layers: nd.layers.map((L) => LAYERS[L]),
     };
-    if (!pool.submit(req)) return;
+    if (!pool.submit(req, lanes)) return;
     this.requests.set(id, { node: n, res, layers: nd.layers });
     this.touch(n);
     for (const L of nd.layers) {
